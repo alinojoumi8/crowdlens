@@ -182,10 +182,12 @@ def test_ontology_generator_uses_uncapped_bounded_retry_chat_json():
 def test_ontology_api_returns_502_and_persists_failed_project_on_llm_response_error(monkeypatch, tmp_path):
     from flask import Flask
     from app.api import graph_bp
+    from app.config import Config
     from app.models.case import CaseManager
     from app.models.project import ProjectManager, ProjectStatus
     from app.api import graph as graph_api
 
+    monkeypatch.setattr(Config, "LLM_API_KEY", "test-key")
     monkeypatch.setattr(ProjectManager, "PROJECTS_DIR", str(tmp_path / "projects"))
     monkeypatch.setattr(ProjectManager, "_repository", None)
     monkeypatch.setattr(CaseManager, "CASES_DIR", str(tmp_path / "cases"))
