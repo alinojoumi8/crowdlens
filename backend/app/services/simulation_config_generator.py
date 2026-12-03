@@ -1043,7 +1043,7 @@ Generate activity configuration for each entity, noting:
 - Legal mode: courts/counsel/regulators are lower-frequency but high influence; parties and witnesses react around procedural events; settlement actors respond after delay.
 - Market mode: policy actors and companies are lower-frequency/high-influence; analysts/media/traders react quickly; consumers/supply actors reveal demand signals.
 - posts_per_hour and comments_per_hour should represent expected forecast-relevant actions, not generic chatter.
-- stance must reflect role-specific forecast posture toward the prediction target.
+- stance must only be supportive or opposing when explicitly grounded in the entity's facts; otherwise default to neutral or observer with sentiment_bias 0.0.
 
 Return JSON format (no markdown):
 {{
@@ -1084,13 +1084,19 @@ Return JSON format (no markdown):
                 cfg = self._generate_agent_config_by_rule(entity, forecast_settings)
 
             # Authoritative stance derived from the entity's SUPPORTS/OPPOSES edges in
-            # the graph. This overrides the generic/neutral defaults so agents act in
-            # character and the forecast can be grounded in their real positions.
+            # the graph. When graph evidence exists, override defaults so agents act in
+            # character; when no graph stance exists, strip unsupported directional
+            # stances or sentiment bias invented by the LLM.
             prediction_target = (forecast_settings or {}).get("prediction_target")
             stance_info = infer_stance(entity, prediction_target)
             if stance_info["stance"] != "neutral":
                 cfg["stance"] = stance_info["stance"]
                 cfg["sentiment_bias"] = stance_info["sentiment_bias"]
+            else:
+                raw_stance = str(cfg.get("stance") or "neutral").strip().lower()
+                if raw_stance in {"supportive", "opposing", "mixed", "positive", "negative", "pro", "con"}:
+                    cfg["stance"] = "neutral"
+                cfg["sentiment_bias"] = 0.0
 
             config = AgentActivityConfig(
                 agent_id=agent_id,
