@@ -22,6 +22,7 @@ ENV/
 .eggs/
 *.egg-info/
 dist/
+dist-demo/
 build/
 
 # Node.js
