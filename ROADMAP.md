@@ -1,166 +1,136 @@
 # CrowdLens Roadmap
 
-2026-10-11 update: workspace/runtime reconciliation, production serving, saved
-claim reviews, readiness and coordinated recovery are deployed through `898bb25`, with
-green candidate and merged-main CI. Browser review exports and readiness states
-are verified. Coordinated cold restore and process-ownership recovery now pass
-the [synthetic rehearsal](docs/audits/2026-10-10-coordinated-recovery.md).
-Independent human ratings remain pending. Current
-ordered delivery status is maintained in the [delivery ledger](docs/tasks/2026-10-10-delivery-sequence.md);
-the baseline below records the earlier audit and its then-current limits.
+*Updated 2026-12-03.* This is a prioritized capability roadmap, not fixed release dates or a quality certification. See [the capability manifest](docs/product-capabilities.md) for current boundaries and [the historical delivery ledger](docs/tasks/2026-10-10-delivery-sequence.md) for earlier verification receipts.
 
-Reconciled 2026-10-03 against application candidate `7f4d68e`, routes, persistence,
-tests and [fresh actual MiniMax acceptance](docs/audits/2026-10-03-report-reliability.md).
-The unchanged-candidate fictional workflow completed through source proposal,
-local test revision acceptance and reload/history reopen, with originals preserved.
-Previous [live tests](docs/audits/2026-10-03-live-cedarbrook.md), [control repairs](docs/audits/2026-10-03-control-recovery.md)
-and [ECC handoff](docs/audits/2026-10-02-ecc-milestones-3-5.md) retain their separate
-candidate identities. This is a prioritized capability backlog, not release dates
-or a quality certification. See [the capability manifest](docs/product-capabilities.md).
+---
 
-## Current state
+## Product Vision
 
-The source implements upload → graph → scenario → simulation → report → proposal
-review, using Neo4j, SQLite, and filesystem artifacts. Ollama can keep generation
-and embeddings local; hosted providers, website ingestion, and enabled market
-lookups use the network. The historical bike-lane browser served hosted generation
-on `242b899`; it differs from the new repair candidate and remains unchanged.
-The selected `898bb25` deployment has verified source/runtime identity and
-preserved artifact hashes. Earlier live-model journeys retain their own revision
-identities; they are not current-candidate model verification.
+**CrowdLens is a private, local-first decision flight simulator and counterfactual lab.**
+
+Feed it your real documents (pricing memos, product specs, policy drafts, legal briefs, advisory notes), fork competing options, watch grounded stakeholders and budgets collide, verify every claim against verbatim source passages with SHA-256 provenance, and export an interactive brief that anyone can inspect in a browser with zero setup.
+
+- **Local-first by default:** Sensitive documents stay on your hardware using Ollama or your own API key, with zero telemetry and explicit workflow request/time admission limits.
+- **Evidence before theater:** Separate autonomous model actions from setup/scheduled inputs (`ActivityAccounting`), suppress unrequested percentages (`evidence_only` mode), ground persona stances in extracted graph edges, and preserve immutable report revisions alongside structured human claim reviews.
+- **Public showcase without hosting overhead:** Ship a zero-backend, zero-LLM static interactive demo (`dist-demo/`) for custom-domain previews ahead of any optional multi-user hosting expansion.
+
+---
+
+## Current State (as of `main` `f2f0999`)
+
+### Already implemented on `main`
 
 | Capability | Current status | Remaining boundary |
 | --- | --- | --- |
-| Document/URL ingestion and case versions | Implemented; fictional Markdown ingestion exercised live | Other formats/URLs and independent extraction/source fidelity checks. |
-| Neo4j graph build, provenance and embedding readiness | Implemented; actual graph build and original-source proposal retrieval exercised | Independent retrieval/source-fidelity evaluation; owned-task recovery is separate. |
-| Scenario profiles/settings, simulation and ensembles | Implemented; four named profiles, two Twitter rounds, origin counts and effective settings verified | Broader lifecycle/memory/ensemble quality and independent persona fidelity. |
-| Root reports, progress, resume and section regeneration | Implemented; fresh three-section report with frozen original/action provenance and forecast authority | Independently labelled semantic support, omissions and forecast calibration; broader recovery paths. |
-| Source-scoped proposals and immutable revisions | Implemented; fresh actual proposal accepted/reopened with private response diagnostics and parent unchanged | Cross-packet contract reliability and independent source/claim quality. |
-| `/api/status` readiness endpoint | Disk/write capacity and non-generation provider checks implemented and deployed | A configured provider with unsupported metadata remains unverified until separately authorized inference. |
-| Agent memory persistence | Partial | File-backed short memory/summaries and optional graph memories exist; lossless restart continuity is unverified. |
-| Automated checks | Implemented | Frozen-candidate results are in the ECC handoff; deterministic checks do not establish full model E2E or factual quality. |
-| Provider selection | Partial | Local/OpenAI-compatible/Anthropic adapters and Ollama/Gemini embeddings exist; per-task routing and broader backend compatibility remain future work. |
-| Workflow request/time controls and Stop | Implemented; fresh acceptance and all stopped partial-attempt ledgers retained | Optional USD reservation admission implemented; provider invoices, subscription quotas and broader billing remain outside its guarantee. |
-| Graph visualization and comparison | Partial | Visualization and case-version comparison exist; whole-graph snapshots, temporal views, and simulation graph diffs remain future work. |
+| Document/URL ingestion & versioned `Cases` | Implemented; Markdown ingestion, case versions, and version-to-version comparison | Independent extraction fidelity checks across PDF/HTML/URL corpora. |
+| Neo4j knowledge graph, provenance & embeddings | Implemented; chunk provenance, SHA-256 hashes, embedding status/repair/benchmark | Requires external Neo4j today; embedded zero-setup graph default planned in Phase 2. |
+| Stakeholder personas, dual-platform simulation & ensembles | Implemented; capped type-aware selection, multi-seed ensembles, `ActivityAccounting`, optional `Economic Twin` (`economy.py`) | Social-feed arena only today; domain arenas and economic-to-adoption wiring planned in Phase 3. |
+| Root reports, `evidence_only` mode & recovery | Implemented; progress polling, resume, section regeneration, frozen forecast authority | Independent human quality ratings (`T08`) and live local Ollama retest remain open. |
+| Source-scoped proposals, immutable revisions & `HumanClaimReview` | Implemented; side-by-side diff, clickable verbatim source excerpts, immutable child revisions, multi-reviewer disagreement tracking & ZIP export | Cross-packet real-model reliability and human evaluation baseline remain open. |
+| Workflow admission, Stop, `/api/status` & recovery | Implemented; request/time ceilings, optional USD reservation admission, disk/provider readiness, coordinated cold restore rehearsal | Admission estimates are not provider billing caps; lossless mid-run restart is not promised. |
 
-## Next: verify the existing product
+### CI-green in open Draft PRs (pending CodeRabbit review & merge)
 
-### P1 — deployment, full workflow, and evidence quality
+- **[PR #47](https://github.com/alinojoumi8/crowdlens/pull/47) (`fix/output-quality-and-model-compat`):** GPT-5 & reasoning-model JSON hardening (`openai_chat_compat.py`, `LLMClient.chat_json`), graph-grounded neutral-stance enforcement (`stance.py`, `SimulationConfigGenerator`), automatic `evidence_only` enforcement for qualitative-only requests plus zero-section outline fallback, `<tool_result>` leakage stripping/validation, and `simulated_hours` API/UI alignment.
+- **[PR #48](https://github.com/alinojoumi8/crowdlens/pull/48) (`feat/static-interactive-demo`):** Opt-in zero-backend static demo build (`pnpm build:demo` -> `frontend/dist-demo/`) driving CrowdLens's real 5-step Vue workbench on the fictional *Project Atlas* scenario with zero live LLM calls, Evidence-Only vs. 5-Seed Forecast switching, in-browser `HumanClaimReview`, immutable revision creation, and deployment docs.
+- **Needs triage:** **[PR #45](https://github.com/alinojoumi8/crowdlens/pull/45)** (`fix/general-mode-and-halted-personas`) overlaps PR #47 on `backend/app/utils/llm_client.py` and has open CodeRabbit findings to reconcile before merging.
 
-- [x] Establish the historical bike-lane browser's commit/image/source fingerprint and preserve its original evidence. See [runtime identity and accounting](docs/audits/2026-10-03-control-recovery.md).
-- [x] Reconcile the selected deployed revision with source: `898bb25`, exact main CI, runtime fingerprint and retained artifacts verified in the [delivery ledger](docs/tasks/2026-10-10-delivery-sequence.md).
-- [x] Exercise a bounded fictional document through actual upload, graph, scenario, OASIS, report and proposal review with visible MiniMax generation. [Real results](docs/audits/2026-10-03-live-cedarbrook.md) distinguish the repaired/reopened journey from the fresh blocked run; all original hashes remain intact.
-- [x] Repair source/action provenance, exact quotation checks and one frozen forecast authority; bounded invalid-passage correction keeps the guards. See [the reliability audit](docs/audits/2026-10-03-report-reliability.md). Semantic quality remains independently unmeasured.
-- [x] Preserve completion/parsed audit snapshots and precise contract findings; reproduce failures and complete one fresh proposal acceptance/reopen without weakening guards. Cross-packet reliability remains open.
-- [ ] Measure source attribution, unsupported claims, omissions, and reviewer effort on approved held-out packets with independent labels. [Four actual-model drafts are collected](docs/evaluations/2026-10-03-source-review-v2.md), with 0/4 ready and human review pending. Synthetic output and unreviewed drafts are not quality evidence.
-- [x] Add limited trace regressions for the retained Round 1 contradiction and carry the unresolved conditional-symmetry premise into current review. Historical files remain unchanged; [semantic review](docs/audits/2026-10-03-semantic-review.md) exposes evidence and coverage limits. Independent entailment/omission labels remain pending.
+### Known open quality & UI gaps
 
-### P2 — recovery and user experience
+- **Live local Ollama end-to-end verification (`T06`):** Run one full fictional workflow on a local Ollama model after PR #47 lands to supersede the failed 2026-10-29 local Qwen run.
+- **Independent human quality baseline (`T08`):** Measure source attribution, unsupported claims, omissions, and reviewer effort with human labels (`reviewer_kind=human`) on held-out packets.
+- **Two pre-existing UI layout overflows:** Right-pane tab clipping in `Step5Interaction.vue` at `1440px` (`Send survey to the world` clipped), and fixed `60px` `.app-header` overlap in `ReportView.vue` at `390px` mobile width.
 
-- [x] Audit agent/tool/source-scope boundaries and repair reproduced high-priority failures, including owned-task recovery, duplicate root admission, preparation readiness, and stale ensemble cleanup. See [audit follow-ups](docs/audits/2026-10-02-h1-integration-review.md).
-- [x] Define and enforce whole-workflow physical-request/time limits, counted retries, Stop, explicit recovery authorization and retained partial outputs. [Contract](docs/workflow-execution.md) and [synthetic verification](docs/audits/2026-10-03-control-recovery.md) cover concurrent admission, restart, delayed responses and terminal polling.
-- [x] Define and implement optional USD reservation admission with frozen pricing and unresolved-usage retention. The [contract](docs/workflow-execution.md#optional-usd-admission-policy-version-1) expressly excludes provider invoice and subscription-quota guarantees; no dollar billing ceiling is promised.
-- [x] Verify subprocess birth identity, interrupted restart, failed writes and preservation of newer owners/completions in the [coordinated recovery work](docs/audits/2026-10-10-coordinated-recovery.md).
-- [x] Verify corrupt memory quarantine/atomic writes, graph-memory retry identity and owned graph outages; [evidence and limits](docs/recovery-retention.md). Lossless continuation remains unpromised.
-- [x] Verify supported report/proposal states in the built UI at 375/768/1440px: keyboard/focus, blocked/stale proposals, lost acceptance response/retry, reopen, unknown metrics, and real owned-task failure/manual retry. [QA evidence](docs/audits/2026-10-02-milestone4-browser-qa.md) identifies all seeded and substituted stages.
-- [x] Complete the [fresh visible-browser acceptance plan](docs/visible-browser-acceptance.md) on `7f4d68e` through local test revision acceptance/reload/history. No generation was seeded or substituted. Historical-copy paid recovery remains separate and was not run.
-- [x] Rehearse cold synthetic SQLite/artifact restore, same-root expired-task recovery, and separate Neo4j dump/load into new volumes.
-- [x] Define and rehearse coordinated cold cross-store backup/restore with checksummed manifests and fresh targets. Online atomic backup and active-task relocation remain unverified.
-- [x] Verify project/graph deletion scope and unrelated case/artifact preservation; [retention boundaries](docs/recovery-retention.md) exclude a universal case cascade.
-- [x] Promote the selected `898bb25` revision after exact-candidate/main remote CI and authorized deployment verification; repeat this gate for every new candidate. Local clean-install, audit, build, recovery, and image results are recorded in the [release evidence](docs/audits/2026-10-02-milestone5-release-verification.md).
+---
 
-## Stability and performance backlog
+## Forward Roadmap
 
-- [ ] Verify Python 3.12+ compatibility for the pinned CAMEL/OASIS dependency set; retain Python 3.11 as the verified baseline until then.
-- [ ] Add GPU auto-detection if needed; current Compose uses an explicit GPU override with CPU-compatible defaults.
-- [x] Verify stopped/restarted disposable Neo4j reconnect using the same driver; [rehearsal](docs/audits/2026-10-11-recovery-retention.md). Production outage timing remains unmeasured.
-- [x] Extend status with disk/write capacity and separately defined non-generation provider readiness; actual inference remains separately authorized.
-- [ ] Add optional JSON structured logging; request IDs and timing logs already exist.
-- [ ] Measure throughput, memory use, latency, and model calls per workload/hardware tier before setting performance targets.
+### Phase 1 — Prove Local-First Quality & Launch Public Static Showcase
 
-## Retrieval and model improvements
+*Goal: Land verified fixes, prove end-to-end quality on local Ollama hardware, and publish a zero-cost live interactive demo on a custom domain.*
 
-- [ ] Evaluate configurable hybrid-search weights per graph against a fixed retrieval baseline.
-- [ ] Evaluate graph-aware reranking; existing advisory reranking is not evidence of a quality gain.
-- [ ] Verify additional embedding models/providers, dimensions, migration and re-embedding behavior. Existing provider selection does not prove every model works.
-- [ ] Evaluate temporal edge weighting/decay with source-versus-simulation provenance intact.
-- [ ] Add per-task model routing if measured latency/quality justifies it.
-- [ ] Verify vLLM/llama.cpp compatibility before listing them as supported backends.
-- [ ] Benchmark entity/relation extraction across models on held-out source text.
-- [ ] Add hardware-aware context/quantization configuration after measuring actual constraints.
+- [ ] **Land PR #47 and PR #48** after completing CodeRabbit review and reconciling [PR #45](https://github.com/alinojoumi8/crowdlens/pull/45) on `llm_client.py`.
+- [ ] **Local Ollama end-to-end acceptance (`T06`):** Execute a fresh full workflow (ingest -> graph -> personas -> simulation -> evidence-only report -> proposal review) on a local Ollama model and verify zero hallucinated neutral stances, zero invented percentages on qualitative-only requests, zero `<tool_result>` leakage, and matching `simulated_hours`.
+- [ ] **First human source-quality baseline (`T08`):** Record human claim-review judgments and timing on held-out packets (replacing AI-only review stand-ins).
+- [ ] **Deploy static interactive demo to custom domain:** Publish `frontend/dist-demo/` with SPA fallback and link the live showcase from [README.md](README.md).
+- [ ] **Fix pre-existing UI overflow bugs:** Resolve `Step5Interaction.vue` tab clipping at `1440px` and `ReportView.vue` header wrapping at `390px`.
+- [ ] **Streamline 1-command local quickstart:** Provide a single verified local startup path (Ollama + Neo4j Compose profile / quickstart script) so visitors moving from the live demo to local install succeed in minutes.
 
-## Simulation and graph exploration
+*Exit criteria:* All three PRs reconciled/merged cleanly, one recorded passing local Ollama E2E run with human claim-review packet, live static demo reachable on custom domain with 0 console/network errors, and both UI regressions covered by tests.
 
-- [ ] Add WebSocket progress if existing polling is insufficient; current dashboards already expose progress via polling.
-- [ ] Define custom agent-archetype and multilingual simulation contracts, including quality evaluations.
-- [ ] Provide a documented consolidated transcript-export format; action/log APIs and artifact files already exist.
-- [ ] Evaluate community detection and visualization/filtering improvements against current graph UI behavior.
-- [ ] Define temporal relationship views and side-by-side simulation graph diffs.
-- [ ] Define whole-graph snapshot/restore independently from existing case-document versions.
+---
 
-## Optional product expansion
+### Phase 2 — Zero-Friction Local Runtime & Shareable Web Briefs
 
-These items require a separate capability contract and product decision. They are
-not prerequisites for the current single-operator local workflow.
+*Goal: Eliminate Neo4j setup friction for first-time local users and turn the static demo engine into a viral sharing feature for every local run.*
 
-- [ ] Authentication, tenant isolation, and multi-user deployment.
-- [ ] Plugin interfaces for extraction, retrieval, and report templates.
-- [ ] Kubernetes/Helm packaging for an explicitly chosen hosted deployment.
-- [ ] Federation between instances with explicit sharing and provenance rules.
-- [ ] Fine-tuned local extraction models, justified by independent quality evidence.
-- [ ] Voice interaction and a mobile companion application.
+- [ ] **Embedded default graph store (Neo4j optional):** Add a zero-container local graph backend (SQLite / embedded graph store behind the existing graph storage boundary) for quick single-machine workspaces while preserving Neo4j as the scale-up backend for large graphs.
+- [ ] **Portable `.crowdlens` project bundles:** Package a project's sources, graph, simulation logs, reports, and human reviews cleanly for backup or handoff without manual database dumps.
+- [ ] **Ollama model & hardware auto-detection:** Query local Ollama (`GET /api/tags`) on startup, auto-select installed chat + embedding models, warn honestly when a model is undersized or lacks JSON reliability, and show an estimated runtime before authorization.
+- [ ] **1-Click "Export Interactive Web Brief":** Generalize PR #48's static adapter so any local user can export any completed project/report into a self-contained, zero-backend static web bundle (graph + personas + timeline + evidence-linked report + verbatim SHA-256 source excerpts + in-browser `HumanClaimReview`) ready to share with teammates, clients, or co-counsel.
 
-## Hardware guidance
+*Exit criteria:* Fresh local user runs a 3-document scenario end-to-end using only Python/Node + Ollama (no Docker/Neo4j required), and exports a completed report into a standalone static bundle that opens cleanly offline with zero backend calls.
 
-Hardware/model combinations are sizing starting points, not benchmarked quality
-or speed tiers. Context size, quantization, workload and model concurrency affect
-memory use and latency. Use the [README hardware guidance](README.md) to plan a
-local setup, then measure a fixed workload before promising performance.
+---
 
-## Contributing
+### Phase 3 — Decision Flight Simulator (Counterfactuals, Arenas & Forensic Canvas)
 
-The project is AGPL-3.0 licensed. Useful contributions include verified runtime
-compatibility, recovery tests, source-quality evaluations, retrieval measurements,
-and documentation. See [GitHub Issues](https://github.com/alinojoumi8/crowdlens/issues)
-for tracked work and [the ECC workflow](docs/ECC-WORKFLOW-PLAN.md) for delivery steps.
+*Goal: Move beyond passive social-feed roleplay into an active counterfactual lab that changes real decisions.*
 
-### Source coverage repair follow-up
+- [ ] **Counterfactual Branching ("Git for Scenarios"):** Add **"Fork & Inject Event"** from any baseline scenario or round (e.g., add a legacy price lock, change price point, inject a competitor move, or add a new document) while keeping persona identities and base graph memory intact.
+- [ ] **Visual Branch A vs. Branch B Diff:** Compare forked branches side by side — showing which stakeholders flipped stance (`opposing -> neutral`), which objections resolved, which new risks emerged, and exact citations to the source facts driving the shift.
+- [ ] **Domain-Native Arenas (alongside the social feed):**
+  - *Red-Team War Room:* Structured adversarial debate between grounded personas where arguments lacking source support are live-flagged `[UNSUPPORTED BY SOURCES]`.
+  - *Pricing & Market Adoption Lab:* Connect `backend/app/services/economy.py` wallets, budgets, and switching costs to stakeholder actions (*keep, upgrade, downgrade, churn, switch*) to produce tangible adoption/retention curves alongside qualitative objections.
+  - *Negotiation & Settlement Arena:* Structured offer / counteroffer / walk-away rounds with reservation constraints and deadlock triggers for commercial and legal scenarios.
+- [ ] **Fused Forensic Canvas & Missing Evidence Radar:**
+  - Live bidirectional **Claim <-> Graph** highlighting: clicking any claim in the report highlights its supporting or contradicting entity nodes, edges, and verbatim document passages in the D3 graph.
+  - Pre-run **Missing Evidence Radar**: inspect the extracted graph before running a simulation and surface key structural blind spots absent from the uploaded documents (e.g., missing revenue split, missing competitor pricing, unrepresented stakeholder side).
 
-[Source coverage and summary repair](docs/audits/2026-10-03-source-coverage-repair.md) implements bounded companion-document retrieval, source metadata preservation, planned-claim coverage and server-resolved exact summary spans. Final check passes 673 tests and build. Fresh v3 actual MiniMax verification retrieved all eight current originals, with one ready and three blocked proposals after 11 requests; strict guards and original reports are preserved. Independent Astra max review finds all 28 material section facts covered; 31 of 33 claim judgments are supported, one unsupported and one ambiguous. These AI opinions stay separate from still-unmeasured human labels/time. This does not establish broad factual quality or release readiness.
+*Exit criteria:* A user can fork a scenario with one injected policy change, inspect a deterministic visual stance/objection diff between Branch A and Branch B, run at least one non-social arena (War Room or Pricing Lab) with real source-citation guards, and click any report claim to highlight its graph provenance.
 
-## Claim grounding and summary contract follow-up — 2026-10-04
+---
 
-[Contract completion](docs/audits/2026-10-04-draft-contract-completion.md) requires complete explicit AI source judgments, checks resulting-summary consistency even with edits, and confines server-owned summary replacements to a unique literal selected-section span. Unmapped summaries stay unchanged for review; strict legacy contracts remain compatible. Title-topic retrieval and raw target exports are covered by separate regressions. All 694 tests and the build pass, with independent code review and a visible provider-disabled immutable-revision test. Fresh MiniMax v4/v5 each retain 0 ready out of four attempts (8/10 requests); v5 retrieves all eight originals and preserves all parents, but actual-model JSON, premise and semantic-audit reliability remain unresolved. Human labels/time remain unmeasured. These scoped fixes do not establish factual certification, end-to-end or release readiness. Next: separate development work on provider contract and audit reliability, then new frozen verification cases.
+### Phase 4 — Closed-Loop Calibration & Developer/Agent Ecosystem
 
-## Output reliability follow-up — 2026-10-05
+*Goal: Build measurable, verifiable trust that generic chat interfaces and uncalibrated simulators cannot match.*
 
-[JSON, summary and explicit audit contracts](docs/audits/2026-10-05-output-reliability.md) now build default summary wording from selected ledger claims, retain one counted syntax correction per phase, and require complete claim/paragraph/edit/document judgments for fresh proposals. Mixed or missing protocols and negative judgments block. Final check: 713 tests/build and independent code review pass. Fresh v6 MiniMax verification retains 4/4 ready proposals, 12 requests, all eight originals and unchanged parents; the final stricter gate revalidates those retained audits without rerunning v6. Astra max covers all 22 material facts and rates 24 of 25 claims supported, but flags one conditional-to-universal inference also repeated in its summary. Ready remains reviewable, not factual approval. Human ratings/time remain unmeasured; no actual proposal was accepted or published. Followed by the conditional-correction and completion milestones below.
+- [ ] **"Record Actual Outcome" & Calibration Ledger:** Record what actually happened 30/60/90 days later on any `Case`, automatically computing Brier calibration scores and postmortems showing which persona/assumption predicted reality vs. which missing document caused the miss.
+- [ ] **Open Local-Model Benchmark Packs:** Ship 5 transparent, reproducible starter scenarios (SaaS Pricing Shock, Open-Source License Change, Product Recall Crisis, Legal Motion Risk, Regulatory Compliance Shift) to benchmark local Ollama models vs. hosted APIs on source fidelity, stance accuracy, and latency.
+- [ ] **Headless CLI (`crowdlens run`) & MCP Server:** Allow developers, CI pipelines, and AI coding agents to trigger CrowdLens red-teams and evidence audits programmatically against PRDs, RFCs, architecture docs, and policy drafts.
+- [ ] **Retrieval & runtime engineering backlog (measured against fixed baselines):**
+  - Verify Python 3.12+ compatibility for the pinned CAMEL/OASIS dependency set (Python 3.11 remains the verified baseline until then).
+  - Evaluate hybrid-search weights, graph-aware reranking, temporal edge decay, and per-task model routing against held-out extraction/retrieval benchmarks.
+  - Verify vLLM and `llama.cpp` server compatibility before listing them as supported backends.
+  - Add optional JSON structured logging and WebSocket progress only where measured polling/diagnostics fall short.
 
-Conditional-offer correction (2026-10-05): exact source extraction and acceptance guards prevent detected offer conditions being rewritten as prerequisites; 728 tests/build pass. Fresh v7 attempts were 0/2 ready (both conservatively blocked). A separate Elmreach correction received source-first AI support for all four claims; original evidence remains frozen. See [audit](docs/audits/2026-10-05-conditional-fidelity.md).
+*Exit criteria:* At least 5 reproducible benchmark packs runnable headlessly on Ollama with published scorecards (source fidelity, stance accuracy, wall time), and working outcome-calibration tracking on `Cases`.
 
-Conditional completion (2026-10-05): server-owned complete source excerpts avoid guarded paraphrase false positives; 752 tests/build and independent code review pass. Two ready development drafts received source-first AI support (7/7 claims, 10/10 material facts); all eight development attempts remain counted. Frozen v8 stays 0/2 ready due ordinary draft omissions and no source anchor. No publication or release-readiness claim. See [audit](docs/audits/2026-10-05-conditional-completion.md).
+---
 
-Focused correction and participant selection follow-up (2026-10-10): implemented
-literal date/number proposals and persisted type-aware capped selection. Browser QA
-saved a narrow corrected revision and prepared six profiles including both labelled
-sides. Existing simulation activity and forecast calibration remain unchanged.
-Next: verify actual activity across both sides and held-out ambiguous correction
-cases. See [receipt](docs/audits/2026-10-10-focused-correction-participants.md).
+## Deferred: Optional Hosted Multi-User Expansion
 
+These items remain intentionally deferred while CrowdLens prioritizes local-first adoption and static-demo distribution. Each requires an explicit product decision and separate acceptance gate before shipping:
 
-Bounded wording correction follow-up: added single-occurrence source-backed
-wording proposals with explicit before/after review, source snapshots and blocked
-adoption for unsupported/unverified audits. Synthetic regression cases cover
-page/date confusion, remote-oath locations and oversized source transcription.
-Semantic accuracy still depends on fallible source review; high structural
-scores do not certify facts.
+- [ ] Hosted beta networking, least-privilege secret storage, and minimal public diagnostics (`B11` remaining slice).
+- [ ] Production IdP/MFA/recovery, second-device HTTPS verification, and multi-tenant isolation (`B10` remaining slice).
+- [ ] Authorized production release, rollback, and operator handoff rehearsal (`T12`).
+- [ ] Plugin interfaces for custom extractors/arenas/report templates, Kubernetes/Helm packaging, fine-tuned extraction models, and voice/mobile clients.
 
-Wording correction and longer-run verification: [receipt](docs/audits/2026-10-10-wording-corrections.md).
+---
 
+## Hardware Guidance & Contributing
 
-Evidence-only report and activity-accounting follow-up: an explicit persisted
-opt-out bypasses numeric forecast synthesis and survives retries/resume and
-immutable revisions. Simulation and report UI distinguish written model
-responses, other actions, and separate scheduled-input log records. Legacy
-reports retain their saved contracts. See
-[verification receipt](docs/audits/2026-10-10-evidence-only-reports.md).
+- **Hardware sizing:** Model/hardware pairings in [README.md](README.md) are starting points, not guaranteed quality or speed tiers. Context window, quantization, concurrency, and local RAM/VRAM affect reliability; measure on a fixed workload before promising performance.
+- **Contributing (AGPL-3.0):** High-value contributions include local Ollama/vLLM runtime testing, embedded graph storage, counterfactual UI/diffing, held-out source-quality evaluations, and regression tests. See [GitHub Issues](https://github.com/alinojoumi8/crowdlens/issues) and [the ECC workflow](docs/ECC-WORKFLOW-PLAN.md).
+
+---
+
+## Historical Verification & Audit Baseline (October–November 2026)
+
+Preserved references from prior verification cycles (each retains its own candidate revision identity and is not a blanket certification of current `main`):
+
+- **Runtime identity, serving & coordinated recovery (`898bb25`, 2026-10-11):** [delivery ledger](docs/tasks/2026-10-10-delivery-sequence.md), [coordinated recovery rehearsal](docs/audits/2026-10-10-coordinated-recovery.md), [recovery & retention boundaries](docs/recovery-retention.md), [Neo4j reconnect rehearsal](docs/audits/2026-10-11-recovery-retention.md), [release verification](docs/audits/2026-10-02-milestone5-release-verification.md).
+- **Workflow admission & browser acceptance (`7f4d68e`, 2026-10-02–10-03):** [workflow execution contract](docs/workflow-execution.md), [control recovery](docs/audits/2026-10-03-control-recovery.md), [ECC handoff](docs/audits/2026-10-02-ecc-milestones-3-5.md), [H1 integration review](docs/audits/2026-10-02-h1-integration-review.md), [browser QA](docs/audits/2026-10-02-milestone4-browser-qa.md), [visible-browser acceptance plan](docs/visible-browser-acceptance.md).
+- **Source grounding, evidence-only reports & proposal contracts (2026-10-03–10-10):** [live Cedarbrook run](docs/audits/2026-10-03-live-cedarbrook.md), [report reliability](docs/audits/2026-10-03-report-reliability.md), [semantic review](docs/audits/2026-10-03-semantic-review.md), [source review v2](docs/evaluations/2026-10-03-source-review-v2.md), [source coverage repair](docs/audits/2026-10-03-source-coverage-repair.md), [draft contract completion](docs/audits/2026-10-04-draft-contract-completion.md), [output reliability](docs/audits/2026-10-05-output-reliability.md), [conditional fidelity](docs/audits/2026-10-05-conditional-fidelity.md), [conditional completion](docs/audits/2026-10-05-conditional-completion.md), [focused correction & participants](docs/audits/2026-10-10-focused-correction-participants.md), [wording corrections](docs/audits/2026-10-10-wording-corrections.md), [evidence-only reports](docs/audits/2026-10-10-evidence-only-reports.md).
+- **Production-readiness roadmap (historical beta plan, 2026-10-14):** [2026-10-14 production-readiness roadmap](docs/tasks/2026-10-14-production-readiness-roadmap.md).
