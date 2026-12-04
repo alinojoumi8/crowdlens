@@ -2,7 +2,7 @@
   <section class="workflow-controls" aria-label="Workflow allowance">
     <template v-if="authorize">
       <p>Provider: <strong>{{ configuration?.provider || 'Loading' }}</strong> · Model: <strong>{{ configuration?.model || 'Loading' }}</strong></p>
-      <p v-if="configuration?.fallback" class="fallback-provider">Backup when rate limited: <strong>{{ configuration.fallback.provider }}</strong> · Model: <strong>{{ configuration.fallback.model }}</strong>. Backup calls count toward the same limits.</p>
+      <p v-if="displayedFallback" class="fallback-provider">Backup when rate limited: <strong>{{ displayedFallback.provider }}</strong> · Model: <strong>{{ displayedFallback.model }}</strong>. Backup calls count toward the same limits.</p>
       <p>Authorize generation for: {{ inputDescription || 'Select the fictional input and describe the scenario first.' }}</p>
       <div class="allowance-inputs">
         <label>Maximum requests <input v-model.number="maxRequests" type="number" min="1" max="100000" /></label>
@@ -28,6 +28,7 @@
       <p>These are total limits across all generation stages and retries. Authorization may incur provider charges. Token usage and unknown attempts will be recorded; a request limit is not a monetary ceiling.</p>
     </template>
     <template v-if="status">
+      <p v-if="!authorize && status.fallback" class="fallback-provider">Backup when rate limited: <strong>{{ status.fallback.provider }}</strong> · Model: <strong>{{ status.fallback.model }}</strong>. Backup calls count toward the same limits.</p>
       <p><strong>{{ status.state }}</strong> · {{ status.admitted }}/{{ status.max_requests }} requests · {{ status.in_flight }} in flight · <span v-if="status.unknown_usage_attempts != null">{{ status.unknown_usage_attempts }} with unknown token usage</span><span v-else>Unknown token usage count not reported</span> · {{ Math.round(status.elapsed_seconds) }} seconds elapsed</p>
       <p v-if="status.unknown_usage_attempts > 0">Unknown token usage can include in-flight requests and does not mean they are still running. These counts can overlap; do not add them.</p>
       <div v-if="status.quotas?.workspace" aria-label="Shared workspace quota">
@@ -73,6 +74,12 @@ const renewBudget = ref('')
 const usd = micros => new Intl.NumberFormat('en-US', { style:'currency', currency:'USD', minimumFractionDigits:2, maximumFractionDigits:6 }).format(micros / 1e6)
 const validUsd = value => /^(0|[1-9][0-9]{0,6})(\.[0-9]{1,6})?$/.test(value) && Number(value) <= 1000000
 const spendValid = computed(() => configuration.value?.quotas?.managed || !spendEnabled.value || ([budgetUsd, reserveUsd, inputRate, outputRate].every(field => validUsd(field.value)) && Number(reserveUsd.value) > 0 && Number(budgetUsd.value) >= Number(reserveUsd.value) && !!priceReference.value.trim()))
+const displayedFallback = computed(() => {
+  if (status.value) return status.value.fallback || null
+  if (!configuration.value?.fallback) return null
+  if (configuration.value?.quotas?.managed || spendEnabled.value) return null
+  return configuration.value.fallback
+})
 const renewSpendValid = computed(() => !status.value?.spend || (validUsd(renewBudget.value) && Math.round(Number(renewBudget.value) * 1e6) >= status.value.spend.estimated_micro_usd + status.value.spend.reserved_micro_usd + status.value.spend.reserve_micro_usd))
 const renewRequests = ref(60), renewMinutes = ref(30), acknowledgeUnknown = ref(false)
 let renewalKey = crypto.randomUUID()

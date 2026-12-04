@@ -987,6 +987,7 @@ const runtimeMode = ref('realistic')
 
 // Watch stage to update phase
 watch(currentStage, (newStage) => {
+  if (!taskId.value || awaitingConfig.value) return
   if (newStage === 'GenerateAgentPersona' || newStage === 'generating_profiles') {
     phase.value = 1
   } else if (newStage === 'Generate Simulation Configuration' || newStage === 'generating_config') {
@@ -1263,6 +1264,7 @@ const preparationFailure = (error) => {
 const reopenAfterAllowanceStop = (error) => {
   if (!ALLOWANCE_STOPS[error]) return
   taskId.value = null
+  currentStage.value = ''
   phase.value = 0
   awaitingConfig.value = true
 }
@@ -1420,6 +1422,27 @@ const pollPrepareStatus = async () => {
       prepareProgress.value = data.progress || 0
       progressMessage.value = data.message || ''
 
+      // Handle terminal states before stage updates so queued stage watchers cannot revert recovery.
+      if (data.status === 'failed') {
+        addLog(`✗ Preparation failed: ${preparationFailure(data.error)}`)
+        stopPolling()
+        stopProfilesPolling()
+        reopenAfterAllowanceStop(data.error)
+        return
+      }
+
+      if (data.status === 'completed' || data.status === 'ready' || data.already_prepared) {
+        const completedTiming = data.result?.timings?.simulation_prepare || data.prepare_info?.timings?.simulation_prepare
+        if (completedTiming) {
+          prepareTiming.value = completedTiming
+        }
+        addLog('✓ Preparation work completed')
+        stopPolling()
+        stopProfilesPolling()
+        await loadPreparedData()
+        return
+      }
+
       // Parse phase information and output detailed log
       if (data.progress_detail) {
         currentStage.value = data.progress_detail.current_stage_name || ''
@@ -1450,23 +1473,6 @@ const pollPrepareStatus = async () => {
           lastLoggedMessage = data.message
           addLog(data.message)
         }
-      }
-
-      // Check if completed
-      if (data.status === 'completed' || data.status === 'ready' || data.already_prepared) {
-        const completedTiming = data.result?.timings?.simulation_prepare || data.prepare_info?.timings?.simulation_prepare
-        if (completedTiming) {
-          prepareTiming.value = completedTiming
-        }
-        addLog('✓ Preparation work completed')
-        stopPolling()
-        stopProfilesPolling()
-        await loadPreparedData()
-      } else if (data.status === 'failed') {
-        addLog(`✗ Preparation failed: ${preparationFailure(data.error)}`)
-        stopPolling()
-        stopProfilesPolling()
-        reopenAfterAllowanceStop(data.error)
       }
     }
   } catch (err) {

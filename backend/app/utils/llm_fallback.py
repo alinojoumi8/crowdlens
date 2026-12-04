@@ -4,13 +4,19 @@ Set LLM_FALLBACK_API_KEY, LLM_FALLBACK_BASE_URL and LLM_FALLBACK_MODEL_NAME
 (OpenAI-compatible, for example OpenRouter) to enable it. A workflow can use
 the backup only if its authorization names it.
 """
+import json
 import os
 import threading
 import time
 
 LIMIT_STATUSES = {429, 503, 529}
-LIMIT_WORDS = ('rate limit', 'rate_limit', 'too many requests', 'quota',
-               'usage limit', 'insufficient balance', 'insufficient_balance')
+LIMIT_ERROR_CODES = {
+    'rate_limit', 'rate_limit_error', 'rate_limit_exceeded',
+    'too_many_requests', 'quota_exceeded', 'insufficient_quota',
+    'insufficient_balance', 'usage_limit', 'usage_limit_exceeded',
+    'overloaded', 'overloaded_error', 'resource_exhausted',
+    '1008',  # MiniMax insufficient balance status_code
+}
 
 _lock = threading.Lock()
 _limited_until = {}
@@ -45,6 +51,40 @@ def usable_backup(settings):
     return bool(settings) and scope_authorizes(settings['model'], settings['base_url'])
 
 
+def _extract_error_codes(exc, response):
+    """Extract explicit provider error codes/types without matching arbitrary message text."""
+    codes = set()
+    for attr in ('code', 'type'):
+        value = getattr(exc, attr, None)
+        if value is not None:
+            codes.add(str(value).strip().lower())
+    payload = getattr(exc, 'body', None)
+    if not isinstance(payload, dict) and response is not None:
+        try:
+            payload = response.json()
+        except Exception:
+            try:
+                payload = json.loads(response.text or '')
+            except Exception:
+                payload = None
+    if isinstance(payload, dict):
+        for key in ('code', 'type', 'error_code', 'status_code'):
+            value = payload.get(key)
+            if value is not None:
+                codes.add(str(value).strip().lower())
+        error = payload.get('error')
+        if isinstance(error, dict):
+            for key in ('code', 'type', 'status'):
+                value = error.get(key)
+                if value is not None:
+                    codes.add(str(value).strip().lower())
+        base_resp = payload.get('base_resp')
+        if isinstance(base_resp, dict) and base_resp.get('status_code') is not None:
+            codes.add(str(base_resp['status_code']).strip().lower())
+    codes.discard('')
+    return codes
+
+
 def is_limit_error(exc):
     """True when the provider refused the call for rate or quota reasons."""
     response = getattr(exc, 'response', None)
@@ -53,11 +93,7 @@ def is_limit_error(exc):
         return True
     if not status or status < 400:
         return False
-    try:
-        text = (response.text or '').lower()
-    except Exception:
-        text = ''
-    return any(word in text for word in LIMIT_WORDS)
+    return bool(_extract_error_codes(exc, response) & LIMIT_ERROR_CODES)
 
 
 def _cooldown_seconds():

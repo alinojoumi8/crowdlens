@@ -326,36 +326,58 @@ class LLMClient:
             Parsed JSON object
         """
         if disable_reasoning and self._is_ollama():
-            base_url = (self.base_url or "").rstrip("/")
-            if base_url.endswith("/v1"):
-                base_url = base_url[:-3]
-            options: Dict[str, Any] = {
-                "temperature": temperature,
-                "num_predict": max_tokens,
-            }
-            if self._num_ctx:
-                options["num_ctx"] = self._num_ctx
-            started = time.monotonic()
-            with transport_attempt(self.model, self.base_url) as receipt:
-                native_response = requests.post(
-                    f"{base_url}/api/chat",
-                    json={"model": self.model, "messages": messages, "stream": False,
-                          "think": False, "format": "json", "options": options},
-                    timeout=self.timeout if request_timeout is None else request_timeout,
-                )
-                receipt['http_status'] = getattr(native_response, 'status_code', 200)
-                native_response.raise_for_status()
-                body = native_response.json()
-                receipt['usage'] = {key: value for key, value in {
-                    'input_tokens': body.get('prompt_eval_count'), 'output_tokens': body.get('eval_count')
-                }.items() if value is not None}
-            if usage_callback:
-                usage_callback('ollama', body.get('model', self.model),
-                    {'input_tokens': body.get('prompt_eval_count'), 'output_tokens': body.get('eval_count')},
-                    (time.monotonic() - started) * 1000)
-            response = (body.get("message") or {}).get("content", "")
-            if not isinstance(response, str) or not response.strip():
-                raise ValueError("Ollama returned no JSON content")
+            backup_call = dict(
+                messages=messages,
+                temperature=temperature,
+                max_tokens=max_tokens,
+                response_format={"type": "json_object"},
+                **({k: v for k, v in dict(
+                    request_timeout=request_timeout,
+                    request_max_retries=request_max_retries,
+                    usage_callback=usage_callback,
+                ).items() if v is not None}),
+            )
+            backup = self._backup()
+            if backup and primary_limited(self.model, self.base_url):
+                response = backup.chat(**backup_call)
+            else:
+                base_url = (self.base_url or "").rstrip("/")
+                if base_url.endswith("/v1"):
+                    base_url = base_url[:-3]
+                options: Dict[str, Any] = {
+                    "temperature": temperature,
+                    "num_predict": max_tokens,
+                }
+                if self._num_ctx:
+                    options["num_ctx"] = self._num_ctx
+                started = time.monotonic()
+                try:
+                    with transport_attempt(self.model, self.base_url) as receipt:
+                        native_response = requests.post(
+                            f"{base_url}/api/chat",
+                            json={"model": self.model, "messages": messages, "stream": False,
+                                  "think": False, "format": "json", "options": options},
+                            timeout=self.timeout if request_timeout is None else request_timeout,
+                        )
+                        receipt['http_status'] = getattr(native_response, 'status_code', 200)
+                        native_response.raise_for_status()
+                        body = native_response.json()
+                        receipt['usage'] = {key: value for key, value in {
+                            'input_tokens': body.get('prompt_eval_count'), 'output_tokens': body.get('eval_count')
+                        }.items() if value is not None}
+                    if usage_callback:
+                        usage_callback('ollama', body.get('model', self.model),
+                            {'input_tokens': body.get('prompt_eval_count'), 'output_tokens': body.get('eval_count')},
+                            (time.monotonic() - started) * 1000)
+                    response = (body.get("message") or {}).get("content", "")
+                    if not isinstance(response, str) or not response.strip():
+                        raise ValueError("Ollama returned no JSON content")
+                except Exception as exc:
+                    if not backup or not is_limit_error(exc):
+                        raise
+                    logger.warning("Main LLM %s is rate limited (%s); using backup %s", self.model, exc, backup.model)
+                    mark_primary_limited(self.model, self.base_url)
+                    response = backup.chat(**backup_call)
         else:
             response = self.chat(
                 messages=messages,

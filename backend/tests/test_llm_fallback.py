@@ -138,16 +138,41 @@ def test_simulation_agent_uses_backup_on_rate_limit(monkeypatch, tmp_path):
 
 @pytest.mark.parametrize('status, body, limited', [
     (429, '', True),
+    (503, '', True),
     (529, '', True),
-    (400, '{"error": "insufficient balance"}', True),
-    (403, '{"error": "Usage limit exceeded for this plan"}', True),
+    (400, '{"error": {"type": "insufficient_balance", "message": "balance exhausted"}}', True),
+    (403, '{"error": {"code": "usage_limit_exceeded", "message": "Usage limit exceeded"}}', True),
+    (400, '{"base_resp": {"status_code": 1008, "status_msg": "insufficient balance"}}', True),
     (400, '{"error": "invalid prompt"}', False),
+    (404, '{"error": {"code": "model_not_found", "message": "Model quota-test not found"}}', False),
 ])
 def test_limit_error_detection(status, body, limited):
     result = requests.Response()
     result.status_code = status
     result._content = body.encode()
     assert llm_fallback.is_limit_error(requests.HTTPError(response=result)) is limited
+
+
+def test_404_model_not_found_with_quota_in_name_does_not_trigger_backup(monkeypatch, tmp_path):
+    ledger = WorkflowLedger(tmp_path / 'control.sqlite')
+    wid = ledger.authorize(
+        request_key='quota-model-404', provider='minimax', model='quota-test', base_url=MAIN,
+        input_description='fictional fixture', max_requests=10, max_seconds=60, confirmed=True,
+        fallback=FALLBACK,
+    )['workflow_id']
+    calls = []
+    monkeypatch.setattr(
+        requests,
+        'post',
+        lambda *a, **k: response(404, {'error': {'code': 'model_not_found', 'message': 'Model quota-test not found'}}),
+    )
+    with execution_scope(ledger, wid, 'report'):
+        client = LLMClient(api_key='synthetic', base_url=MAIN, model='quota-test')
+        backup_transport(client, calls)
+        with pytest.raises(requests.HTTPError):
+            client.chat([{'role': 'user', 'content': 'fixture'}])
+    assert calls == []
+    assert not llm_fallback.primary_limited('quota-test', MAIN)
 
 
 def test_configuration_and_authorization_include_the_backup(monkeypatch, tmp_path):
@@ -279,3 +304,64 @@ def test_authorized_backup_gets_a_turn_before_retries_exhaust_allowance(monkeypa
 
     assert calls == ['main', 'backup']
     assert [a['model'] for a in ledger.status(wid)['attempts']] == ['main-model', 'backup-model']
+
+
+@pytest.mark.parametrize('status', [429, 503, 529])
+def test_native_ollama_chat_json_uses_backup_and_respects_cooldown(monkeypatch, tmp_path, status):
+    ollama_url = 'http://127.0.0.1:11434/v1'
+    ledger = WorkflowLedger(tmp_path / 'control.sqlite')
+    wid = ledger.authorize(
+        request_key=f'ollama-{status}', provider='ollama', model='main-ollama', base_url=ollama_url,
+        input_description='fictional fixture', max_requests=10, max_seconds=60, confirmed=True,
+        fallback=FALLBACK,
+    )['workflow_id']
+    calls = []
+    json_reply = {
+        **REPLY,
+        'choices': [{'index': 0, 'message': {'role': 'assistant', 'content': '{"ok": true}'}, 'finish_reason': 'stop'}],
+    }
+
+    def post(url, **kwargs):
+        calls.append('ollama')
+        return response(status, {'error': {'type': 'rate_limit_error'}})
+
+    monkeypatch.setattr(requests, 'post', post)
+    with execution_scope(ledger, wid, 'economy'):
+        client = LLMClient(api_key='ollama', base_url=ollama_url, model='main-ollama')
+        backup = client._backup()
+
+        def handler(request):
+            calls.append('backup')
+            return httpx.Response(200, json=json_reply)
+
+        backup.client = OpenAI(api_key='synthetic', base_url=BACKUP, max_retries=0,
+                               http_client=httpx.Client(transport=httpx.MockTransport(handler)))
+        assert client.chat_json([{'role': 'user', 'content': 'fixture'}], disable_reasoning=True) == {'ok': True}
+        assert client.chat_json([{'role': 'user', 'content': 'fixture'}], disable_reasoning=True) == {'ok': True}
+
+    assert calls == ['ollama', 'backup', 'backup']
+    assert llm_fallback.primary_limited('main-ollama', ollama_url)
+    assert [a['model'] for a in ledger.status(wid)['attempts']] == ['main-ollama', 'backup-model', 'backup-model']
+
+
+def test_native_ollama_chat_json_respects_backup_authorization(monkeypatch, tmp_path):
+    ollama_url = 'http://127.0.0.1:11434/v1'
+    ledger = WorkflowLedger(tmp_path / 'control.sqlite')
+    wid = ledger.authorize(
+        request_key='ollama-no-backup', provider='ollama', model='main-ollama', base_url=ollama_url,
+        input_description='fictional fixture', max_requests=10, max_seconds=60, confirmed=True,
+        fallback=None,
+    )['workflow_id']
+    calls = []
+
+    def post(url, **kwargs):
+        calls.append('ollama')
+        return response(429, {'error': {'type': 'rate_limit_error'}})
+
+    monkeypatch.setattr(requests, 'post', post)
+    with execution_scope(ledger, wid, 'economy'):
+        client = LLMClient(api_key='ollama', base_url=ollama_url, model='main-ollama')
+        with pytest.raises(requests.HTTPError):
+            client.chat_json([{'role': 'user', 'content': 'fixture'}], disable_reasoning=True)
+    assert calls == ['ollama']
+    assert not llm_fallback.primary_limited('main-ollama', ollama_url)

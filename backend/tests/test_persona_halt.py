@@ -3,6 +3,7 @@
 Before the fix, every remaining persona retried three times and then got a
 rule-based persona, so a halted run kept working for minutes.
 """
+import concurrent.futures
 import threading
 
 import pytest
@@ -72,6 +73,16 @@ def test_a_halt_stops_the_batch_without_waiting_for_running_calls(monkeypatch, h
     client = FirstCallHalts(halt)
     gen = generator(monkeypatch, client)
     outcome = {}
+    submitted = []
+    real_executor = concurrent.futures.ThreadPoolExecutor
+
+    class TrackingExecutor(real_executor):
+        def submit(self, fn, *args, **kwargs):
+            future = super().submit(fn, *args, **kwargs)
+            submitted.append(future)
+            return future
+
+    monkeypatch.setattr(concurrent.futures, 'ThreadPoolExecutor', TrackingExecutor)
 
     def run():
         try:
@@ -86,6 +97,8 @@ def test_a_halt_stops_the_batch_without_waiting_for_running_calls(monkeypatch, h
         # The halt reached the caller while sibling calls were still blocked.
         assert not caller.is_alive()
         assert outcome.get('error') is halt
+        assert len(submitted) == 20
+        assert sum(1 for future in submitted if future.cancelled()) >= 17
     finally:
         client.release.set()
         caller.join(5)

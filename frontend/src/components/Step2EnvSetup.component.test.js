@@ -186,3 +186,26 @@ it('ignores a late status answer about an older preparation task', async () => {
   // The new task keeps running: the old failure does not reopen Prepare.
   expect(prepare()).toBeFalsy()
 })
+
+it('keeps Prepare unlocked when a failed allowance response includes progress_detail stage info', async () => {
+  vi.useFakeTimers({toFake: ['setInterval','clearInterval']})
+  getSimulation.mockResolvedValue({success:true,data:{}})
+  getPrepareStatus
+    .mockResolvedValueOnce({success:true,data:{status:'processing',task_id:'task_stage_fail',progress:20}})
+    .mockResolvedValue({
+      success:true,
+      data:{
+        status:'failed',
+        error:'runtime_limit',
+        progress_detail:{current_stage_name:'generating_profiles',current_stage:'profiles',current_item:1,total_items:6}
+      }
+    })
+  getSimulationProfilesRealtime.mockResolvedValue({success:true,data:{profiles:[],total_expected:6}})
+  wrapper = mount(Step2EnvSetup,{props:{simulationId:'sim_stage_fail',systemLogs:[]}})
+  await flushPromises()
+  await vi.advanceTimersByTimeAsync(3000)
+  await flushPromises()
+  const button = wrapper.findAll('button').find(b=>b.text()==='Prepare environment →')
+  expect(button).toBeTruthy()
+  expect(fieldSelect(wrapper,'Mode').attributes('disabled')).toBeUndefined()
+})
