@@ -6,9 +6,23 @@
       <p>These checks do not generate content or test inference.</p>
       <dl>
         <dt>Generation · {{ data.llm?.model || 'No model' }}</dt>
-        <dd>{{ words(data.llm?.state) }} — {{ data.llm?.message }}</dd>
+        <dd>
+          {{ words(data.llm?.state) }} — {{ data.llm?.message }}
+          <p v-if="data.llm?.model_warning" class="advisory">{{ data.llm.model_warning }}</p>
+          <p v-if="data.llm?.state === 'missing_model' && data.llm?.install_command" class="action-hint">
+            Install with <code>{{ data.llm.install_command }}</code>
+            <template v-if="data.llm?.suggested_models?.length">
+              or set <code>LLM_MODEL_NAME</code> to an installed model ({{ data.llm.suggested_models.slice(0, 3).join(', ') }}).
+            </template>
+          </p>
+        </dd>
         <dt>Embeddings · {{ data.embedding?.model || 'No model' }}</dt>
-        <dd>{{ words(data.embedding?.state) }} — {{ data.embedding?.message || data.embedding?.error }}</dd>
+        <dd>
+          {{ words(data.embedding?.state) }} — {{ data.embedding?.message || data.embedding?.error }}
+          <p v-if="data.embedding?.state === 'missing_model' && data.embedding?.install_command" class="action-hint">
+            Install with <code>{{ data.embedding.install_command }}</code>
+          </p>
+        </dd>
         <dt>Source graph / Saved data</dt>
         <dd>{{ data.neo4j?.healthy ? 'Available' : 'Unavailable' }} / {{ data.control_db?.healthy ? 'Available' : 'Unavailable' }}</dd>
         <template v-for="area in data.disk?.areas || []" :key="area.name">
@@ -49,6 +63,9 @@ p, dd { line-height: 1.5; overflow-wrap: anywhere; }
 dt { margin-top: .8rem; font-weight: 600; }
 dd { margin: .2rem 0 0; }
 .hint { margin-top: .9rem; color: #535b65; font-size: .8rem; }
+.advisory { margin: .45rem 0 0; padding: .45rem .65rem; border-left: 3px solid #b45309; background: #fffbeb; color: #7c2d12; font-size: .88rem; border-radius: 0 4px 4px 0; }
+.action-hint { margin: .4rem 0 0; color: #1f2937; font-size: .88rem; }
+.action-hint code { padding: .1rem .35rem; background: #f3f4f6; border: 1px solid #d1d5db; border-radius: 3px; font-family: 'JetBrains Mono', monospace; font-size: .82rem; }
 button { margin-top: .8rem; padding: .6rem .8rem; min-height: 44px; background: #f3f7fa; color: #254b73; border: 1px solid #254b73; border-radius: 4px; cursor: pointer; }
 button:focus-visible { outline: 3px solid #d89522; outline-offset: 3px; }
 </style>

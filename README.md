@@ -119,16 +119,40 @@ take them to real people.
 
 ## Quick Start
 
-You need Docker and Docker Compose. For a manual install, see
+You need Docker and Docker Compose (or Python 3.11 + `uv` + Node 22 + `pnpm` for
+local development with `--manual`). For full configuration details, see
 [Setup and configuration](docs/setup.md).
 
 The container serves the built frontend and API with Gunicorn. See the
 [production release and rollback guide](docs/CI-AND-RELEASE-WORKFLOW.md) for
 image verification, upload ownership, release gates and recovery.
 
+### 1-command local quick start
+
 ```bash
 git clone https://github.com/alinojoumi8/crowdlens.git crowdlens
 cd crowdlens
+./scripts/quickstart.sh
+```
+
+`scripts/quickstart.sh` runs a preflight check, creates `.env` from `.env.example`
+with a generated `NEO4J_PASSWORD` and Docker service URLs if `.env` does not exist
+(existing `.env` files are preserved), selects a RAM-appropriate local Ollama
+model, starts the Compose stack, and pulls any missing local models.
+
+Useful flags:
+
+- `./scripts/quickstart.sh --check` — read-only preflight check (inspects Docker/toolchain, `.env`, RAM, and local Ollama models without making changes)
+- `./scripts/quickstart.sh --model qwen2.5:14b` — pick a lighter local chat model
+- `./scripts/quickstart.sh --gpu` — enable NVIDIA GPU acceleration via `docker-compose.gpu.yml`
+- `./scripts/quickstart.sh --manual` — launch local Python/Node dev servers against host Ollama and Neo4j
+
+Open `http://localhost:3000` — that's it.
+
+<details>
+<summary>Manual Docker Compose commands</summary>
+
+```bash
 cp .env.example .env
 
 # Generate a password, then paste it into NEO4J_PASSWORD= in .env
@@ -147,14 +171,14 @@ docker compose exec ollama ollama pull qwen2.5:32b
 docker compose exec ollama ollama pull nomic-embed-text
 ```
 
-Open `http://localhost:3000` — that's it.
-
 All published ports bind to loopback. To opt into NVIDIA GPU acceleration,
 start the same stack with the GPU override:
 
 ```bash
 docker compose -f docker-compose.yml -f docker-compose.gpu.yml up -d
 ```
+
+</details>
 
 Local models need a capable machine. See the
 [hardware requirements](docs/setup.md#hardware-requirements) for memory, VRAM,
