@@ -147,3 +147,72 @@ def test_gemini_uses_metadata_and_keeps_key_out_of_url(monkeypatch):
     assert result['state']=='reachable' and result['inference_verified'] is False
     assert calls[0][0]=='https://provider.invalid/v1beta/models'
     assert calls[0][1]['headers']=={'x-goog-api-key':'secret-test'}
+
+
+def test_ollama_missing_chat_model_reports_install_command_and_chat_alternatives(monkeypatch):
+    payload = {
+        'models': [
+            {'name': 'nomic-embed-text:latest', 'size': 274_000_000, 'details': {'family': 'nomic-bert', 'parameter_size': '137M'}},
+            {'name': 'llama3.1:8b', 'size': 4_900_000_000, 'details': {'family': 'llama', 'parameter_size': '8.0B'}},
+            {'name': 'qwen2.5:14b', 'size': 9_000_000_000, 'details': {'family': 'qwen2', 'parameter_size': '14.8B'}},
+        ]
+    }
+    monkeypatch.setattr(r.requests, 'get', lambda *a, **k: Response(payload))
+    result = r.model_metadata('ollama', 'http://127.0.0.1:11434/v1', 'qwen2.5:32b', purpose='chat')
+    assert result['state'] == 'missing_model'
+    assert result['healthy'] is False
+    assert result['install_command'] == 'ollama pull qwen2.5:32b'
+    assert result['suggested_models'] == ['qwen2.5:14b', 'llama3.1:8b']
+    assert result['installed_count'] == 3
+    assert 'absent from Ollama' in result['message']
+
+
+def test_ollama_missing_embedding_model_suggests_only_embeddings(monkeypatch):
+    payload = {
+        'models': [
+            {'name': 'qwen2.5:14b', 'size': 9_000_000_000, 'details': {'family': 'qwen2', 'parameter_size': '14.8B'}},
+            {'name': 'mxbai-embed-large:latest', 'size': 670_000_000, 'details': {'family': 'bert', 'parameter_size': '335M'}},
+        ]
+    }
+    monkeypatch.setattr(r.requests, 'get', lambda *a, **k: Response(payload))
+    result = r.model_metadata('ollama', 'http://127.0.0.1:11434', 'nomic-embed-text', purpose='embedding')
+    assert result['state'] == 'missing_model'
+    assert result['install_command'] == 'ollama pull nomic-embed-text'
+    assert result['suggested_models'] == ['mxbai-embed-large:latest']
+
+
+def test_ollama_small_chat_model_warns_without_blocking_and_skips_large_or_embedding(monkeypatch):
+    payload = {
+        'models': [
+            {'name': 'llama3.2:3b', 'details': {'parameter_size': '3.2B'}},
+            {'name': 'qwen2.5:1.5b'},
+            {'name': 'qwen2.5:14b', 'details': {'parameter_size': '14.8B'}},
+            {'name': 'nomic-embed-text:latest', 'details': {'family': 'nomic-bert', 'parameter_size': '137M'}},
+        ]
+    }
+    monkeypatch.setattr(r.requests, 'get', lambda *a, **k: Response(payload))
+
+    small_meta = r.model_metadata('ollama', 'http://127.0.0.1:11434/v1', 'llama3.2:3b', purpose='chat')
+    assert small_meta['state'] == 'reachable' and small_meta['healthy'] is True
+    assert small_meta['parameter_size'] == '3.2B'
+    assert '3.2B' in small_meta['model_warning']
+
+    small_tag = r.model_metadata('ollama', 'http://127.0.0.1:11434/v1', 'qwen2.5:1.5b', purpose='chat')
+    assert small_tag['healthy'] is True
+    assert '1.5B' in small_tag['model_warning']
+
+    large = r.model_metadata('ollama', 'http://127.0.0.1:11434/v1', 'qwen2.5:14b', purpose='chat')
+    assert large['healthy'] is True
+    assert 'model_warning' not in large
+
+    embed = r.model_metadata('ollama', 'http://127.0.0.1:11434', 'nomic-embed-text', purpose='embedding')
+    assert embed['healthy'] is True
+    assert 'model_warning' not in embed
+
+
+def test_ollama_unsafe_model_name_omits_install_command(monkeypatch):
+    monkeypatch.setattr(r.requests, 'get', lambda *a, **k: Response({'models': []}))
+    result = r.model_metadata('ollama', 'http://127.0.0.1:11434/v1', 'qwen2.5; rm -rf /', purpose='chat')
+    assert result['state'] == 'missing_model'
+    assert 'install_command' not in result
+    assert 'rm -rf' not in result['message']
