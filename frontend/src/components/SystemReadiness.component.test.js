@@ -27,3 +27,16 @@ it('keeps unsupported checks unverified', async () => {
   service.get.mockResolvedValue({data:{...status,readiness:'unverified',llm:{state:'unverified',message:'Metadata unsupported.'}}})
   wrapper=mount(SystemReadiness);await flushPromises();expect(wrapper.text()).toContain('Readiness unverified')
 })
+it('renders actionable Ollama pull command, alternatives, and small-model advisory', async () => {
+  service.get.mockResolvedValueOnce({data:{...status,readiness:'unavailable',llm:{model:'qwen2.5:32b',state:'missing_model',message:'Configured model is absent from Ollama.',install_command:'ollama pull qwen2.5:32b',suggested_models:['qwen2.5:14b','llama3.1:8b']},embedding:{model:'nomic-embed-text',state:'missing_model',message:'Missing.',install_command:'ollama pull nomic-embed-text'}}})
+  wrapper=mount(SystemReadiness);await flushPromises()
+  expect(wrapper.text()).toContain('ollama pull qwen2.5:32b')
+  expect(wrapper.text()).toContain('qwen2.5:14b, llama3.1:8b')
+  expect(wrapper.text()).toContain('ollama pull nomic-embed-text')
+  wrapper.unmount()
+
+  service.get.mockResolvedValueOnce({data:{...status,readiness:'ready',llm:{model:'qwen2.5:3b',state:'reachable',message:'Configured model is listed.',model_warning:'Configured local model (3.1B) is under 7B parameters.'}}})
+  wrapper=mount(SystemReadiness);await flushPromises()
+  expect(wrapper.text()).toContain('Checks passed')
+  expect(wrapper.text()).toContain('under 7B parameters')
+})

@@ -40,7 +40,13 @@ def get_status():
     control = control_db.health_status() if control_db else {'healthy':False,'error':'Control database not initialized'}
     control['migration'] = current_app.extensions.get('control_db_migration', {})
     control['runner_reconciliation'] = current_app.extensions.get('simulation_reconciliation', {'checked':0,'alive':0,'interrupted':0})
-    llm = model_metadata(Config.LLM_DEFAULT_PROVIDER, Config.LLM_BASE_URL, Config.LLM_MODEL_NAME, Config.LLM_API_KEY)
+    llm = model_metadata(
+        Config.LLM_DEFAULT_PROVIDER,
+        Config.LLM_BASE_URL,
+        Config.LLM_MODEL_NAME,
+        Config.LLM_API_KEY,
+        'chat',
+    )
     llm['base_url'] = Config.LLM_BASE_URL
     neo4j = storage.health_status() if storage else {'healthy':False,'error':'GraphStorage not initialized','uri':Config.NEO4J_URI}
     embedding = neo4j.get('embedding', {'healthy':False, 'state':'unavailable','error':'GraphStorage not initialized'})

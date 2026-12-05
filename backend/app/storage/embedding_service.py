@@ -252,7 +252,7 @@ class EmbeddingService:
     def health_status(self) -> Dict[str, Any]:
         """Model metadata only: polling must never embed text or pull models."""
         from ..services.readiness import model_metadata
-        status = model_metadata(self.provider, self.base_url, self.model, self.api_key)
+        status = model_metadata(self.provider, self.base_url, self.model, self.api_key, 'embedding')
         return {**self.info.to_dict(), **status, 'ready': status.get('healthy', False),
                 'error': None if status.get('healthy') else status.get('message')}
 
