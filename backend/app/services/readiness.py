@@ -5,12 +5,22 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import tempfile
 import threading
 import time
 from urllib.parse import urlsplit
 
 import requests
+
+_SAFE_OLLAMA_MODEL_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$')
+_PARAM_SIZE_RE = re.compile(r'^\s*(\d+(?:\.\d+)?)\s*([bmBM])\s*$')
+_MODEL_TAG_BILLIONS_RE = re.compile(r'(?i)(?:^|[:\-_])(\d+(?:\.\d+)?)b(?:$|[:\-_])')
+_EMBEDDING_HINTS = ('embed', 'bge-', 'e5-', 'minilm', 'rerank')
+_EMBEDDING_FAMILIES = {'bert', 'nomic-bert'}
+_MIN_RECOMMENDED_CHAT_BILLIONS = 7.0
+_MAX_REPORTED_MODELS = 20
+_MAX_SUGGESTED_MODELS = 5
 
 
 class ProbeCache:
@@ -47,18 +57,112 @@ MODEL_CACHE = ProbeCache()
 DISK_CACHE = ProbeCache()
 
 
-def model_metadata(provider, base_url, model, api_key=None):
+def _is_embedding_model(name, row):
+    lowered = (name or '').lower()
+    if any(hint in lowered for hint in _EMBEDDING_HINTS):
+        return True
+    details = row.get('details') if isinstance(row, dict) else None
+    if isinstance(details, dict):
+        family = str(details.get('family') or '').lower()
+        families = {str(item).lower() for item in (details.get('families') or []) if item}
+        if family in _EMBEDDING_FAMILIES or bool(families & _EMBEDDING_FAMILIES):
+            return True
+    return False
+
+
+def _parse_parameter_billions(row, model_name):
+    details = row.get('details') if isinstance(row, dict) else None
+    if isinstance(details, dict):
+        raw_size = details.get('parameter_size')
+        if isinstance(raw_size, str):
+            match = _PARAM_SIZE_RE.match(raw_size)
+            if match:
+                value = float(match.group(1))
+                return value / 1000.0 if match.group(2).lower() == 'm' else value
+    match = _MODEL_TAG_BILLIONS_RE.search(model_name or '')
+    if match:
+        return float(match.group(1))
+    return None
+
+
+def _safe_ollama_pull_command(model):
+    if isinstance(model, str) and _SAFE_OLLAMA_MODEL_RE.fullmatch(model):
+        return f'ollama pull {model}'
+    return None
+
+
+def _ollama_model_insights(rows, model, wanted, purpose):
+    indexed = []
+    for row in rows:
+        name = row.get('name') or row.get('model')
+        if isinstance(name, str) and name:
+            indexed.append((name, row))
+    all_names = sorted({name for name, _ in indexed})
+    insights = {
+        'installed_models': all_names[:_MAX_REPORTED_MODELS],
+        'installed_count': len(all_names),
+    }
+
+    matched_row = next((row for name, row in indexed if name in wanted), None)
+    if matched_row is not None:
+        details = matched_row.get('details') if isinstance(matched_row.get('details'), dict) else {}
+        param_label = details.get('parameter_size') if isinstance(details.get('parameter_size'), str) else None
+        if param_label:
+            insights['parameter_size'] = param_label
+        if purpose == 'chat':
+            param_billions = _parse_parameter_billions(matched_row, model)
+            if param_billions is not None and param_billions < _MIN_RECOMMENDED_CHAT_BILLIONS:
+                size_text = param_label or f'{param_billions:g}B'
+                insights['model_warning'] = (
+                    f'Configured local model ({size_text}) is under 7B parameters. '
+                    'Structured graph extraction and multi-persona simulation work best with a 7B+ model '
+                    '(recommended: qwen2.5:14b or qwen2.5:32b).'
+                )
+        return insights
+
+    install_command = _safe_ollama_pull_command(model)
+    if install_command:
+        insights['install_command'] = install_command
+
+    want_embedding = purpose == 'embedding'
+    candidates = []
+    seen = set()
+    for name, row in indexed:
+        if name in seen:
+            continue
+        is_embed = _is_embedding_model(name, row)
+        if is_embed != want_embedding:
+            continue
+        seen.add(name)
+        param_b = _parse_parameter_billions(row, name) or 0.0
+        size_bytes = row.get('size') if isinstance(row.get('size'), (int, float)) else 0
+        candidates.append((param_b, size_bytes, name))
+
+    if want_embedding:
+        candidates.sort(key=lambda item: item[2])
+    else:
+        candidates.sort(key=lambda item: (-item[0], -item[1], item[2]))
+    suggested = [name for _, _, name in candidates[:_MAX_SUGGESTED_MODELS]]
+    if suggested:
+        insights['suggested_models'] = suggested
+    return insights
+
+
+def model_metadata(provider, base_url, model, api_key=None, purpose=None):
     provider = (provider or '').strip().lower()
-    key = (provider, base_url, model, hashlib.sha256((api_key or '').encode()).hexdigest())
-    result = MODEL_CACHE.get(key, lambda: _model_metadata(provider, base_url, model, api_key))
+    purpose_key = (purpose or '').strip().lower() or None
+    key = (provider, base_url, model, purpose_key, hashlib.sha256((api_key or '').encode()).hexdigest())
+    result = MODEL_CACHE.get(key, lambda: _model_metadata(provider, base_url, model, api_key, purpose=purpose_key))
     return {'provider': provider, 'model': model, **result}
 
 
-def _model_metadata(provider, base_url, model, api_key):
+def _model_metadata(provider, base_url, model, api_key, *, purpose=None):
     result = dict(provider=provider, model=model, configured=False, reachable=None,
                   model_available=None, healthy=False, inference_verified=False, probe='model_metadata_get')
     def outcome(state, message, **extra):
         return {**result, 'state': state, 'message': message, **extra}
+    if provider == 'none':
+        return outcome('disabled', 'Embeddings disabled; using local full-text keyword search.', configured=True, healthy=True, probe='none')
     if not base_url or not model or (provider != 'ollama' and not api_key):
         return outcome('unconfigured', 'Set the generation endpoint, model and required credentials.')
     result['configured'] = True
@@ -100,11 +204,18 @@ def _model_metadata(provider, base_url, model, api_key):
         wanted = {model, model + ':latest'} if provider == 'ollama' and ':' not in model else {model}
         if provider == 'gemini':
             wanted.add('models/' + model.removeprefix('models/'))
+        ollama_extra = _ollama_model_insights(rows, model, wanted, purpose) if provider == 'ollama' else {}
         if not wanted & identifiers:
             if payload.get('has_more') or payload.get('next_cursor') or payload.get('nextPageToken'):
-                return outcome('unverified', 'Model not found on the returned metadata page; listing is incomplete.')
-            return outcome('missing_model', 'Configured model is absent from the returned model list. Check its name or install it explicitly.', model_available=False)
-        return outcome('reachable', 'Configured model is listed. Inference has not been tested.', healthy=True, model_available=True)
+                return outcome('unverified', 'Model not found on the returned metadata page; listing is incomplete.', **ollama_extra)
+            message = 'Configured model is absent from the returned model list. Check its name or install it explicitly.'
+            if provider == 'ollama':
+                if ollama_extra.get('suggested_models'):
+                    message = 'Configured model is absent from Ollama. Pull the model or switch to an installed model.'
+                elif ollama_extra.get('install_command'):
+                    message = 'Configured model is absent from Ollama. Pull the model before running a workflow.'
+            return outcome('missing_model', message, model_available=False, **ollama_extra)
+        return outcome('reachable', 'Configured model is listed. Inference has not been tested.', healthy=True, model_available=True, **ollama_extra)
     except requests.Timeout:
         return outcome('unavailable', 'Metadata check timed out. Check the endpoint and retry.', reachable=False)
     except requests.RequestException:

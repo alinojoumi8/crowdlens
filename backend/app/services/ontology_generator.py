@@ -195,11 +195,12 @@ class OntologyGenerator:
             {"role": "user", "content": user_message}
         ]
 
-        # Call LLM
+        # Call LLM (omit fixed 4096 cap so reasoning models do not truncate JSON)
         result = self.llm_client.chat_json(
             messages=messages,
             temperature=0.3,
-            max_tokens=4096
+            max_tokens=None,
+            max_attempts=2,
         )
 
         # Validate and post-process
@@ -259,12 +260,18 @@ Based on the above content, design entity types and relationship types suitable 
     def _validate_and_process(self, result: Dict[str, Any]) -> Dict[str, Any]:
         """Validate and post-process result"""
 
-        # Ensure necessary fields exist
-        if "entity_types" not in result:
-            result["entity_types"] = []
-        if "edge_types" not in result:
-            result["edge_types"] = []
-        if "analysis_summary" not in result:
+        # Ensure necessary fields exist and discard malformed non-dict items
+        raw_entities = result.get("entity_types")
+        result["entity_types"] = [
+            e for e in (raw_entities if isinstance(raw_entities, list) else [])
+            if isinstance(e, dict) and str(e.get("name", "")).strip()
+        ]
+        raw_edges = result.get("edge_types")
+        result["edge_types"] = [
+            e for e in (raw_edges if isinstance(raw_edges, list) else [])
+            if isinstance(e, dict) and str(e.get("name", "")).strip()
+        ]
+        if "analysis_summary" not in result or not isinstance(result["analysis_summary"], str):
             result["analysis_summary"] = ""
 
         # Validate entity types

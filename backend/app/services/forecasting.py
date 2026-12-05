@@ -46,6 +46,28 @@ DEFAULT_HORIZONS = {
     "market_economy": "1m",
 }
 
+_QUALITATIVE_ONLY_RE = re.compile(
+    r"\b(?:"
+    r"qualitative[\s-]+only"
+    r"|qualitative\s+(?:assessment|analysis|review|report|feedback)\s+only"
+    r"|only\s+qualitative"
+    r"|(?:no|without|avoid|omit|exclude|disable)\s+(?:any\s+)?"
+    r"(?:numerical\s+|numeric\s+|scenario\s+|forecast\s+|outcome\s+)?"
+    r"(?:probabilit(?:y|ies)|percentages?|numeric(?:al)?\s+forecasts?)"
+    r"|do\s+not\s+(?:include|generate|provide|output|estimate|assign|invent|show|use)\s+"
+    r"(?:any\s+)?(?:numerical\s+|numeric\s+|scenario\s+|forecast\s+|outcome\s+)?"
+    r"(?:probabilit(?:y|ies)|percentages?|numeric(?:al)?\s+forecasts?)"
+    r")\b",
+    re.IGNORECASE,
+)
+
+
+def is_qualitative_only_requirement(text: Optional[str]) -> bool:
+    """Return True when a requirement explicitly opts out of probabilities/percentages."""
+    if not text or not isinstance(text, str):
+        return False
+    return bool(_QUALITATIVE_ONLY_RE.search(text))
+
 
 @dataclass
 class ForecastSettings:

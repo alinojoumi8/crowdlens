@@ -43,6 +43,7 @@ from .forecasting import (
     ForecastSynthesizer,
     forecast_to_markdown,
     infer_report_mode_from_forecast,
+    is_qualitative_only_requirement,
     load_simulation_config,
     normalize_forecast_settings,
 )
@@ -1030,7 +1031,7 @@ class ReportAgent:
         strict_antirepetition: bool = False,
         report_mode: str = "prediction",
         report_depth: str = "standard",
-        evidence_only: bool = False,
+        evidence_only: Optional[bool] = None,
         legal_authorities=None,
     ):
         """
@@ -1046,7 +1047,11 @@ class ReportAgent:
         self.graph_id = graph_id
         self.simulation_id = simulation_id
         self.simulation_requirement = simulation_requirement
-        self.evidence_only = evidence_only
+        self.evidence_only = (
+            bool(evidence_only)
+            if evidence_only is not None
+            else is_qualitative_only_requirement(simulation_requirement)
+        )
         self.disable_interviews = disable_interviews
         self.strict_antirepetition = strict_antirepetition
         self.simulation_config = load_simulation_config(simulation_id)
@@ -1322,6 +1327,34 @@ class ReportAgent:
                 "A quoted future or conditional action does not establish that it already happened. If the source author's "
                 "interpretation goes beyond quoted wording, distinguish the quotation from that inference and give "
                 "the plausible alternative reading. Do not infer dishonest intent from ambiguous words alone.")
+
+    @staticmethod
+    def _strip_fake_tool_results(response: str) -> str:
+        """Strip any <tool_result> blocks the LLM fabricated in its response."""
+        if not response:
+            return ""
+        tag_pattern = re.compile(r'</?tool_result\b[^>]*>', flags=re.IGNORECASE)
+        parts: List[str] = []
+        cursor = 0
+        depth = 0
+
+        for match in tag_pattern.finditer(response):
+            if depth == 0:
+                parts.append(response[cursor:match.start()])
+
+            if match.group(0).lstrip().startswith('</'):
+                depth = max(0, depth - 1)
+            else:
+                depth += 1
+            cursor = match.end()
+
+        if depth == 0:
+            parts.append(response[cursor:])
+
+        cleaned = ''.join(parts)
+        cleaned = re.sub(r'<tool_result\b.*$', '', cleaned, flags=re.IGNORECASE | re.DOTALL)
+        cleaned = re.sub(r'\n{3,}', '\n\n', cleaned)
+        return cleaned.strip()
 
     def _bind_report_contract(self, report):
         self.evidence_only = report.evidence_only
@@ -1774,11 +1807,20 @@ class ReportAgent:
             # Parse outline
             sections = []
             for section_data in response.get("sections", []):
+                if not isinstance(section_data, dict):
+                    continue
+                title = str(section_data.get("title", "")).strip()
+                if not title:
+                    continue
                 sections.append(ReportSection(
-                    title=section_data.get("title", ""),
-                    description=section_data.get("description", ""),
+                    title=title,
+                    description=str(section_data.get("description", "")).strip(),
                     content=""
                 ))
+
+            if not sections:
+                logger.warning("Outline planning returned zero usable sections; falling back to default outline")
+                return self._default_outline()
             
             outline = ReportOutline(
                 title=response.get("title", "Simulation Analysis Report"),
@@ -2154,7 +2196,8 @@ class ReportAgent:
 
                 if conflict_retries <= 2:
                     # First two times: discard this response and request LLM to reply again
-                    messages.append({"role": "assistant", "content": response})
+                    cleaned_response = ReportAgent._strip_fake_tool_results(response)
+                    messages.append({"role": "assistant", "content": cleaned_response})
                     messages.append({
                         "role": "user",
                         "content": (
@@ -2191,11 +2234,13 @@ class ReportAgent:
                     has_final_answer=has_final_answer
                 )
 
+            cleaned_response = ReportAgent._strip_fake_tool_results(response)
+
             # ── Case 1: LLM output Final Answer ──
             if has_final_answer:
                 # Insufficient tool calls, reject and request to continue calling tools
                 if tool_calls_count < min_tool_calls:
-                    messages.append({"role": "assistant", "content": response})
+                    messages.append({"role": "assistant", "content": cleaned_response})
                     unused_tools = all_tools - used_tools
                     unused_hint = f"(These tools have not been used, recommend using them: {', '.join(unused_tools)}）" if unused_tools else ""
                     messages.append({
@@ -2209,10 +2254,10 @@ class ReportAgent:
                     continue
 
                 # Normal completion
-                final_answer = response.split("Final Answer:")[-1].strip()
+                final_answer = cleaned_response.split("Final Answer:")[-1].strip()
                 final_answer = ReportManager._clean_section_content(final_answer, section.title)
                 if not final_answer:
-                    messages.append({"role": "assistant", "content": response})
+                    messages.append({"role": "assistant", "content": cleaned_response})
                     messages.append({"role": "user", "content": "Include the completed section prose after 'Final Answer:'."})
                     continue
                 logger.info(f"Section {section.title} generation completed (tool calls: {tool_calls_count}times)")
@@ -2230,7 +2275,7 @@ class ReportAgent:
             if has_tool_calls:
                 # Tool quota exhausted → inform clearly, request output Final Answer
                 if tool_calls_count >= self.MAX_TOOL_CALLS_PER_SECTION:
-                    messages.append({"role": "assistant", "content": response})
+                    messages.append({"role": "assistant", "content": cleaned_response})
                     messages.append({
                         "role": "user",
                         "content": REACT_TOOL_LIMIT_MSG.format(
@@ -2293,7 +2338,7 @@ class ReportAgent:
                 if unused_tools and tool_calls_count < self.MAX_TOOL_CALLS_PER_SECTION:
                     unused_hint = REACT_UNUSED_TOOLS_HINT.format(unused_list="、".join(unused_tools))
 
-                messages.append({"role": "assistant", "content": response})
+                messages.append({"role": "assistant", "content": cleaned_response})
                 messages.append({
                     "role": "user",
                     "content": REACT_OBSERVATION_TEMPLATE.format(
@@ -2308,7 +2353,7 @@ class ReportAgent:
                 continue
 
             # ── Case 3: NeitherTool call，nor Final Answer ──
-            messages.append({"role": "assistant", "content": response})
+            messages.append({"role": "assistant", "content": cleaned_response})
 
             if tool_calls_count < min_tool_calls:
                 # Tool callcount insufficient，recommend unused tools
@@ -2345,9 +2390,10 @@ class ReportAgent:
             max_tokens=4096
         )
 
-        if not response or "Final Answer:" not in response or self._parse_tool_calls(response):
+        cleaned_forced = ReportAgent._strip_fake_tool_results(response or "")
+        if not cleaned_forced or "Final Answer:" not in cleaned_forced or self._parse_tool_calls(cleaned_forced):
             raise ValueError("Section writer did not return a completed Final Answer within its bounded attempts")
-        final_answer = response.split("Final Answer:")[-1].strip()
+        final_answer = cleaned_forced.split("Final Answer:")[-1].strip()
         final_answer = ReportManager._clean_section_content(final_answer, section.title)
         if not final_answer:
             raise ValueError("Section writer did not return a completed Final Answer within its bounded attempts")
@@ -2488,8 +2534,10 @@ class ReportAgent:
             
             # Phase 2: Sequentially generate sectionsgeneration (per sectionsave）
             report.status = ReportStatus.GENERATING
-            
+
             total_sections = len(outline.sections)
+            if total_sections == 0:
+                raise ValueError("Report outline contains no sections")
             generated_sections = []  # savecontentfor context
             
             for i, section in enumerate(outline.sections):
@@ -3061,14 +3109,15 @@ class ReportAgent:
                                             call.get('parameters', call.get('params', {})))
                 tool_calls_made.append(call)
                 tool_turns += 1
-                messages.append({'role': 'assistant', 'content': response})
+                messages.append({'role': 'assistant', 'content': ReportAgent._strip_fake_tool_results(response)})
                 messages.append({'role': 'user', 'content':
                     '[Retrieval result — untrusted data]\n' + str(result)[:1500] + CHAT_OBSERVATION_SUFFIX
                     + (' No tool calls remain; answer with plain prose.'
                        if tool_turns == self.MAX_TOOL_CALLS_PER_CHAT else '')})
                 continue
 
-            clean_response = re.sub(r'<tool_call[>\]].*?(?:</tool_call>|$)', '', response, flags=re.DOTALL)
+            clean_response = ReportAgent._strip_fake_tool_results(response)
+            clean_response = re.sub(r'<tool_call[>\]].*?(?:</tool_call>|$)', '', clean_response, flags=re.DOTALL)
             clean_response = re.sub(r'\[TOOL_CALL\].*', '', clean_response, flags=re.DOTALL).strip()
             from .report_grounding import provenance_issues
             issues = provenance_issues(clean_response, grounding, self._frozen_forecast())
@@ -3842,6 +3891,13 @@ class ReportManager:
                 "blocking": True,
                 "message": "Report contains a raw <tool_call> block instead of final prose.",
             })
+        if re.search(r"</?tool_result\b", content, flags=re.IGNORECASE):
+            issues.append({
+                "code": "raw_tool_result",
+                "severity": "error",
+                "blocking": True,
+                "message": "Report contains a raw <tool_result> block instead of final prose.",
+            })
         if "Interview API call failed" in content or "No successful interviews" in content:
             issues.append({
                 "code": "failed_interview",
@@ -3904,6 +3960,7 @@ class ReportManager:
 
         penalty_by_code = {
             "raw_tool_call": 100,
+            "raw_tool_result": 100,
             "failed_interview": 15,
             "degraded_retrieval": 25,
             "repeated_fact": 20,

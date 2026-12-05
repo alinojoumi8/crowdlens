@@ -159,14 +159,15 @@ class SimulationRunState:
     # Progress information
     current_round: int = 0
     total_rounds: int = 0
-    simulated_hours: int = 0
+    simulated_hours: float = 0
     total_simulation_hours: int = 0
+    minutes_per_round: int = 30
 
     # Per-platform independent rounds and simulated time (for dual-platform parallel display)
     twitter_current_round: int = 0
     reddit_current_round: int = 0
-    twitter_simulated_hours: int = 0
-    reddit_simulated_hours: int = 0
+    twitter_simulated_hours: float = 0
+    reddit_simulated_hours: float = 0
 
     # Platform status
     twitter_running: bool = False
@@ -229,6 +230,7 @@ class SimulationRunState:
             "total_rounds": self.total_rounds,
             "simulated_hours": self.simulated_hours,
             "total_simulation_hours": self.total_simulation_hours,
+            "minutes_per_round": self.minutes_per_round,
             "progress_percent": round(self.current_round / max(self.total_rounds, 1) * 100, 1),
             # Per-platform independent rounds and time
             "twitter_current_round": self.twitter_current_round,
@@ -350,6 +352,7 @@ class SimulationRunner:
                 total_rounds=data.get("total_rounds", 0),
                 simulated_hours=data.get("simulated_hours", 0),
                 total_simulation_hours=data.get("total_simulation_hours", 0),
+                minutes_per_round=data.get("minutes_per_round", 30),
                 # Per-platform independent rounds and time
                 twitter_current_round=data.get("twitter_current_round", 0),
                 reddit_current_round=data.get("reddit_current_round", 0),
@@ -589,6 +592,7 @@ class SimulationRunner:
                 runner_status=RunnerStatus.STARTING,
                 total_rounds=total_rounds,
                 total_simulation_hours=total_hours,
+                minutes_per_round=minutes_per_round,
                 started_at=datetime.now().isoformat(),
             )
             state.timing = {**(state.timing or {}), "startup": startup_timing.snapshot()}
@@ -1018,18 +1022,24 @@ class SimulationRunner:
                                 # Update round information (from round_end event)
                                 elif event_type == "round_end":
                                     round_num = action_data.get("round", 0)
-                                    simulated_hours = action_data.get("simulated_hours", 0)
-                                    
+                                    raw_hours = action_data.get("simulated_hours")
+                                    if raw_hours is not None:
+                                        simulated_hours = raw_hours
+                                    else:
+                                        minutes = max(1, int(getattr(state, "minutes_per_round", 30) or 30))
+                                        computed_hours = (max(0, int(round_num)) * minutes) / 60.0
+                                        simulated_hours = int(computed_hours) if computed_hours.is_integer() else round(computed_hours, 2)
+
                                     # Update per-platform independent rounds and time
                                     if platform == "twitter":
                                         if round_num > state.twitter_current_round:
                                             state.twitter_current_round = round_num
-                                        state.twitter_simulated_hours = simulated_hours
+                                        state.twitter_simulated_hours = max(state.twitter_simulated_hours, simulated_hours)
                                     elif platform == "reddit":
                                         if round_num > state.reddit_current_round:
                                             state.reddit_current_round = round_num
-                                        state.reddit_simulated_hours = simulated_hours
-                                    
+                                        state.reddit_simulated_hours = max(state.reddit_simulated_hours, simulated_hours)
+
                                     # Overall rounds take maximum of both platforms
                                     if round_num > state.current_round:
                                         state.current_round = round_num

@@ -300,6 +300,7 @@ class Neo4jStorage(GraphStorage):
         graph_info = self.get_graph_embedding_info(graph_id)
         current = self._embedding.info
         compatible = self._is_graph_embedding_compatible(graph_info)
+        keyword_only = current.provider == "none"
 
         with self._driver.session() as session:
             node_record = session.run(
@@ -326,11 +327,11 @@ class Neo4jStorage(GraphStorage):
             ).single()
 
         node_count = int(node_record["total"] or 0)
-        nodes_embedded = int(node_record["embedded"] or 0)
+        nodes_embedded = 0 if keyword_only else int(node_record["embedded"] or 0)
         relationship_count = int(rel_record["total"] or 0)
-        relationships_embedded = int(rel_record["embedded"] or 0)
-        nodes_missing = node_count - nodes_embedded
-        relationships_missing = relationship_count - relationships_embedded
+        relationships_embedded = 0 if keyword_only else int(rel_record["embedded"] or 0)
+        nodes_missing = 0 if keyword_only else (node_count - nodes_embedded)
+        relationships_missing = 0 if keyword_only else (relationship_count - relationships_embedded)
         total_items = node_count + relationship_count
         embedded_items = nodes_embedded + relationships_embedded
 
@@ -341,7 +342,7 @@ class Neo4jStorage(GraphStorage):
             )
         if total_items == 0:
             issues.append("Graph has no entities or relationships to report on.")
-        if nodes_missing or relationships_missing:
+        if not keyword_only and (nodes_missing or relationships_missing):
             issues.append(
                 f"Missing embeddings: {nodes_missing}/{node_count} nodes and "
                 f"{relationships_missing}/{relationship_count} relationships."
@@ -354,6 +355,7 @@ class Neo4jStorage(GraphStorage):
             "dimensions": graph_info.get("dimensions"),
             "provider_id": graph_info.get("provider_id"),
             "current_provider_id": current.provider_id,
+            "mode": "keyword_only" if keyword_only else "hybrid",
             "compatible": compatible,
             "node_count": node_count,
             "nodes_embedded": nodes_embedded,
@@ -362,7 +364,9 @@ class Neo4jStorage(GraphStorage):
             "relationships_embedded": relationships_embedded,
             "relationships_missing": relationships_missing,
             "vector_coverage": embedded_items / total_items if total_items else 0.0,
-            "safe_to_report": compatible and total_items > 0 and not nodes_missing and not relationships_missing,
+            "safe_to_report": compatible and total_items > 0 and (
+                keyword_only or (not nodes_missing and not relationships_missing)
+            ),
             "issues": issues,
         }
 
@@ -530,6 +534,10 @@ class Neo4jStorage(GraphStorage):
     @owned('graph', 'graph_id')
     def reembed_graph(self, graph_id: str, batch_size: int = 32) -> Dict[str, Any]:
         """Backfill entity and relationship embeddings for a graph."""
+        if not getattr(self._embedding, "enabled", True):
+            raise EmbeddingError(
+                "Embeddings are disabled (EMBEDDING_PROVIDER=none). Configure an embedding provider before re-embedding."
+            )
         status = self.get_embedding_status(graph_id)
         if not status.get("compatible"):
             raise EmbeddingError("; ".join(status.get("issues") or ["Graph embedding provider mismatch"]))
@@ -666,6 +674,8 @@ class Neo4jStorage(GraphStorage):
 
     def _is_graph_embedding_compatible(self, graph_info: Dict[str, Any]) -> bool:
         current = self._embedding.info
+        if current.provider == "none":
+            return True
         provider_id = graph_info.get("provider_id")
         if provider_id:
             return provider_id == current.provider_id
