@@ -133,25 +133,30 @@ class EmbeddingService:
         auto_pull: Optional[bool] = None,
     ):
         self.provider = (provider or Config.EMBEDDING_PROVIDER or "ollama").strip().lower()
-        self.dimensions = dimensions or Config.EMBEDDING_DIMENSIONS
+        self.dimensions = 0 if self.provider == "none" else (dimensions or Config.EMBEDDING_DIMENSIONS)
         self.max_retries = max_retries
         self.timeout = timeout
         self.auto_pull = Config.EMBEDDING_AUTO_PULL if auto_pull is None else auto_pull
         self._cache: dict[tuple[str, str, str], List[float]] = {}
         self._cache_max_size = 2000
         self._persistent_cache = (
-            EmbeddingCache() if Config.GRAPH_EMBEDDING_CACHE_ENABLED else None
+            EmbeddingCache() if (self.provider != "none" and Config.GRAPH_EMBEDDING_CACHE_ENABLED) else None
         )
         self._ready_checked = False
         self._unavailable_until = 0.0
         self._last_error: Optional[str] = None
 
-        if self.dimensions != SUPPORTED_DIMENSIONS:
+        if self.provider != "none" and self.dimensions != SUPPORTED_DIMENSIONS:
             raise EmbeddingError(
                 f"Unsupported embedding dimension {self.dimensions}; Neo4j indexes are {SUPPORTED_DIMENSIONS}d"
             )
 
-        if self.provider == "ollama":
+        if self.provider == "none":
+            self.model = "none"
+            self.base_url = ""
+            self.api_key = None
+            self._embed_url = ""
+        elif self.provider == "ollama":
             self.model = model or Config.EMBEDDING_MODEL
             self.base_url = (base_url or Config.EMBEDDING_BASE_URL).rstrip('/')
             self.api_key = api_key
@@ -169,6 +174,10 @@ class EmbeddingService:
             raise EmbeddingError(f"Unsupported embedding provider: {self.provider}")
 
     @property
+    def enabled(self) -> bool:
+        return self.provider != "none"
+
+    @property
     def info(self) -> EmbeddingProviderInfo:
         return EmbeddingProviderInfo(
             provider=self.provider,
@@ -182,6 +191,8 @@ class EmbeddingService:
 
     def embed(self, text: str, task_type: str = RETRIEVAL_QUERY, *, request_timeout=None, request_max_retries=None) -> List[float]:
         """Generate an embedding for one text."""
+        if not self.enabled:
+            return []
         if not text or not text.strip():
             raise EmbeddingError("Cannot embed empty text")
 
@@ -204,6 +215,8 @@ class EmbeddingService:
         """Generate embeddings for multiple texts."""
         if not texts:
             return []
+        if not self.enabled:
+            return [[] for _ in texts]
 
         results: List[Optional[List[float]]] = [None] * len(texts)
         uncached_indices: List[int] = []
@@ -251,6 +264,21 @@ class EmbeddingService:
 
     def health_status(self) -> Dict[str, Any]:
         """Model metadata only: polling must never embed text or pull models."""
+        if not self.enabled:
+            return {
+                **self.info.to_dict(),
+                "configured": True,
+                "reachable": None,
+                "model_available": None,
+                "healthy": True,
+                "ready": True,
+                "state": "disabled",
+                "mode": "keyword_only",
+                "inference_verified": False,
+                "probe": "none",
+                "message": "Embeddings disabled (EMBEDDING_PROVIDER=none); using local full-text keyword search.",
+                "error": None,
+            }
         from ..services.readiness import model_metadata
         status = model_metadata(self.provider, self.base_url, self.model, self.api_key)
         return {**self.info.to_dict(), **status, 'ready': status.get('healthy', False),
@@ -258,7 +286,7 @@ class EmbeddingService:
 
     def ensure_ready(self, check_only: bool = False) -> None:
         """Verify provider availability; optionally pull the local Ollama model."""
-        if self._ready_checked:
+        if not self.enabled or self._ready_checked:
             return
         self._raise_if_circuit_open()
 
