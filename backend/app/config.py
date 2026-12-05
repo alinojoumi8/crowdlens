@@ -60,7 +60,10 @@ class Config:
     JEV_RERANK_MODE = os.environ.get('JEV_RERANK_MODE', 'off').lower()
     JEV_EVIDENCE_MODE = os.environ.get('JEV_EVIDENCE_MODE', 'off').lower()
 
-    # Neo4j configuration
+    # Graph storage backend: 'neo4j' (default) or 'sqlite' (embedded zero-Neo4j store)
+    GRAPH_BACKEND = os.environ.get('GRAPH_BACKEND', 'neo4j').strip().lower()
+
+    # Neo4j configuration (used when GRAPH_BACKEND=neo4j)
     NEO4J_URI = os.environ.get('NEO4J_URI', 'bolt://localhost:7687')
     NEO4J_USER = os.environ.get('NEO4J_USER', 'neo4j')
     NEO4J_PASSWORD = os.environ.get('NEO4J_PASSWORD')
@@ -92,6 +95,10 @@ class Config:
     CONTROL_DB_PATH = os.environ.get(
         'CONTROL_DB_PATH',
         os.path.join(UPLOAD_FOLDER, 'mirofish.db'),
+    )
+    GRAPH_DB_PATH = os.environ.get(
+        'GRAPH_DB_PATH',
+        os.path.join(UPLOAD_FOLDER, 'graph.db'),
     )
     ALLOWED_EXTENSIONS = {'pdf', 'md', 'txt', 'markdown'}
 
@@ -155,8 +162,11 @@ class Config:
         errors = []
         if not cls.LLM_API_KEY:
             errors.append("LLM_API_KEY not configured (set to any non-empty value, e.g. 'ollama')")
-        if not cls.NEO4J_URI:
-            errors.append("NEO4J_URI not configured")
-        if not cls.NEO4J_PASSWORD:
-            errors.append("NEO4J_PASSWORD not configured")
+        if cls.GRAPH_BACKEND not in {'neo4j', 'sqlite'}:
+            errors.append(f"Unsupported GRAPH_BACKEND '{cls.GRAPH_BACKEND}' (expected 'neo4j' or 'sqlite')")
+        if cls.GRAPH_BACKEND == 'neo4j':
+            if not cls.NEO4J_URI:
+                errors.append("NEO4J_URI not configured")
+            if not cls.NEO4J_PASSWORD:
+                errors.append("NEO4J_PASSWORD not configured")
         return errors
