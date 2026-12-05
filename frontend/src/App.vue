@@ -1,14 +1,20 @@
 <template>
-  <nav v-if="authenticationEnabled" aria-label="Account" style="padding: 8px 20px; text-align: right"><a href="/auth/account">Account and sign out</a></nav>
-  <WorkflowControls v-if="workflowResource || pendingId" :resource="workflowResource" :pending-id="pendingId" />
+  <DemoBanner v-if="demoMode" />
+  <nav v-if="!demoMode && authenticationEnabled" aria-label="Account" style="padding: 8px 20px; text-align: right"><a href="/auth/account">Account and sign out</a></nav>
+  <WorkflowControls v-if="!demoMode && (workflowResource || pendingId)" :resource="workflowResource" :pending-id="pendingId" />
   <router-view />
 </template>
 
 <script setup>
 import './workflow.css'
-import { computed, onMounted, ref } from 'vue'
+import { computed, defineAsyncComponent, onMounted, ref } from 'vue'
+const demoMode = Boolean(import.meta.env && import.meta.env.VITE_DEMO_MODE === 'true')
+const DemoBanner = (import.meta.env && import.meta.env.VITE_DEMO_MODE === 'true')
+  ? defineAsyncComponent(() => import('./components/DemoBanner.vue'))
+  : null
 const authenticationEnabled = ref(false)
 onMounted(async () => {
+  if (demoMode) return
   try {
     const response = await fetch('/auth/status')
     if (response.ok) authenticationEnabled.value = (await response.json()).enabled === true
@@ -39,6 +45,23 @@ const pendingId = computed(() => route.params.projectId === 'new' ? pendingUploa
   -moz-osx-font-smoothing: grayscale;
   color: #000000;
   background-color: #ffffff;
+}
+
+#app:has(.demo-banner):has(.main-view) {
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+  overflow: hidden;
+}
+
+#app:has(.demo-banner) .demo-banner {
+  flex-shrink: 0;
+}
+
+#app:has(.demo-banner) .main-view {
+  flex: 1 1 auto;
+  min-height: 0;
+  height: auto;
 }
 
 ::-webkit-scrollbar {

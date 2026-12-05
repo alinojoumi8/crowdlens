@@ -90,3 +90,5 @@ export const continueEvidenceProposal = (reportId, proposalId, proposalDigest) =
 export const retryEvidenceAudit = (reportId, proposalId, data) => service.post(`${proposalPath(reportId, proposalId)}/retry-audit`, data)
 export const rejectEvidenceProposal = (reportId, proposalId) => service.post(`${proposalPath(reportId, proposalId)}/reject`, {})
 export const getReportRevisions = reportId => service.get(`/api/report/${encodeURIComponent(reportId)}/revisions`)
+export const getWebBriefExportUrl = (reportId, format = 'html') =>
+  `/api/report/${encodeURIComponent(reportId)}/export/web-brief${format === 'json' ? '?format=json' : ''}`

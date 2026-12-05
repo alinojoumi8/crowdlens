@@ -22,6 +22,7 @@ from ..utils.file_parser import FileParser
 from ..utils.ingestion_limits import MAX_SOURCES, MAX_BATCH_TEXT_CHARS
 from ..utils.url_fetcher import fetch_url, parse_urls
 from ..utils.logger import get_logger
+from ..utils.llm_client import LLMResponseError
 from ..utils.timing import PhaseTimer
 from ..models.task import TaskManager, TaskStatus
 from ..models.project import ProjectManager, ProjectStatus
@@ -590,6 +591,22 @@ def generate_ontology():
         
     except HTTPException:
         raise
+    except LLMResponseError as error:
+        public_error = str(error)
+        logger.exception("LLM returned an unusable ontology response")
+        response_data = None
+        if project is not None:
+            project.status = ProjectStatus.FAILED
+            project.error = public_error
+            try:
+                ProjectManager.save_project(project)
+            except Exception:
+                logger.exception("Failed to persist ontology failure for project %s", project.project_id)
+            response_data = {"project_id": project.project_id}
+        payload = {"success": False, "error": public_error}
+        if response_data is not None:
+            payload["data"] = response_data
+        return jsonify(payload), 502
     except ValueError as e:
         if project and not project.case_version_id:
             ProjectManager.delete_project(project.project_id)

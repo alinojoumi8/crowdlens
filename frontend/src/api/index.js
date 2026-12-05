@@ -12,6 +12,13 @@ const service = axios.create({
   }
 })
 
+if (import.meta.env && import.meta.env.VITE_DEMO_MODE === 'true') {
+  service.defaults.adapter = async config => {
+    const { handleDemoRequest } = await import('../demo/demoApiAdapter')
+    return handleDemoRequest(config)
+  }
+}
+
 // Request interceptor
 service.interceptors.request.use(
   config => {
