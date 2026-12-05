@@ -76,11 +76,13 @@ class SearchService:
 
         Returns list of dicts with edge properties + 'score'.
         """
-        query_vector = self.embedding.embed(query)
+        query_vector = self.embedding.embed(query) if getattr(self.embedding, "enabled", True) else []
 
         # Vector search
-        vector_results = self._run_edge_vector_search(
-            session, graph_id, query_vector, limit * 2
+        vector_results = (
+            self._run_edge_vector_search(session, graph_id, query_vector, limit * 2)
+            if query_vector
+            else []
         )
 
         # Keyword search
@@ -106,10 +108,12 @@ class SearchService:
 
         Returns list of dicts with node properties + 'score'.
         """
-        query_vector = self.embedding.embed(query)
+        query_vector = self.embedding.embed(query) if getattr(self.embedding, "enabled", True) else []
 
-        vector_results = self._run_node_vector_search(
-            session, graph_id, query_vector, limit * 2
+        vector_results = (
+            self._run_node_vector_search(session, graph_id, query_vector, limit * 2)
+            if query_vector
+            else []
         )
 
         keyword_results = self._run_node_keyword_search(

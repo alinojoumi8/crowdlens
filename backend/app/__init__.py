@@ -59,18 +59,27 @@ def create_app(config_class=Config):
 
     initialize_control_plane(app, logger, log_startup=should_log_startup)
 
-    # --- Initialize Neo4jStorage singleton (DI via app.extensions) ---
-    from .storage import Neo4jStorage
+    # --- Initialize GraphStorage singleton (DI via app.extensions) ---
+    from . import storage as storage_module
+    graph_backend = str(app.config.get('GRAPH_BACKEND', Config.GRAPH_BACKEND) or 'neo4j').strip().lower()
     try:
-        neo4j_storage = Neo4jStorage()
-        app.extensions['neo4j_storage'] = neo4j_storage
+        graph_storage = storage_module.create_graph_storage(app.config)
+        app.extensions['neo4j_storage'] = graph_storage
+        app.extensions['graph_storage'] = graph_storage
         if should_log_startup:
-            logger.info("Neo4jStorage initialized (connected to %s)", Config.NEO4J_URI)
+            if graph_backend == 'sqlite':
+                logger.info(
+                    "SqliteGraphStorage initialized (path=%s)",
+                    app.config.get('GRAPH_DB_PATH', Config.GRAPH_DB_PATH),
+                )
+            else:
+                logger.info("Neo4jStorage initialized (connected to %s)", Config.NEO4J_URI)
             if Config.STARTUP_STATUS_CHECK:
-                status = neo4j_storage.health_status()
+                status = graph_storage.health_status()
                 embedding = status.get("embedding", {})
                 logger.info(
-                    "Startup status: neo4j=%s embedding=%s vector_search_usable=%s",
+                    "Startup status: graph_backend=%s healthy=%s embedding=%s vector_search_usable=%s",
+                    status.get("backend", graph_backend),
                     status.get("healthy"),
                     embedding.get("healthy"),
                     status.get("vector_search_usable"),
@@ -78,9 +87,10 @@ def create_app(config_class=Config):
                 if not embedding.get("healthy"):
                     logger.warning("Embedding provider is not ready: %s", embedding.get("error"))
     except Exception as e:
-        logger.error("Neo4jStorage initialization failed: %s", e)
+        logger.error("GraphStorage (%s) initialization failed: %s", graph_backend, e)
         # Store None so endpoints can return 503 gracefully
         app.extensions['neo4j_storage'] = None
+        app.extensions['graph_storage'] = None
 
     # Register process cleanup and reconcile persisted runner state.
     initialize_simulation_runtime(app, logger, log_startup=should_log_startup)

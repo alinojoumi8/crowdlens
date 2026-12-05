@@ -161,6 +161,8 @@ def _model_metadata(provider, base_url, model, api_key, *, purpose=None):
                   model_available=None, healthy=False, inference_verified=False, probe='model_metadata_get')
     def outcome(state, message, **extra):
         return {**result, 'state': state, 'message': message, **extra}
+    if provider == 'none':
+        return outcome('disabled', 'Embeddings disabled; using local full-text keyword search.', configured=True, healthy=True, probe='none')
     if not base_url or not model or (provider != 'ollama' and not api_key):
         return outcome('unconfigured', 'Set the generation endpoint, model and required credentials.')
     result['configured'] = True
