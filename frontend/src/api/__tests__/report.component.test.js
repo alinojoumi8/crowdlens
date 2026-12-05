@@ -6,7 +6,7 @@ vi.mock('../index', () => ({
     try { return await operation() } catch { return operation() }
   },
 }))
-import { generateReport } from '../report'
+import { generateReport, getWebBriefExportUrl } from '../report'
 
 describe('root report request identity', () => {
   beforeEach(() => vi.clearAllMocks())
@@ -27,5 +27,9 @@ describe('root report request identity', () => {
     await generateReport({ simulation_id: 'sim_synthetic' })
     expect(post.mock.calls[1][1].request_key).toBeTruthy()
     expect(post.mock.calls[2][1].request_key).not.toBe(post.mock.calls[1][1].request_key)
+  })
+  it('builds encoded interactive web brief export URLs for html and json formats', () => {
+    expect(getWebBriefExportUrl('rep 1/a')).toBe('/api/report/rep%201%2Fa/export/web-brief')
+    expect(getWebBriefExportUrl('rep_1', 'json')).toBe('/api/report/rep_1/export/web-brief?format=json')
   })
 })
