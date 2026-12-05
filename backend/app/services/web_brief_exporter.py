@@ -29,7 +29,7 @@ from ..services.report_agent import Report, ReportManager
 from ..services.report_semantics import current_review as compute_current_review
 from ..services.workspace import visible
 
-logger = logging.getLogger("mirofish.web_brief_exporter")
+logger = logging.getLogger("crowdlens.web_brief_exporter")
 
 SCHEMA_VERSION = "crowdlens-web-brief-v1"
 MAX_GRAPH_NODES = 250
