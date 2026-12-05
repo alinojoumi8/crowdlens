@@ -36,7 +36,7 @@ try:
 except ImportError:  # pragma: no cover - numpy is installed in backend/.venv
     _np = None
 
-logger = logging.getLogger("mirofish.sqlite_graph_storage")
+logger = logging.getLogger("crowdlens.sqlite_graph_storage")
 
 SCHEMA_VERSION = 1
 _ENTITY_LABEL_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,63}$")
