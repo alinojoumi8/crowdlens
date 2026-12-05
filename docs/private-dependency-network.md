@@ -6,10 +6,10 @@ This first B11 slice prepares an existing-host network migration. It does not ch
 
 | Consumer | Dependency route | Evidence and migration implication |
 | --- | --- | --- |
-| Running `mirofish-offline` | `bolt://neo4j:7687`, `http://ollama:11434` | Container environment and shared `mirofish-local_default` network. Preserve service DNS and the application image. Hosted inference uses a separate configured provider; no provider request was made. |
+| Running CrowdLens offline container | `bolt://neo4j:7687`, `http://ollama:11434` | Container environment and shared Compose `default` network (see `docs/rebranding.md` for pre-rebrand container/project names on older hosts). Preserve service DNS and the application image. Hosted inference uses a separate configured provider; no provider request was made. |
 | Host Graphiti MCP (`graphiti-mcp-legal.service`) | `localhost:7687`; configured `localhost:11434` embeddings | Running process environment plus established Neo4j TCP connections. Selected Graphiti configuration also names Ollama. Keep host loopback access; no generation/embedding query was used to check this. |
 | Other host Graphiti configuration | `127.0.0.1:11434`; its own Neo4j at `127.0.0.1:7690` | Configuration evidence only; `graphiti.service` was restarting, not verified healthy. Do not modify the separate `graphiti-neo4j` database. |
-| Host MiroFish backend/bridge | Configured Graphiti bridge on `127.0.0.1:8011` | Potential indirect Ollama consumer through the Graphiti configuration. Backend/frontend units are running; this does not establish a successful bridge journey. Confirm the selected bridge configuration before migration. |
+| Host CrowdLens backend/bridge | Configured Graphiti bridge on `127.0.0.1:8011` | Potential indirect Ollama consumer through the Graphiti configuration. Backend/frontend units are running; this does not establish a successful bridge journey. Confirm the selected bridge configuration before migration. |
 | Checkout-local developer configuration | `localhost:7687`, `localhost:11434` | Configuration hints for future host runs, not proof of an active developer process. |
 | Stopped CrowdLens application/verification containers | Service DNS or host-gateway access to the same dependency ports | Rollback/restart candidates. Review their network attachments before restarting them after a topology change. |
 | B10 staging application | Closed local port 9 for model/graph endpoints | Intentionally provider-disabled; not a consumer of these shared dependencies. Its separate state/CA/network remains unchanged. |
@@ -36,14 +36,14 @@ The dependency bridge is deliberately **not** `internal: true`: this slice retai
 
 The overlay pins the observed Neo4j 5.18 image digest and the observed Ollama image digest (runtime version 0.24.0), rather than adopting either `latest` or the base file's newer Ollama tag. It also pins the currently running application image by local immutable ID and removes its build configuration. `pull_policy: never` prevents implicit downloads; the exact images must already be present. This is a host-specific migration manifest, not a portable release recipe or a claim that these versions are current. Re-inventory/review pins if runtime images change. Dependency upgrades and deployment of a new application revision are separate operations.
 
-The legacy project, service/container names, application bind mount and named Neo4j/Ollama volumes remain intact. The new dependency network is the only additional network; do not choose a different Compose project and accidentally create fresh databases.
+The CrowdLens project, service/container names (`crowdlens`, `crowdlens-neo4j`, `crowdlens-ollama`), application bind mount and named Neo4j/Ollama volumes remain intact (see `docs/rebranding.md` if migrating an older pre-rebrand Compose project). The new dependency network is the only additional network; do not choose a different Compose project and accidentally create fresh databases.
 
 Validate without starting or replacing services:
 
 ```bash
 umask 077
 python scripts/dependency_inventory.py --config .env > /protected/consumer-inventory.json &&
-docker compose --project-name mirofish-local --env-file .env -f docker-compose.yml -f deploy/private-network/compose.yaml config --quiet
+docker compose --project-name crowdlens --env-file .env -f docker-compose.yml -f deploy/private-network/compose.yaml config --quiet
 # GPU installations: put -f docker-compose.gpu.yml before the private override.
 ```
 
