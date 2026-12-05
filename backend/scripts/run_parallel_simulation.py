@@ -1151,7 +1151,11 @@ async def run_twitter_simulation(
     
     # Log round 0 end
     if action_logger:
-        action_logger.log_round_end(0, initial_action_count)
+        action_logger.log_round_end(0, initial_action_count, simulated_hours=0)
+
+    def _elapsed_hours(completed_round: int, step_minutes: int):
+        raw = (completed_round * step_minutes) / 60.0
+        return int(raw) if raw.is_integer() else round(raw, 2)
     
     # Main simulation loop
     time_config = config.get("time_config", {})
@@ -1228,7 +1232,9 @@ async def run_twitter_simulation(
         if not active_agents:
             # Log round end even without active agents (actions_count=0)
             if action_logger:
-                action_logger.log_round_end(round_num + 1, 0)
+                action_logger.log_round_end(
+                    round_num + 1, 0, simulated_hours=_elapsed_hours(round_num + 1, minutes_per_round)
+                )
             record_actions_to_short_memory(
                 simulation_dir, "twitter", round_num + 1, []
             )
@@ -1273,7 +1279,9 @@ async def run_twitter_simulation(
                 round_action_count += 1
         
         if action_logger:
-            action_logger.log_round_end(round_num + 1, round_action_count)
+            action_logger.log_round_end(
+                round_num + 1, round_action_count, simulated_hours=_elapsed_hours(round_num + 1, minutes_per_round)
+            )
         
         if (round_num + 1) % 20 == 0:
             progress = (round_num + 1) / total_rounds * 100
@@ -1408,7 +1416,11 @@ async def run_reddit_simulation(
     
     # Log round 0 end
     if action_logger:
-        action_logger.log_round_end(0, initial_action_count)
+        action_logger.log_round_end(0, initial_action_count, simulated_hours=0)
+
+    def _elapsed_hours(completed_round: int, step_minutes: int):
+        raw = (completed_round * step_minutes) / 60.0
+        return int(raw) if raw.is_integer() else round(raw, 2)
     
     # Main simulation loop
     time_config = config.get("time_config", {})
@@ -1485,7 +1497,9 @@ async def run_reddit_simulation(
         if not active_agents:
             # Log round end even without active agents (actions_count=0)
             if action_logger:
-                action_logger.log_round_end(round_num + 1, 0)
+                action_logger.log_round_end(
+                    round_num + 1, 0, simulated_hours=_elapsed_hours(round_num + 1, minutes_per_round)
+                )
             record_actions_to_short_memory(
                 simulation_dir, "reddit", round_num + 1, []
             )
@@ -1530,7 +1544,9 @@ async def run_reddit_simulation(
                 round_action_count += 1
         
         if action_logger:
-            action_logger.log_round_end(round_num + 1, round_action_count)
+            action_logger.log_round_end(
+                round_num + 1, round_action_count, simulated_hours=_elapsed_hours(round_num + 1, minutes_per_round)
+            )
         
         if (round_num + 1) % 20 == 0:
             progress = (round_num + 1) / total_rounds * 100

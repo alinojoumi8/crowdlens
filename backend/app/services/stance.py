@@ -15,11 +15,11 @@ from __future__ import annotations
 import re
 from typing import Any, Dict, List, Optional
 
-# Relationship names (edge_name) that signal a direction of support or opposition.
+# Relationship names (edge_name) that signal an explicit direction of support or opposition.
 _SUPPORT_RELATIONS = {
-    "SUPPORTS", "SUPPORT", "ENDORSES", "ENDORSE", "BACKS", "BACK", "FAVORS", "FAVOR",
+    "SUPPORTS", "SUPPORT", "ENDORSES", "ENDORSE", "FAVORS", "FAVOR",
     "APPROVES", "APPROVE", "CHAMPIONS", "CHAMPION", "PROMOTES", "PROMOTE", "ADVOCATES",
-    "ADVOCATE", "PRAISES", "PRAISE", "DEFENDS", "DEFEND", "FUNDS", "SPONSORS",
+    "ADVOCATE", "PRAISES", "PRAISE", "DEFENDS", "DEFEND",
     "ALLIES_WITH", "VOTES_FOR", "APPROVED",
 }
 _OPPOSE_RELATIONS = {
@@ -29,17 +29,43 @@ _OPPOSE_RELATIONS = {
     "VETOES", "VETO", "VOTES_AGAINST",
 }
 
-# Lexical cues for free-text facts when the relation name itself is generic
-# (e.g. VOTES_ON, ANNOUNCES, MONITORS).
-_SUPPORT_WORDS = (
-    "support", "endorse", "backed", "in favor", "favour", "favor", "approve", "champion",
-    "praise", "advocate", "benefit", "welcome", "applaud", "celebrate", "voted in favor",
-    "voted for", "yes vote",
+# Word-boundary lexical cues for free-text facts on generic relations
+# (e.g. VOTES_ON, ANNOUNCES, MONITORS), avoiding technical/commercial false positives
+# like "customer support", "supports USB-C", "Kickstarter backer", or "award-winning".
+_SUPPORT_LEXICAL_RE = re.compile(
+    r"\b(?:"
+    r"endorse[sd]?|endorsing"
+    r"|in favou?r(?:\s+of)?"
+    r"|approve[sd]?|approving"
+    r"|champion(?:s|ed|ing)?"
+    r"|praise[sd]?|praising"
+    r"|advocate[sd]?|advocating"
+    r"|applaud(?:s|ed|ing)?"
+    r"|celebrate[sd]?|celebrating"
+    r"|voted\s+(?:in\s+favou?r|for)|yes\s+vote"
+    r"|(?:strongly\s+)?support(?:s|ed)?\s+(?:the|this|that|our|their|passing|approving|keeping|adopting|expanding|implementing|plan|proposal|policy|bill|measure|decision|campaign|project)"
+    r"|backed\s+(?:the|this|that|passing|approving|plan|proposal|policy|bill|measure|decision)"
+    r")\b",
+    re.IGNORECASE,
 )
-_OPPOSE_WORDS = (
-    "oppose", "reject", "critic", "warn", "against", "block", "resist", "condemn", "hurt",
-    "harm", "concern", "burden", "fight", "protest", "overturn", "repeal", "dissent",
-    "voted against", "no vote", "unfair",
+_OPPOSE_LEXICAL_RE = re.compile(
+    r"\b(?:"
+    r"oppose[sd]?|opposing|opposition\s+to"
+    r"|reject(?:s|ed|ing)?"
+    r"|criticiz(?:e[sd]?|ing)|criticis(?:e[sd]?|ing)"
+    r"|warn(?:s|ed|ing)?\s+(?:against|that|it|about)"
+    r"|against\s+(?:the|this|that|passing|approving|adopting|plan|proposal|policy|bill|measure|decision|campaign|project)"
+    r"|block(?:s|ed|ing)?"
+    r"|resist(?:s|ed|ing)?"
+    r"|condemn(?:s|ed|ing)?"
+    r"|hurt(?:s|ing)?|harm(?:s|ed|ing)?"
+    r"|burden(?:s|ed|ing)?"
+    r"|protest(?:s|ed|ing)?"
+    r"|overturn(?:s|ed|ing)?|repeal(?:s|ed|ing)?"
+    r"|dissent(?:s|ed|ing)?"
+    r"|voted\s+against|no\s+vote|unfair"
+    r")\b",
+    re.IGNORECASE,
 )
 
 _ROLE_ATTR_KEYS = ("title", "role", "position", "occupation", "job", "office")
@@ -92,7 +118,8 @@ def infer_stance(entity: Any, prediction_target: Optional[Dict[str, Any]] = None
         fact_l = fact.lower()
 
         # Edges whose fact overlaps the prediction target are weighted higher.
-        relevance = 1.5 if (target_kw and (_keywords(fact) & target_kw)) else 1.0
+        overlaps_target = bool(target_kw and (_keywords(fact) & target_kw))
+        relevance = 1.5 if overlaps_target else 1.0
 
         direction = 0
         weight = 0.0
@@ -100,9 +127,9 @@ def infer_stance(entity: Any, prediction_target: Optional[Dict[str, Any]] = None
             direction, weight = 1, 1.0
         elif name in _OPPOSE_RELATIONS:
             direction, weight = -1, 1.0
-        else:
-            has_sup = any(w in fact_l for w in _SUPPORT_WORDS)
-            has_opp = any(w in fact_l for w in _OPPOSE_WORDS)
+        elif not target_kw or overlaps_target:
+            has_sup = bool(_SUPPORT_LEXICAL_RE.search(fact_l))
+            has_opp = bool(_OPPOSE_LEXICAL_RE.search(fact_l))
             if has_sup and not has_opp:
                 direction, weight = 1, 0.5
             elif has_opp and not has_sup:

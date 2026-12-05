@@ -17,6 +17,7 @@ from ..services.task_execution import TaskBusy
 from ..services.report_agent import ReportAgent, ReportManager, ReportStatus, normalize_report_mode, normalize_report_depth
 from ..services.forecasting import (
     infer_report_mode_from_forecast,
+    is_qualitative_only_requirement,
     load_simulation_config,
     normalize_forecast_settings,
 )
@@ -115,8 +116,8 @@ def generate_report():
         if not simulation_id:
             return jsonify({"success": False, "error": "Please provide simulation_id"}), 400
 
-        evidence_only = data.get('evidence_only', False)
-        if type(evidence_only) is not bool:
+        raw_evidence_only = data.get('evidence_only')
+        if raw_evidence_only is not None and type(raw_evidence_only) is not bool:
             return jsonify(success=False, error='invalid_evidence_only'), 400
         legal_authorities = data.get('legal_authorities', [])
         try:
@@ -134,6 +135,16 @@ def generate_report():
             return jsonify({"success": False, "error": f"Simulation does not exist: {simulation_id}"}), 404
 
         simulation_config = load_simulation_config(simulation_id)
+        sim_requirement = (
+            simulation_config.get("simulation_requirement")
+            or getattr(state, "simulation_requirement", "")
+            or ""
+        )
+        evidence_only = (
+            raw_evidence_only
+            if raw_evidence_only is not None
+            else is_qualitative_only_requirement(sim_requirement)
+        )
         if not requested_report_depth:
             report_depth = normalize_report_depth(
                 simulation_config.get("report_depth")

@@ -6,6 +6,7 @@ Supports Ollama num_ctx parameter to prevent prompt truncation
 
 from .model_limits import anthropic_output_settings
 from .llm_text import clean_model_text
+from .openai_chat_compat import create_chat_completion, extract_chat_completion_text
 from .llm_fallback import (fallback_settings, is_limit_error, mark_primary_limited, primary_limited,
                            same_endpoint, usable_backup)
 
@@ -26,8 +27,114 @@ from ..services.workflow_execution import transport_attempt
 logger = get_logger('mirofish.llm_client')
 
 
-class EmptyLLMResponseError(ValueError):
+class LLMResponseError(ValueError):
+    """A safe, structured error for unusable model responses."""
+
+    def __init__(self, message: str, *, finish_reason: Optional[str] = None):
+        super().__init__(message)
+        self.finish_reason = finish_reason
+
+
+class EmptyLLMResponseError(LLMResponseError):
     """Provider completed a request without usable answer text."""
+
+
+def _is_response_format_unsupported(error: Exception) -> bool:
+    """Detect an explicit provider rejection of JSON response_format."""
+    if getattr(error, "status_code", None) not in {400, 422}:
+        return False
+
+    body = getattr(error, "body", None)
+    if not isinstance(body, dict):
+        return False
+
+    details = body.get("error", body)
+    if not isinstance(details, dict):
+        return False
+
+    param = str(details.get("param") or "").strip().lower()
+    if param == "response_format" or param.startswith("response_format."):
+        return True
+
+    message = str(details.get("message") or "").lower()
+    if "response_format" not in message:
+        return False
+
+    code = str(details.get("code") or "").lower()
+    unsupported_codes = {
+        "unsupported_parameter",
+        "unsupported_value",
+        "unknown_parameter",
+        "invalid_parameter",
+    }
+    unsupported_phrases = (
+        "not support",
+        "unsupported",
+        "unknown parameter",
+        "unrecognized parameter",
+    )
+    return code in unsupported_codes or any(
+        phrase in message for phrase in unsupported_phrases
+    )
+
+
+def _contains_additional_json_container(content: str) -> bool:
+    """Return True when trailing text embeds another JSON object or array."""
+    decoder = json.JSONDecoder()
+    for match in re.finditer(r"[\[{]", content):
+        try:
+            value, _ = decoder.raw_decode(content[match.start():])
+        except json.JSONDecodeError:
+            continue
+        if isinstance(value, (dict, list)):
+            return True
+    return False
+
+
+def _parse_json_object(
+    raw_text: str,
+    *,
+    finish_reason: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Parse a single top-level JSON object without inventing truncated JSON."""
+    cleaned = raw_text.lstrip("\ufeff").strip()
+    cleaned = re.sub(r'^```(?:json)?\s*\n?', '', cleaned, flags=re.IGNORECASE)
+    cleaned = re.sub(r'\n?```\s*$', '', cleaned)
+    cleaned = cleaned.strip()
+
+    if not cleaned:
+        raise LLMResponseError(
+            "LLM returned empty JSON content",
+            finish_reason=finish_reason,
+        )
+
+    try:
+        value = json.loads(cleaned)
+    except json.JSONDecodeError as strict_error:
+        try:
+            value, end = json.JSONDecoder().raw_decode(cleaned)
+        except json.JSONDecodeError:
+            raise LLMResponseError(
+                f"invalid_llm_json (line {strict_error.lineno}, column {strict_error.colno})",
+                finish_reason=finish_reason,
+            ) from strict_error
+
+        trailing = cleaned[end:].strip()
+        if trailing:
+            if _contains_additional_json_container(trailing):
+                raise LLMResponseError(
+                    "LLM returned multiple JSON values",
+                    finish_reason=finish_reason,
+                )
+            logger.warning("Ignoring trailing prose after a complete LLM JSON object")
+
+    if not isinstance(value, dict):
+        raise LLMResponseError(
+            "LLM JSON response must be a top-level JSON object",
+            finish_reason=finish_reason,
+        )
+
+    return value
 
 
 class LLMClient:
@@ -75,10 +182,11 @@ class LLMClient:
         self,
         messages: List[Dict[str, str]],
         temperature: float = 0.7,
-        max_tokens: int = 4096,
+        max_tokens: Optional[int] = 4096,
         *, request_timeout=None, request_max_retries=None, usage_callback=None, failover_on_limit=False,
     ) -> str:
         """Send chat request to an Anthropic Messages compatible endpoint."""
+        self._last_finish_reason = None
         system_messages = [m.get("content", "") for m in messages if m.get("role") == "system"]
         chat_messages = [
             {"role": m.get("role", "user"), "content": m.get("content", "")}
@@ -86,9 +194,10 @@ class LLMClient:
             if m.get("role") != "system"
         ]
 
+        effective_max_tokens = 4096 if max_tokens is None else max_tokens
         body: Dict[str, Any] = {
             "model": self.model,
-            **anthropic_output_settings(self.model, max_tokens),
+            **anthropic_output_settings(self.model, effective_max_tokens),
             "messages": chat_messages,
         }
         if system_messages:
@@ -116,6 +225,8 @@ class LLMClient:
             usage_callback('anthropic', data.get('model', self.model), data.get('usage', {}),
                            (time.monotonic() - started) * 1000)
 
+        stop_reason = data.get("stop_reason")
+        self._last_finish_reason = stop_reason
         text_parts = [
             item.get("text", "")
             for item in data.get("content", [])
@@ -127,9 +238,10 @@ class LLMClient:
             block_types = sorted({str(item.get("type", "unknown")) for item in data.get("content", [])})
             raise EmptyLLMResponseError(
                 "Anthropic-compatible LLM returned no text content "
-                f"(stop_reason={data.get('stop_reason', 'unknown')}, "
+                f"(stop_reason={stop_reason or 'unknown'}, "
                 f"block_types={','.join(block_types) or 'none'}). "
-                "Completed sections are preserved; retry the unfinished operation."
+                "Completed sections are preserved; retry the unfinished operation.",
+                finish_reason=stop_reason,
             )
         return content
 
@@ -202,7 +314,7 @@ class LLMClient:
         self,
         messages: List[Dict[str, str]],
         temperature: float = 0.7,
-        max_tokens: int = 4096,
+        max_tokens: Optional[int] = 4096,
         response_format: Optional[Dict] = None,
         *, request_timeout=None, request_max_retries=None, usage_callback=None,
     ) -> str:
@@ -212,7 +324,9 @@ class LLMClient:
                     request_max_retries=request_max_retries, usage_callback=usage_callback)
         backup = self._backup()
         if backup and primary_limited(self.model, self.base_url):
-            return backup.chat(**call)
+            result = backup.chat(**call)
+            self._last_finish_reason = getattr(backup, "_last_finish_reason", None)
+            return result
         try:
             return self._chat_once(**call, failover_on_limit=backup is not None)
         except Exception as exc:
@@ -220,13 +334,15 @@ class LLMClient:
                 raise
             logger.warning("Main LLM %s is rate limited (%s); using backup %s", self.model, exc, backup.model)
             mark_primary_limited(self.model, self.base_url)
-            return backup.chat(**call)
+            result = backup.chat(**call)
+            self._last_finish_reason = getattr(backup, "_last_finish_reason", None)
+            return result
 
     def _chat_once(
         self,
         messages: List[Dict[str, str]],
         temperature: float = 0.7,
-        max_tokens: int = 4096,
+        max_tokens: Optional[int] = 4096,
         response_format: Optional[Dict] = None,
         *, request_timeout=None, request_max_retries=None, usage_callback=None, failover_on_limit=False,
     ) -> str:
@@ -236,12 +352,13 @@ class LLMClient:
         Args:
             messages: Message list
             temperature: Temperature parameter
-            max_tokens: Max token count
+            max_tokens: Max token count (None omits cap on OpenAI-compatible endpoints)
             response_format: Response format (e.g., JSON mode)
 
         Returns:
             Model response text
         """
+        self._last_finish_reason = None
         if self._is_anthropic_compatible():
             return self._chat_anthropic(
                 messages=messages,
@@ -251,23 +368,14 @@ class LLMClient:
                 failover_on_limit=failover_on_limit,
             )
 
-        kwargs = {
-            "model": self.model,
-            "messages": messages,
-            "temperature": temperature,
-            "max_tokens": max_tokens,
-        }
-
-        if response_format:
-            kwargs["response_format"] = response_format
-
+        extra_body = None
         # For Ollama: pass num_ctx via extra_body to prevent prompt truncation
         if self._is_ollama() and self._num_ctx:
-            kwargs["extra_body"] = {
+            extra_body = {
                 "options": {"num_ctx": self._num_ctx}
             }
         if getattr(self, 'extra_body', None):
-            kwargs["extra_body"] = dict(kwargs.get("extra_body") or {}, **self.extra_body)
+            extra_body = dict(extra_body or {}, **self.extra_body)
 
         client = self.client
         overrides = {}
@@ -282,7 +390,15 @@ class LLMClient:
             for attempt in range(retries + 1):
                 try:
                     with transport_attempt(self.model, self.base_url, attempt + 1) as receipt:
-                        response = client.chat.completions.create(**kwargs)
+                        response = create_chat_completion(
+                            client,
+                            model=self.model,
+                            messages=messages,
+                            temperature=temperature,
+                            max_tokens=max_tokens,
+                            response_format=response_format,
+                            extra_body=extra_body,
+                        )
                         receipt['usage'] = response.usage.model_dump() if getattr(response, 'usage', None) else None
                         receipt['http_status'] = 200
                     break
@@ -300,18 +416,32 @@ class LLMClient:
         if usage_callback:
             usage = response.usage.model_dump() if getattr(response, 'usage', None) else {}
             usage_callback('openai_compatible', response.model or self.model, usage, (time.monotonic() - started) * 1000)
-        content = clean_model_text(response.choices[0].message.content)
+
+        choices = getattr(response, "choices", None) or []
+        if not choices:
+            raise EmptyLLMResponseError("LLM returned no choices.")
+        finish_reason = getattr(choices[0], "finish_reason", None)
+        self._last_finish_reason = finish_reason
+        content = clean_model_text(extract_chat_completion_text(response))
         if not content:
-            raise EmptyLLMResponseError('LLM returned no usable answer text.')
+            raise EmptyLLMResponseError(
+                'LLM returned no usable answer text.',
+                finish_reason=finish_reason,
+            )
         return content
 
     def chat_json(
         self,
         messages: List[Dict[str, str]],
         temperature: float = 0.3,
-        max_tokens: int = 4096,
+        max_tokens: Optional[int] = 4096,
         disable_reasoning: bool = False,
-        *, request_timeout=None, request_max_retries=None, usage_callback=None, response_callback=None,
+        *,
+        max_attempts: int = 1,
+        request_timeout=None,
+        request_max_retries=None,
+        usage_callback=None,
+        response_callback=None,
     ) -> Dict[str, Any]:
         """
         Send chat request and return JSON
@@ -319,12 +449,16 @@ class LLMClient:
         Args:
             messages: Message list
             temperature: Temperature parameter
-            max_tokens: Max token count
+            max_tokens: Max token count (None omits cap on OpenAI-compatible endpoints)
             disable_reasoning: Disable model thinking when Ollama JSON is required
+            max_attempts: Bounded content-generation attempts (excluding one JSON-mode fallback)
 
         Returns:
             Parsed JSON object
         """
+        if max_attempts < 1:
+            raise ValueError("max_attempts must be at least 1")
+
         if disable_reasoning and self._is_ollama():
             backup_call = dict(
                 messages=messages,
@@ -340,14 +474,16 @@ class LLMClient:
             backup = self._backup()
             if backup and primary_limited(self.model, self.base_url):
                 response = backup.chat(**backup_call)
+                self._last_finish_reason = getattr(backup, "_last_finish_reason", None)
             else:
                 base_url = (self.base_url or "").rstrip("/")
                 if base_url.endswith("/v1"):
                     base_url = base_url[:-3]
                 options: Dict[str, Any] = {
                     "temperature": temperature,
-                    "num_predict": max_tokens,
                 }
+                if max_tokens is not None:
+                    options["num_predict"] = max_tokens
                 if self._num_ctx:
                     options["num_ctx"] = self._num_ctx
                 started = time.monotonic()
@@ -370,36 +506,108 @@ class LLMClient:
                             {'input_tokens': body.get('prompt_eval_count'), 'output_tokens': body.get('eval_count')},
                             (time.monotonic() - started) * 1000)
                     response = (body.get("message") or {}).get("content", "")
-                    if not isinstance(response, str) or not response.strip():
-                        raise ValueError("Ollama returned no JSON content")
                 except Exception as exc:
                     if not backup or not is_limit_error(exc):
                         raise
                     logger.warning("Main LLM %s is rate limited (%s); using backup %s", self.model, exc, backup.model)
                     mark_primary_limited(self.model, self.base_url)
                     response = backup.chat(**backup_call)
-        else:
-            response = self.chat(
-                messages=messages,
-                temperature=temperature,
-                max_tokens=max_tokens,
-                response_format={"type": "json_object"},
-                **({k: v for k, v in dict(request_timeout=request_timeout,
-                     request_max_retries=request_max_retries, usage_callback=usage_callback).items() if v is not None})
-            )
-        # Preserve completion text before JSON cleanup/parsing, including failures.
-        # Opt-in observers own their private storage; nothing is logged globally.
-        if response_callback is not None:
-            response_callback(response)
-        if not isinstance(response, str):
-            raise ValueError("invalid_llm_response_text")
-        # Clean markdown code block markers
-        cleaned_response = response.strip()
-        cleaned_response = re.sub(r'^```(?:json)?\s*\n?', '', cleaned_response, flags=re.IGNORECASE)
-        cleaned_response = re.sub(r'\n?```\s*$', '', cleaned_response)
-        cleaned_response = cleaned_response.strip()
+                    self._last_finish_reason = getattr(backup, "_last_finish_reason", None)
+            if response_callback is not None:
+                response_callback(response)
+            if not isinstance(response, str) or not response.strip():
+                raise LLMResponseError("Ollama returned no JSON content")
+            return _parse_json_object(response)
 
-        try:
-            return json.loads(cleaned_response)
-        except json.JSONDecodeError:
-            raise ValueError("invalid_llm_json")
+        response_format: Optional[Dict[str, str]] = {"type": "json_object"}
+        request_max_tokens = max_tokens
+        extra_kwargs = {
+            k: v
+            for k, v in dict(
+                request_timeout=request_timeout,
+                request_max_retries=request_max_retries,
+                usage_callback=usage_callback,
+            ).items()
+            if v is not None
+        }
+        last_error: Optional[LLMResponseError] = None
+
+        for attempt in range(1, max_attempts + 1):
+            while True:
+                chat_kwargs: Dict[str, Any] = {
+                    "messages": messages,
+                    "temperature": temperature,
+                    "max_tokens": request_max_tokens,
+                    **extra_kwargs,
+                }
+                if response_format is not None:
+                    chat_kwargs["response_format"] = response_format
+                self._last_finish_reason = None
+                try:
+                    response = self.chat(**chat_kwargs)
+                except LLMResponseError as error:
+                    last_error = error
+                    if attempt >= max_attempts:
+                        raise
+                    request_max_tokens = self._next_retry_token_budget(request_max_tokens)
+                    logger.warning(
+                        "LLM returned empty/unusable JSON response (finish_reason=%s); retrying (%s/%s)",
+                        error.finish_reason or "unknown",
+                        attempt + 1,
+                        max_attempts,
+                    )
+                    response = None
+                    break
+                except Exception as error:
+                    if response_format is not None and _is_response_format_unsupported(error):
+                        logger.warning(
+                            "LLM provider rejected response_format; retrying once with prompt-only JSON guidance"
+                        )
+                        response_format = None
+                        continue
+                    raise
+                break
+
+            if response is None:
+                continue
+
+            # Preserve completion text before JSON cleanup/parsing, including failures.
+            # Opt-in observers own their private storage; nothing is logged globally.
+            if response_callback is not None:
+                response_callback(response)
+            if not isinstance(response, str):
+                raise LLMResponseError("invalid_llm_response_text")
+
+            finish_reason = getattr(self, "_last_finish_reason", None)
+            try:
+                if finish_reason in {"length", "max_tokens"}:
+                    raise LLMResponseError(
+                        "LLM JSON output was truncated at the token limit",
+                        finish_reason=finish_reason,
+                    )
+                if finish_reason not in {None, "stop", "end_turn"}:
+                    raise LLMResponseError(
+                        f"LLM JSON generation stopped unexpectedly ({finish_reason})",
+                        finish_reason=finish_reason,
+                    )
+                return _parse_json_object(response, finish_reason=finish_reason)
+            except LLMResponseError as error:
+                last_error = error
+                if attempt >= max_attempts:
+                    raise
+                request_max_tokens = self._next_retry_token_budget(request_max_tokens)
+                logger.warning(
+                    "LLM returned unusable JSON (finish_reason=%s); retrying (%s/%s)",
+                    error.finish_reason or "unknown",
+                    attempt + 1,
+                    max_attempts,
+                )
+
+        if last_error is not None:
+            raise last_error
+        raise LLMResponseError("LLM did not produce a JSON response")
+
+    def _next_retry_token_budget(self, current_max_tokens: Optional[int]) -> Optional[int]:
+        if self._is_anthropic_compatible():
+            return max((current_max_tokens or 4096) * 2, 16384)
+        return None
