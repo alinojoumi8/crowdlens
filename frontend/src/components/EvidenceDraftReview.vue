@@ -150,7 +150,7 @@
         <button v-if="canReject" class="secondary" :disabled="busy" @click="reject">Keep original</button>
         <button v-if="!active && !busy" class="secondary" @click="fresh">New proposal</button>
         <button v-if="error" class="secondary" :disabled="busy" @click="refresh()">Refresh status</button>
-        <a v-if="proposal.accepted_report_id" :href="`/report/${encodeURIComponent(proposal.accepted_report_id)}`">Open saved revision</a>
+        <a v-if="proposal.accepted_report_id" :href="`/report/${encodeURIComponent(proposal.accepted_report_id)}`" @click="openAcceptedRevision">Open saved revision</a>
       </div>
     </section>
   </div>
@@ -160,6 +160,7 @@
 import { computed, useId, onUnmounted, ref, watch } from 'vue'
 import { createEvidenceProposal, getEvidenceProposal, listEvidenceProposals, acceptEvidenceProposal, continueEvidenceProposal, retryEvidenceAudit, rejectEvidenceProposal } from '../api/report'
 import { isProposalAcceptable } from '../utils/evidenceProposal'
+import { isDemoMode } from '../demo/demoConfig'
 import SafeMarkdown from './SafeMarkdown.vue'
 import ClaimEvidence from './ClaimEvidence.vue'
 import HumanClaimReview from './HumanClaimReview.vue'
@@ -175,6 +176,11 @@ const revealSource = id => {
 const props = defineProps({ reportId: String, sectionIndex: Number, initialProposalId: String, summaryText: String, sectionText: String })
 const saveHelpId = useId()
 const emit = defineEmits(['revision-created', 'close'])
+const openAcceptedRevision = (event) => {
+  if (!isDemoMode(import.meta.env) || !proposal.value?.accepted_report_id) return
+  event.preventDefault()
+  emit('revision-created', proposal.value.accepted_report_id)
+}
 const proposal = ref(null), busy = ref(false), error = ref('')
 const savedProposals = ref([])
 const correctionKind = ref('numeric')

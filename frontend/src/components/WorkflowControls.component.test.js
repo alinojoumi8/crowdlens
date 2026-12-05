@@ -187,3 +187,67 @@ it('does not present an omitted unknown-usage count as zero', async () => {
   await flushPromises()
   expect(wrapper.text()).toContain('Unknown token usage count not reported')
 })
+it('names the backup model before authorization', async () => {
+  getExecutionConfiguration.mockResolvedValueOnce({data:{provider:'minimax',model:'main',controls_available:true,configured:true,
+    fallback:{provider:'openrouter',model:'deepseek/deepseek-v4.1-flash'}}})
+  wrapper = mount(WorkflowControls, {props:{authorize:true,inputDescription:'fictional',inputFingerprint:'abc'}})
+  await flushPromises()
+  expect(wrapper.get('.fallback-provider').text()).toContain('openrouter · Model: deepseek/deepseek-v4.1-flash')
+})
+it('shows no backup line when no backup is configured', async () => {
+  wrapper = mount(WorkflowControls, {props:{authorize:true,inputDescription:'fictional',inputFingerprint:'abc'}})
+  await flushPromises()
+  expect(wrapper.find('.fallback-provider').exists()).toBe(false)
+})
+it('sends the backup it showed with the authorization', async () => {
+  const fallback = {provider:'openrouter',model:'deepseek/deepseek-v4.1-flash'}
+  getExecutionConfiguration.mockResolvedValueOnce({data:{provider:'minimax',model:'main',controls_available:true,configured:true,fallback}})
+  authorizeWorkflow.mockResolvedValueOnce({data:{workflow_id:'wf_backup',state:'authorized',admitted:0,max_requests:60,in_flight:0,fallback}})
+  wrapper = mount(WorkflowControls, {props:{authorize:true,inputDescription:'fictional',inputFingerprint:'abc'}})
+  await flushPromises()
+  await wrapper.get('button').trigger('click')
+  await flushPromises()
+  expect(authorizeWorkflow.mock.calls[0][0].fallback).toEqual(fallback)
+  expect(wrapper.get('.fallback-provider').text()).toContain('openrouter · Model: deepseek/deepseek-v4.1-flash')
+})
+it('hides the backup notice when a spend budget or administrator quota excludes backup use', async () => {
+  const fallback = {provider:'openrouter',model:'deepseek/deepseek-v4.1-flash'}
+  getExecutionConfiguration.mockResolvedValueOnce({data:{provider:'minimax',model:'main',controls_available:true,configured:true,fallback}})
+  wrapper = mount(WorkflowControls, {props:{authorize:true,inputDescription:'fictional',inputFingerprint:'abc'}})
+  await flushPromises()
+  expect(wrapper.find('.fallback-provider').exists()).toBe(true)
+  await wrapper.get('.spend-toggle input[type="checkbox"]').setValue(true)
+  expect(wrapper.find('.fallback-provider').exists()).toBe(false)
+  wrapper.unmount()
+
+  getExecutionConfiguration.mockResolvedValueOnce({data:{provider:'minimax',model:'main',controls_available:true,configured:true,fallback,quotas:{managed:true,admission_open:true}}})
+  wrapper = mount(WorkflowControls, {props:{authorize:true,inputDescription:'fictional',inputFingerprint:'abc'}})
+  await flushPromises()
+  expect(wrapper.find('.fallback-provider').exists()).toBe(false)
+})
+it('shows only the workflow-saved fallback after authorization, hiding it for older workflows without one', async () => {
+  const configuredFallback = {provider:'openrouter',model:'current-backup'}
+  const savedFallback = {provider:'openrouter',model:'saved-backup'}
+  getExecutionConfiguration.mockResolvedValueOnce({data:{provider:'minimax',model:'main',controls_available:true,configured:true,fallback:configuredFallback}})
+  authorizeWorkflow.mockResolvedValueOnce({data:{workflow_id:'wf_old',state:'authorized',admitted:0,max_requests:60,in_flight:0}})
+  wrapper = mount(WorkflowControls, {props:{authorize:true,inputDescription:'fictional',inputFingerprint:'abc'}})
+  await flushPromises()
+  await wrapper.get('button').trigger('click')
+  await flushPromises()
+  expect(wrapper.find('.fallback-provider').exists()).toBe(false)
+  wrapper.unmount()
+
+  getExecutionConfiguration.mockResolvedValueOnce({data:{provider:'minimax',model:'main',controls_available:true,configured:true,fallback:configuredFallback}})
+  getWorkflow.mockResolvedValueOnce({data:{workflow_id:'wf_saved',state:'authorized',admitted:1,max_requests:60,in_flight:0,elapsed_seconds:5,fallback:savedFallback}})
+  wrapper = mount(WorkflowControls, {props:{pendingId:'wf_saved'}})
+  await flushPromises()
+  expect(wrapper.get('.fallback-provider').text()).toContain('saved-backup')
+  expect(wrapper.get('.fallback-provider').text()).not.toContain('current-backup')
+  wrapper.unmount()
+
+  getExecutionConfiguration.mockResolvedValueOnce({data:{provider:'minimax',model:'main',controls_available:true,configured:true,fallback:configuredFallback}})
+  getWorkflow.mockResolvedValueOnce({data:{workflow_id:'wf_legacy_no_backup',state:'authorized',admitted:1,max_requests:60,in_flight:0,elapsed_seconds:5}})
+  wrapper = mount(WorkflowControls, {props:{pendingId:'wf_legacy_no_backup'}})
+  await flushPromises()
+  expect(wrapper.find('.fallback-provider').exists()).toBe(false)
+})

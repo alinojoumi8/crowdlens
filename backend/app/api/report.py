@@ -9,7 +9,7 @@ import json
 import re
 import traceback
 import threading
-from flask import request, jsonify, send_file, current_app
+from flask import request, jsonify, send_file, current_app, Response
 
 from . import report_bp
 from ..config import Config
@@ -436,6 +436,33 @@ def download_report(report_id: str):
 
     except Exception as e:
         logger.error(f"Failed to download report: {str(e)}")
+        return jsonify({"success": False, "error": str(e), "traceback": traceback.format_exc()}), 500
+
+
+@report_bp.route('/<report_id>/export/web-brief', methods=['GET'])
+def export_report_web_brief_route(report_id: str):
+    """Export a saved report as a self-contained zero-backend Interactive Web Brief (.html or ?format=json)."""
+    try:
+        from ..services.web_brief_exporter import export_report_web_brief
+        storage = current_app.extensions.get('neo4j_storage')
+        exported = export_report_web_brief(report_id, storage=storage)
+        if not exported:
+            return jsonify({"success": False, "error": f"Report does not exist: {report_id}"}), 404
+        payload, html_text, filename = exported
+        fmt = (request.args.get('format') or 'html').strip().lower()
+        if fmt == 'json':
+            response = jsonify({"success": True, "data": payload})
+            response.headers['Cache-Control'] = 'no-store'
+            return response
+        if fmt != 'html':
+            return jsonify({"success": False, "error": "Unsupported export format (expected 'html' or 'json')"}), 400
+        response = Response(html_text, status=200, mimetype='text/html; charset=utf-8')
+        response.headers['Content-Disposition'] = f'attachment; filename="{filename}"'
+        response.headers['Cache-Control'] = 'no-store'
+        response.headers['X-Content-Type-Options'] = 'nosniff'
+        return response
+    except Exception as e:
+        logger.error(f"Failed to export interactive web brief: {str(e)}")
         return jsonify({"success": False, "error": str(e), "traceback": traceback.format_exc()}), 500
 
 
