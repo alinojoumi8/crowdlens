@@ -21,7 +21,7 @@ from ..utils.logger import get_logger
 from ..services.workflow_execution import transport_attempt
 
 
-logger = get_logger('mirofish.llm_client')
+logger = get_logger('crowdlens.llm_client')
 
 
 class EmptyLLMResponseError(ValueError):

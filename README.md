@@ -200,20 +200,18 @@ and lighter model options.
 
 </details>
 
-## License
+## What's original in CrowdLens
 
-AGPL-3.0. See [LICENSE](./LICENSE).
+CrowdLens was built into a standalone local-first simulation and evidence-review workbench with major architectural, reliability, and product engineering beyond its original ancestor:
 
-## Credits & Attribution
+- **Evidence-first reporting & immutable revisions:** Source-linked claim ledgers, SHA-256 original-source excerpts, **Draft with sources** proposal audits, saved immutable child revisions, recorded human claim reviews with disagreement tracking, and an **Evidence-only** report mode with no forecast percentages.
+- **Frozen forecast provenance & scenario ensembles:** Multi-seed ensemble aggregation, frozen headline probability tables, separate accounting for model-generated actions vs. scheduled/initial scenario inputs, and optional Economic Twin wallet/budget modeling.
+- **Transactional SQLite control plane & durable recovery:** WAL-mode SQLite persistence (`crowdlens.db`) for projects, case versions, tasks, and simulation runs, startup reconciliation of interrupted runs, and verified cold backup/restore runbooks.
+- **Local-first storage & multi-provider hardening:** Local Neo4j + Ollama/Gemini graph retrieval with persistent NER and embedding caches, hybrid vector + BM25 search, non-generation metadata readiness probes, and explicit per-workflow request/time authorization controls.
+- **Security, containerization, and regression coverage:** Non-root production container with offline smoke testing, workspace isolation, optional OIDC sign-in boundary, full English UI redesign, and 1,400+ automated backend and frontend tests.
 
-CrowdLens is a modified fork of the original work by [666ghj](https://github.com/666ghj), incorporating the local-runtime fork maintained by [nikmcfly](https://github.com/nikmcfly), originally supported by [Shanda Group](https://www.shanda.com/). The simulation engine is powered by [OASIS](https://github.com/camel-ai/oasis) from the CAMEL-AI team.
+## License & Upstream Attribution
 
-The product name has changed; existing storage paths and Docker service names remain compatible.
-See [the rebrand plan and compatibility notes](docs/rebranding.md).
+CrowdLens is licensed under **AGPL-3.0**. See [LICENSE](./LICENSE).
 
-**Modifications in this fork:**
-- Backend migrated from Zep Cloud to local Neo4j CE + Ollama
-- Entire frontend translated from Chinese to English (20 files, 1,000+ strings)
-- All Zep references replaced with Neo4j across the UI
-- Rebranded the product to CrowdLens, with updated UI, visual assets, and documentation
-- Preserved original author and contributor attribution and existing runtime identifiers
+In accordance with AGPL-3.0, CrowdLens acknowledges that it is a modified derivative of the original open-source work by [666ghj](https://github.com/666ghj) (originally supported by [Shanda Group](https://www.shanda.com/)), incorporating local-runtime work by [nikmcfly](https://github.com/nikmcfly). The multi-agent simulation runtime uses [OASIS](https://github.com/camel-ai/oasis) from the CAMEL-AI team. See [docs/rebranding.md](docs/rebranding.md) for the identifier migration and compatibility notes.

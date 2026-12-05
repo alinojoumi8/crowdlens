@@ -11,7 +11,7 @@ from . import market_bp
 from ..utils import market_data
 from ..utils.logger import get_logger
 
-logger = get_logger("mirofish.api.market")
+logger = get_logger("crowdlens.api.market")
 
 
 @market_bp.route('/resolve', methods=['GET'])

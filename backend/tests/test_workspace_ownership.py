@@ -488,7 +488,7 @@ def test_audit_failure_cannot_change_authorization_or_completed_response(tmp_pat
     monkeypatch.setattr(w._store,'connect',failing_audit_connection)
     import logging
     from unittest.mock import Mock
-    logger=logging.getLogger('mirofish.workspace')
+    logger=logging.getLogger('crowdlens.workspace')
     logged=Mock(wraps=logger.error)
     monkeypatch.setattr(logger,'error',logged)
     response=client.post('/api/write',headers={'X-CrowdLens-CSRF':csrf})

@@ -11,7 +11,7 @@ from ..services.simulation_runner import SimulationRunner
 from ..utils.logger import get_logger
 
 
-logger = get_logger("mirofish.api.simulation.diagnostics")
+logger = get_logger("crowdlens.api.simulation.diagnostics")
 
 
 def _failure(message: str, exc: Exception):

@@ -20,7 +20,7 @@ from dataclasses import dataclass, field, asdict
 from ..config import Config
 from ..services.task_execution import project_write
 
-logger = logging.getLogger('mirofish.project')
+logger = logging.getLogger('crowdlens.project')
 
 
 class ProjectStatus(str, Enum):

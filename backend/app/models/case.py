@@ -26,7 +26,7 @@ from ..config import Config
 from ..services.task_execution import publication_guard
 from ..utils.logger import get_logger
 
-logger = get_logger("mirofish.case")
+logger = get_logger("crowdlens.case")
 _CASE_MUTATION_LOCK = threading.RLock()
 
 

@@ -19,7 +19,7 @@ from typing import Any, Callable, Dict, Optional
 
 from ..services.workspace import require, visible_ids, current_workspace
 
-logger = logging.getLogger("mirofish.control_db")
+logger = logging.getLogger("crowdlens.control_db")
 
 SCHEMA_VERSION = 2
 _TABLE_IDS = {

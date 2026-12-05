@@ -34,7 +34,7 @@ from .forecasting import (
 )
 from .simulation_runner import RunnerStatus, SimulationRunner
 
-logger = get_logger("mirofish.ensemble")
+logger = get_logger("crowdlens.ensemble")
 
 
 class EnsembleRunner:

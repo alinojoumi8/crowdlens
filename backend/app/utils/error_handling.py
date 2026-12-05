@@ -6,7 +6,7 @@ import logging
 
 from flask import jsonify, request
 
-logger = logging.getLogger('mirofish.request')
+logger = logging.getLogger('crowdlens.request')
 
 
 def reject_malformed_json():
