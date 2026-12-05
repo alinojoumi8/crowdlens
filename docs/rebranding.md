@@ -39,24 +39,17 @@ Assets:
 
 This pass completes steps 1–4. Verification results are recorded below.
 
-## Compatibility and provenance
+## Stage 2 identifier migration (2026-12-05)
 
-This is a product rebrand, with no storage migration required. Retain:
+CrowdLens completed the full runtime and infrastructure branding migration while retaining the AGPL-3.0 license and upstream attribution:
 
-- Existing SQLite database filenames, uploads, and generated run artifacts.
-- Existing Compose service names, container names, and volumes.
-- Existing logger namespaces and configuration keys,
-  persisted IDs, and any legacy browser settings.
-- The existing `origin` remote remains available for the original checkout.
-  The `crowdlens` remote points to the new CrowdLens repository.
-- Docker releases from the new repository use the `crowdlens` image namespace.
-  Existing deployed images and runtime service names are unaffected.
+- **Control database:** Default `CONTROL_DB_PATH` moved from `backend/uploads/mirofish.db` to `backend/uploads/crowdlens.db`. Operators upgrading an older install with an existing `mirofish.db` can either rename it (along with `-wal`/`-shm` sidecars while stopped) to `crowdlens.db` or set `CONTROL_DB_PATH` explicitly in `.env`.
+- **Docker Compose & scripts:** Service name renamed to `crowdlens` and container names to `crowdlens`, `crowdlens-neo4j`, and `crowdlens-ollama` across `docker-compose.yml`, `deploy/private-network/compose.yaml`, `scripts/dependency_inventory.py`, `scripts/smoke_container.py`, and `scripts/verify_private_staging.py`.
+- **Package & logger namespaces:** Updated `backend/pyproject.toml` authors and migrated Python loggers from `mirofish.*` to `crowdlens.*`.
+- **Legacy artwork cleanup:** Removed 14 unused legacy image files under `static/image/`, retaining `static/image/crowdlens-banner.svg`.
+- **Repository remote:** `origin` and `crowdlens` both point to `https://github.com/alinojoumi8/crowdlens.git`.
 
-The AGPL license, original author metadata, and credits remain intact. Old
-Legacy artwork remains in the repository as legacy material and is no longer
-referenced by the active landing page or README. Historical specs and plans use CrowdLens terminology in this documentation
-revision; their dates and recorded measurements remain unchanged. Historical
-checkout paths in audit metadata are expressed relative to the repository root.
+The AGPL-3.0 license (`LICENSE`) and upstream attribution in `README.md` remain intact. Historical audit records retain their dated measurements unchanged.
 
 ## Release follow-up
 

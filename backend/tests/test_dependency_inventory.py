@@ -124,7 +124,7 @@ def test_missing_targets_are_explicit_in_an_empty_inventory(monkeypatch):
     monkeypatch.setattr(inventory, 'command', lambda args: '')
     monkeypatch.setattr(inventory, 'process_inventory', lambda: {'inaccessible_processes': 1})
     result = inventory.collect([])
-    assert result['missing_targets'] == ['mirofish-neo4j', 'mirofish-ollama']
+    assert result['missing_targets'] == ['crowdlens-neo4j', 'crowdlens-ollama']
     assert result['host_processes']['inaccessible_processes'] == 1
 
 

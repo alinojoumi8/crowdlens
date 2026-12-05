@@ -69,7 +69,7 @@ print(json.dumps({'build': health['build'], 'asset': asset, 'control_db_healthy'
         docker('exec', name, 'python', '-c', '''
 import sqlite3
 from pathlib import Path
-with sqlite3.connect('/app/backend/uploads/mirofish.db') as db:
+with sqlite3.connect('/app/backend/uploads/crowdlens.db') as db:
     db.execute('CREATE TABLE smoke_sentinel (value TEXT)')
     db.execute("INSERT INTO smoke_sentinel VALUES ('retained')")
 Path('/app/backend/uploads/smoke-artifact.txt').write_text('retained')
@@ -89,7 +89,7 @@ Path('/app/backend/uploads/smoke-artifact.txt').write_text('retained')
         docker('exec', name, 'python', '-c', '''
 import sqlite3
 from pathlib import Path
-with sqlite3.connect('/app/backend/uploads/mirofish.db') as db:
+with sqlite3.connect('/app/backend/uploads/crowdlens.db') as db:
     assert db.execute('SELECT value FROM smoke_sentinel').fetchone() == ('retained',)
 assert Path('/app/backend/uploads/smoke-artifact.txt').read_text() == 'retained'
 ''')

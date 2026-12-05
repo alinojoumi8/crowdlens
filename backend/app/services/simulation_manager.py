@@ -26,7 +26,7 @@ from .simulation_config_generator import SimulationConfigGenerator, SimulationPa
 from .forecasting import ForecastSettings, normalize_forecast_settings
 from ..models.case import normalize_prediction_settings
 
-logger = get_logger('mirofish.simulation')
+logger = get_logger('crowdlens.simulation')
 
 
 class SimulationStatus(str, Enum):
@@ -640,7 +640,7 @@ class SimulationManager:
                 "parallel": f"python {scripts_dir}/run_parallel_simulation.py --config {config_path}",
             },
             "instructions": (
-                f"1. Activate conda environment: conda activate MiroFish\n"
+                f"1. Activate conda environment: activate your backend environment (cd backend && uv run ...)\n"
                 f"2. Run simulation (scripts located in {scripts_dir}):\n"
                 f"   - Run Twitter alone: python {scripts_dir}/run_twitter_simulation.py --config {config_path}\n"
                 f"   - Run Reddit alone: python {scripts_dir}/run_reddit_simulation.py --config {config_path}\n"

@@ -31,7 +31,7 @@ from .forecasting import (
 )
 from ..models.case import normalize_prediction_settings
 
-logger = get_logger('mirofish.simulation_config')
+logger = get_logger('crowdlens.simulation_config')
 
 # Time zone configuration for Chinese work schedules (Beijing Time)
 CHINA_TIMEZONE_CONFIG = {

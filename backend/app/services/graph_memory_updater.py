@@ -20,7 +20,7 @@ from ..utils.logger import get_logger
 from ..storage import GraphStorage
 from .workflow_execution import WorkflowHalt, current_scope, execution_scope, workflow_stage
 
-logger = get_logger('mirofish.graph_memory_updater')
+logger = get_logger('crowdlens.graph_memory_updater')
 
 
 @dataclass

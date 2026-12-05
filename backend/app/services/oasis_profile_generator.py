@@ -28,7 +28,7 @@ from ..storage import GraphStorage
 from .forecasting import domain_guidance_for_forecast, normalize_forecast_settings
 from .stance import entity_role, infer_stance, stance_verb
 
-logger = get_logger('mirofish.oasis_profile')
+logger = get_logger('crowdlens.oasis_profile')
 
 
 @dataclass

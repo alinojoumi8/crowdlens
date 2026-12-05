@@ -144,7 +144,7 @@ def comparison(output, baseline, proposal, source_chunks, model, pdf_digest, att
         '```bash',
         'UV_PYTHON=3.11 uv run --frozen --directory backend python scripts/public_evidence_demo.py \\',
         '  --pdf /path/to/22-429_h315.pdf --model-env /path/to/.env \\',
-        '  --output-dir /tmp/mirofish-public-evidence-replay',
+        '  --output-dir /tmp/crowdlens-public-evidence-replay',
         '```', '',
         'The script refuses a PDF with a different SHA-256 and leaves any accepted revision to the reviewer.', '',
     ])

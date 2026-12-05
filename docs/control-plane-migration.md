@@ -31,7 +31,7 @@ cp -a backend/uploads /path/to/backup/
 # If CONTROL_DB_PATH points outside uploads, copy that database as well.
 ```
 
-For Docker, stop only the application with `docker compose stop mirofish` and
+For Docker, stop only the application with `docker compose stop crowdlens` and
 verify its workers have exited before copying the bind-mounted uploads root.
 Coordinate separately with the owner of shared Neo4j. The
 [coordinated cold-backup runbook](coordinated-backup.md) inventories all roots,

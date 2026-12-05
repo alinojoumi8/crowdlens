@@ -37,7 +37,7 @@ def test_check_env_alive_rejects_stale_alive_status_when_process_missing(tmp_pat
 
     monkeypatch.setattr("os.kill", fake_kill)
 
-    target_logger, handler, previous_level = capture_logger("mirofish.simulation_ipc")
+    target_logger, handler, previous_level = capture_logger("crowdlens.simulation_ipc")
     try:
         assert SimulationIPCClient(str(tmp_path)).check_env_alive() is False
     finally:

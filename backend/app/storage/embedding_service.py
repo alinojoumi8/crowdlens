@@ -21,7 +21,7 @@ import requests
 from ..config import Config
 from ..services.workspace import cache_namespace
 
-logger = logging.getLogger('mirofish.embedding')
+logger = logging.getLogger('crowdlens.embedding')
 
 RETRIEVAL_DOCUMENT = "RETRIEVAL_DOCUMENT"
 RETRIEVAL_QUERY = "RETRIEVAL_QUERY"

@@ -17,7 +17,7 @@ def render(tmp_path, *, unsafe_base=False, gpu=False):
         base = base.replace('    ports:\n', '    ports:\n      - "0.0.0.0:29999:29999"\n')
     (tmp_path / 'docker-compose.yml').write_text(base)
     (tmp_path / '.env').write_text('NEO4J_PASSWORD=fictional-test-only\n')
-    command = ['docker', 'compose', '--project-name', 'mirofish-local',
+    command = ['docker', 'compose', '--project-name', 'crowdlens',
                '--project-directory', str(tmp_path), '--env-file', str(tmp_path / '.env'),
                '-f', str(tmp_path / 'docker-compose.yml')]
     if gpu:
@@ -35,27 +35,27 @@ def render(tmp_path, *, unsafe_base=False, gpu=False):
 def test_private_override_replaces_ports_pins_images_and_preserves_consumers(tmp_path, unsafe_base, gpu):
     config = render(tmp_path, unsafe_base=unsafe_base, gpu=gpu)
     services = config['services']
-    expected = {'mirofish': {3000, 5001}, 'neo4j': {7474, 7687}, 'ollama': {11434}}
+    expected = {'crowdlens': {3000, 5001}, 'neo4j': {7474, 7687}, 'ollama': {11434}}
     for name, ports in expected.items():
         actual = services[name]['ports']
         assert {int(p['published']) for p in actual} == ports
         assert all(p['host_ip'] == '127.0.0.1' and int(p['published']) == p['target'] for p in actual)
         assert services[name]['pull_policy'] == 'never'
-    assert not services['mirofish'].get('build')
-    assert services['mirofish']['image'] == 'sha256:589340abd27ff74bfb183d9fd6034dc481f24f66bfd24444d4111538ccc3a0c7'
+    assert not services['crowdlens'].get('build')
+    assert services['crowdlens']['image'] == 'sha256:589340abd27ff74bfb183d9fd6034dc481f24f66bfd24444d4111538ccc3a0c7'
     assert services['neo4j']['image'].endswith('@sha256:8f01f7bb053e5564eb84a3f1824e4ca2202d29dd415d196cf8e27c8f7e6b611e')
     assert services['ollama']['image'].endswith('@sha256:a6149234667efc71d37766d61c1a16f24c33e4cd7a0bf4125c44a7e47e2419c4')
-    assert set(services['mirofish']['networks']) == {'default', 'dependencies'}
+    assert set(services['crowdlens']['networks']) == {'default', 'dependencies'}
     assert set(services['neo4j']['networks']) == set(services['ollama']['networks']) == {'dependencies'}
-    assert config['networks']['default']['name'] == 'mirofish-local_default'
+    assert config['networks']['default']['name'] == 'crowdlens_default'
     assert config['networks']['dependencies']['driver_opts']['com.docker.network.bridge.host_binding_ipv4'] == '127.0.0.1'
     assert config['networks']['dependencies'].get('internal', False) is False
-    assert services['mirofish']['environment']['NEO4J_URI'] == 'bolt://neo4j:7687'
-    assert services['mirofish']['environment']['EMBEDDING_BASE_URL'] == 'http://ollama:11434'
-    assert services['neo4j']['container_name'] == 'mirofish-neo4j'
-    assert services['ollama']['container_name'] == 'mirofish-ollama'
-    assert config['volumes']['neo4j_data']['name'] == 'mirofish-local_neo4j_data'
-    assert config['volumes']['neo4j_logs']['name'] == 'mirofish-local_neo4j_logs'
-    assert config['volumes']['ollama_data']['name'] == 'mirofish-local_ollama_data'
+    assert services['crowdlens']['environment']['NEO4J_URI'] == 'bolt://neo4j:7687'
+    assert services['crowdlens']['environment']['EMBEDDING_BASE_URL'] == 'http://ollama:11434'
+    assert services['neo4j']['container_name'] == 'crowdlens-neo4j'
+    assert services['ollama']['container_name'] == 'crowdlens-ollama'
+    assert config['volumes']['neo4j_data']['name'] == 'crowdlens_neo4j_data'
+    assert config['volumes']['neo4j_logs']['name'] == 'crowdlens_neo4j_logs'
+    assert config['volumes']['ollama_data']['name'] == 'crowdlens_ollama_data'
     if gpu:
         assert services['ollama']['deploy']['resources']['reservations']['devices'][0]['capabilities'] == ['gpu']

@@ -5,34 +5,33 @@ description = "CrowdLens - Local-first AI scenario simulation and evidence revie
 requires-python = ">=3.11"
 license = { text = "AGPL-3.0" }
 authors = [
-    { name = "MiroFish Team" }
+    { name = "CrowdLens Contributors" }
 ]
 
 dependencies = [
-    # 核心框架
+    # Core web framework
     "flask>=3.0.0",
     "gunicorn==26.2.0",
     "flask-cors>=6.0.0",
     "authlib>=1.9.1,<2",
     
-    # LLM 相关
+    # LLM & HTTP clients
     "openai>=1.0.0",
     "requests>=2.31.0",
     
     # Neo4j graph database driver
     "neo4j>=5.15.0",
     
-    # OASIS 社交媒体模拟
+    # OASIS multi-agent simulation runtime
     "camel-oasis==0.2.5",
     "camel-ai==0.2.78",
     
-    # 文件处理
+    # Document ingestion & encoding detection
     "PyMuPDF>=1.24.0",
-    # 编码检测（支持非UTF-8编码的文本文件）
     "charset-normalizer>=3.0.0",
     "chardet>=5.0.0",
     
-    # 工具库
+    # Configuration & schemas
     "python-dotenv>=1.0.0",
     "pydantic>=2.0.0",
 ]

@@ -22,10 +22,10 @@ assets receive immutable caching. Compose binds both ports to loopback and
 allows 60 seconds for shutdown (Gunicorn's worker grace is 45 seconds).
 
 ```sh
-CROWDLENS_BUILD_REVISION="$(git rev-parse HEAD)" docker compose build mirofish
-python3 scripts/smoke_container.py --image mirofish-local-mirofish \
+CROWDLENS_BUILD_REVISION="$(git rev-parse HEAD)" docker compose build crowdlens
+python3 scripts/smoke_container.py --image crowdlens-crowdlens \
   --revision "$(git rev-parse HEAD)" --output /tmp/crowdlens-smoke.json
-docker compose up -d --no-deps mirofish
+docker compose up -d --no-deps crowdlens
 ```
 
 Use a clean checkout for a declared Git revision. `/health` and `/api/status`
