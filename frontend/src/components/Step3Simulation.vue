@@ -465,6 +465,7 @@
 
 <script setup>
 import { noOverlap } from '../utils/poller'
+import { isDemoMode } from '../demo/demoConfig'
 import { ref, computed, watch, onMounted, onUnmounted, nextTick } from 'vue'
 import { useRouter } from 'vue-router'
 import {
@@ -662,6 +663,16 @@ const topicRows = computed(() => {
 
 const exportDiagnostics = () => {
   if (!props.simulationId) return
+  if (isDemoMode(import.meta.env)) {
+    const blob = new Blob([JSON.stringify(diagnostics.value || {}, null, 2)], { type: 'application/json' })
+    const url = URL.createObjectURL(blob)
+    const link = document.createElement('a')
+    link.href = url
+    link.download = `${props.simulationId}-diagnostics.json`
+    link.click()
+    setTimeout(() => URL.revokeObjectURL(url), 1000)
+    return
+  }
   window.open(getDiagnosticsExportUrl(props.simulationId), '_blank')
 }
 

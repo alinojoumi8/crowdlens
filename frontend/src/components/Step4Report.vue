@@ -17,19 +17,24 @@
             </div>
             <div v-if="isComplete && reportId" class="report-export-actions">
               <a class="report-download"
-                 :href="`${reportApiBase}/api/report/${encodeURIComponent(reportId)}/download`">
+                 :href="`${reportApiBase}/api/report/${encodeURIComponent(reportId)}/download`"
+                 @click="handleDownloadReport">
                 Download report (.md)
               </a>
-              <a class="report-download report-download-brief"
+              <a v-if="!staticDemoMode"
+                 class="report-download report-download-brief"
                  :href="`${reportApiBase}/api/report/${encodeURIComponent(reportId)}/export/web-brief`">
                 Export Interactive Web Brief (.html)
               </a>
             </div>
             <nav v-if="reportRevision.parent_report_id" class="revision-navigation" aria-label="Report revision history">
               <strong>Saved revision · Needs review</strong>
-              <a :href="`/report/${encodeURIComponent(reportRevision.parent_report_id)}`">Parent report</a>
-              <a :href="`/report/${encodeURIComponent(reportRevision.root_report_id)}`">Original report</a>
-              <a :href="`/report/${encodeURIComponent(reportRevision.parent_report_id)}?proposal=${encodeURIComponent(reportRevision.proposal_id)}&section=${reportRevision.section_index}`">Review accepted proposal</a>
+              <a :href="`/report/${encodeURIComponent(reportRevision.parent_report_id)}`"
+                 @click="navigateInDemo($event, { name: 'Report', params: { reportId: reportRevision.parent_report_id } })">Parent report</a>
+              <a :href="`/report/${encodeURIComponent(reportRevision.root_report_id)}`"
+                 @click="navigateInDemo($event, { name: 'Report', params: { reportId: reportRevision.root_report_id } })">Original report</a>
+              <a :href="`/report/${encodeURIComponent(reportRevision.parent_report_id)}?proposal=${encodeURIComponent(reportRevision.proposal_id)}&section=${reportRevision.section_index}`"
+                 @click="navigateInDemo($event, { name: 'Report', params: { reportId: reportRevision.parent_report_id }, query: { proposal: reportRevision.proposal_id, section: String(reportRevision.section_index) } })">Review accepted proposal</a>
               <span>Forecasts, unselected sections and untouched summary text are inherited and were not verified by the section review.</span>
             </nav>
             <h1 class="main-title">{{ reportOutline.title }}</h1>
@@ -615,7 +620,9 @@
 <script setup>
 import { noOverlap } from '../utils/poller'
 import { resolveApiBaseUrl } from '../api/baseUrl'
+import { isDemoMode } from '../demo/demoConfig'
 const reportApiBase = resolveApiBaseUrl(import.meta.env)
+const staticDemoMode = isDemoMode(import.meta.env)
 import { ref, computed, watch, onMounted, onUnmounted, nextTick, h, reactive } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import ActivityAccounting from './ActivityAccounting.vue'
@@ -634,6 +641,24 @@ const reportRevision = ref({})
 const currentReview = ref(null)
 let reportGeneration = 0
 const openRevision = reportId => router.push({ name: 'Report', params: { reportId } })
+const navigateInDemo = (event, location) => {
+  if (!isDemoMode(import.meta.env)) return
+  event.preventDefault()
+  router.push(location)
+}
+const handleDownloadReport = async (event) => {
+  if (!(import.meta.env && import.meta.env.VITE_DEMO_MODE === 'true')) return
+  event.preventDefault()
+  const { getDemoReportMarkdown } = await import('../demo/demoApiAdapter')
+  const markdown = getDemoReportMarkdown(props.reportId)
+  const blob = new Blob([markdown], { type: 'text/markdown;charset=utf-8' })
+  const url = URL.createObjectURL(blob)
+  const link = document.createElement('a')
+  link.href = url
+  link.download = `${props.reportId || 'crowdlens-demo-report'}.md`
+  link.click()
+  setTimeout(() => URL.revokeObjectURL(url), 1000)
+}
 
 const props = defineProps({
   reportId: String,
