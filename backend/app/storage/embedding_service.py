@@ -280,7 +280,7 @@ class EmbeddingService:
                 "error": None,
             }
         from ..services.readiness import model_metadata
-        status = model_metadata(self.provider, self.base_url, self.model, self.api_key)
+        status = model_metadata(self.provider, self.base_url, self.model, self.api_key, 'embedding')
         return {**self.info.to_dict(), **status, 'ready': status.get('healthy', False),
                 'error': None if status.get('healthy') else status.get('message')}
 

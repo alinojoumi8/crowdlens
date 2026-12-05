@@ -87,7 +87,45 @@
 
         <!-- Right Column: Interactive Console -->
         <div class="right-panel" :style="s.rightPanel">
-          <div class="console-box" :style="s.consoleBox">
+          <div v-if="demoMode" class="console-box" :style="s.consoleBox">
+            <div :style="s.consoleSection">
+              <div class="console-header" :style="s.consoleHeader">
+                <span>INTERACTIVE STATIC DEMO</span>
+                <span>0 LLM CALLS · 100% FICTIONAL</span>
+              </div>
+              <h2 :style="{ fontSize: '1.35rem', fontWeight: '600', marginBottom: '10px', color: '#000' }">
+                Project Atlas — $49/mo Pro Tier Pricing Change
+              </h2>
+              <p :style="{ color: '#444', lineHeight: '1.6', marginBottom: '16px', fontSize: '0.95rem' }">
+                Explore CrowdLens&apos;s real 5-step workbench preloaded with 3 fictional source documents, 10 knowledge-graph entities, 6 graph-grounded stakeholder personas, 4 simulated rounds, and both Evidence-Only and 5-Seed Forecast reports.
+              </p>
+              <div :style="{ display: 'flex', flexDirection: 'column', gap: '8px', marginBottom: '18px' }">
+                <div v-for="doc in demoDocs" :key="doc" :style="s.fileItem">
+                  <span>📄</span>
+                  <span :style="s.fileName">{{ doc }}</span>
+                </div>
+              </div>
+              <button class="start-scenario" :style="s.startEngineBtn" @click="openDemoStep('/process/' + DEMO_IDS.projectId)">
+                <span>Launch 5-Step Interactive Demo</span>
+                <span>→</span>
+              </button>
+              <div :style="{ display: 'flex', flexWrap: 'wrap', gap: '10px', marginTop: '14px' }">
+                <button type="button" class="source-picker" @click="openDemoEvidenceProposal">
+                  Inspect Section 1 Evidence Diff &amp; Sources
+                </button>
+                <button type="button" class="source-picker" @click="openDemoStep('/report/' + DEMO_IDS.forecastReportId)">
+                  View 5-Seed Forecast Mode
+                </button>
+                <button type="button" class="source-picker" @click="openDemoStep('/case/' + DEMO_IDS.caseId + '/compare')">
+                  Compare Case Versions (v1 vs v2)
+                </button>
+              </div>
+              <p :style="{ marginTop: '16px', fontSize: '0.82rem', color: '#555', lineHeight: '1.5' }">
+                Uploading your own documents and running live simulations requires a local install with Ollama or your own API key. All edits in this demo (such as saving a human claim review or accepting a revision) stay in your browser session only.
+              </p>
+            </div>
+          </div>
+          <div v-else class="console-box" :style="s.consoleBox">
             <div :style="s.consoleSection">
               <div class="console-header" :style="s.consoleHeader">
                 <span>1 / Upload documents</span>
@@ -168,6 +206,14 @@ import SystemReadiness from '../components/SystemReadiness.vue'
 import { workflowInputFingerprint } from '../utils/workflowInput'
 import { useRouter } from 'vue-router'
 import HistoryDatabase from '../components/HistoryDatabase.vue'
+import { DEMO_IDS, isDemoMode } from '../demo/demoConfig'
+
+const demoMode = isDemoMode(import.meta.env)
+const demoDocs = [
+  'atlas-pricing-memo-v2.md (fictional)',
+  'customer-advisory-notes.txt (fictional)',
+  'community-forum-digest.md (fictional)',
+]
 
 const mono = 'JetBrains Mono, monospace'
 const sans = 'Space Grotesk, Noto Sans SC, system-ui, sans-serif'
@@ -300,6 +346,19 @@ const addFiles = (newFiles) => {
 }
 
 const removeFile = (index) => { files.value.splice(index, 1) }
+
+const openDemoStep = (path) => {
+  window.scrollTo(0, 0)
+  router.push(path)
+}
+const openDemoEvidenceProposal = () => {
+  window.scrollTo(0, 0)
+  router.push({
+    name: 'Report',
+    params: { reportId: DEMO_IDS.evidenceReportId },
+    query: { section: '1', proposal: DEMO_IDS.proposalId },
+  })
+}
 
 const scrollToBottom = () => { document.getElementById('scenario-setup')?.scrollIntoView({ behavior: 'smooth' }) }
 

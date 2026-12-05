@@ -1262,6 +1262,7 @@ watch(() => props.simulationId, (newId) => {
 /* Right Panel - Interaction */
 .right-panel {
   flex: 1;
+  min-width: 0;
   display: flex;
   flex-direction: column;
   background: #FFFFFF;
@@ -1271,19 +1272,21 @@ watch(() => props.simulationId, (newId) => {
 /* Action Bar - Professional Design */
 .action-bar {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   padding: 14px 20px;
   border-bottom: 1px solid #E5E7EB;
   background: linear-gradient(180deg, #FFFFFF 0%, #FAFBFC 100%);
-  gap: 16px;
+  gap: 10px 16px;
 }
 
 .action-bar-header {
   display: flex;
   align-items: center;
   gap: 12px;
-  min-width: 160px;
+  min-width: 0;
+  flex-shrink: 0;
 }
 
 .action-bar-icon {
@@ -1315,9 +1318,11 @@ watch(() => props.simulationId, (newId) => {
 
 .action-bar-tabs {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 6px;
-  flex: 1;
+  flex: 1 1 auto;
+  min-width: 0;
   justify-content: flex-end;
 }
 
@@ -1325,7 +1330,7 @@ watch(() => props.simulationId, (newId) => {
   display: flex;
   align-items: center;
   gap: 6px;
-  padding: 8px 14px;
+  padding: 7px 12px;
   font-size: 12px;
   font-weight: 500;
   color: #6B7280;
@@ -1335,6 +1340,7 @@ watch(() => props.simulationId, (newId) => {
   cursor: pointer;
   transition: all 0.2s ease;
   white-space: nowrap;
+  max-width: 100%;
 }
 
 .tab-pill:hover {
@@ -1361,11 +1367,13 @@ watch(() => props.simulationId, (newId) => {
   width: 1px;
   height: 24px;
   background: #E5E7EB;
-  margin: 0 6px;
+  margin: 0 4px;
 }
 
 .agent-pill {
-  width: 200px;
+  min-width: 140px;
+  max-width: 220px;
+  width: auto;
   justify-content: space-between;
 }
 
@@ -1438,6 +1446,7 @@ watch(() => props.simulationId, (newId) => {
 /* Chat Container */
 .chat-container {
   flex: 1;
+  min-width: 0;
   display: flex;
   flex-direction: column;
   overflow: hidden;
@@ -1763,6 +1772,7 @@ watch(() => props.simulationId, (newId) => {
 /* Agent Dropdown */
 .agent-dropdown {
   position: relative;
+  max-width: 100%;
 }
 
 .dropdown-arrow {
@@ -2062,6 +2072,7 @@ watch(() => props.simulationId, (newId) => {
 
 .chat-input {
   flex: 1;
+  min-width: 0;
   padding: 12px 16px;
   font-size: 14px;
   border: 1px solid #E5E7EB;
@@ -2109,6 +2120,7 @@ watch(() => props.simulationId, (newId) => {
 /* Survey Container */
 .survey-container {
   flex: 1;
+  min-width: 0;
   display: flex;
   flex-direction: column;
   overflow: hidden;
@@ -2116,11 +2128,12 @@ watch(() => props.simulationId, (newId) => {
 
 .survey-setup {
   flex: 1;
+  min-width: 0;
   display: flex;
   flex-direction: column;
   padding: 24px;
   border-bottom: 1px solid #E5E7EB;
-  overflow: hidden;
+  overflow-y: auto;
 }
 
 .setup-section {
@@ -2530,5 +2543,58 @@ watch(() => props.simulationId, (newId) => {
   border: none;
   border-top: 1px solid #E5E7EB;
   margin: 24px 0;
+}
+
+@media (max-width: 1100px) {
+  .main-split-layout {
+    flex-direction: column;
+    overflow-y: auto;
+  }
+  .left-panel.report-style {
+    flex: none;
+    width: 100%;
+    min-width: 0;
+    border-right: none;
+    border-bottom: 1px solid #E5E7EB;
+    overflow: visible;
+    padding: 24px;
+  }
+  .right-panel {
+    flex: none;
+    min-width: 0;
+    min-height: 520px;
+  }
+  .action-bar-tabs {
+    justify-content: flex-start;
+  }
+}
+
+@media (max-width: 600px) {
+  .left-panel.report-style {
+    padding: 20px 16px;
+  }
+  .main-title {
+    font-size: 28px;
+  }
+  .action-bar {
+    padding: 12px 16px;
+  }
+  .tab-divider {
+    display: none;
+  }
+  .tools-grid {
+    grid-template-columns: 1fr;
+  }
+  .dropdown-menu {
+    left: 0;
+    transform: none;
+    max-width: calc(100vw - 32px);
+  }
+  .chat-messages,
+  .chat-input-area,
+  .survey-setup,
+  .survey-results {
+    padding: 16px;
+  }
 }
 </style>
