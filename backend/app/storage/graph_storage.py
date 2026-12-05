@@ -126,3 +126,31 @@ class GraphStorage(ABC):
             graph_id, nodes, edges, node_count, edge_count
         Edge dicts include derived fields: fact_type, source_node_name, target_node_name
         """
+
+    def export_graph_snapshot(self, graph_id: str) -> Dict[str, Any]:
+        """Export a portable JSON-serializable snapshot of a graph."""
+        info = self.get_graph_info(graph_id) or {}
+        ontology = self.get_ontology(graph_id) or {}
+        nodes = self.get_all_nodes(graph_id, limit=20000)
+        edges = self.get_all_edges(graph_id)
+        return {
+            "graph_id": graph_id,
+            "name": info.get("name") or "",
+            "description": info.get("description") or "",
+            "created_at": info.get("created_at") or "",
+            "ontology": ontology,
+            "nodes": nodes,
+            "edges": edges,
+            "episodes": [],
+        }
+
+    def import_graph_snapshot(
+        self,
+        snapshot: Dict[str, Any],
+        *,
+        name: Optional[str] = None,
+    ) -> str:
+        """Import a portable graph snapshot into a fresh graph and return its graph_id."""
+        raise NotImplementedError(
+            f"{self.__class__.__name__} does not support portable graph snapshot import"
+        )

@@ -171,3 +171,29 @@ export function addDocumentsToCase(caseId, formData) {
     })
   )
 }
+
+/**
+ * Build the download URL for exporting a portable .crowdlens.zip project bundle.
+ */
+export function getProjectBundleExportUrl(projectId, apiBase = '') {
+  const base = (apiBase || '').replace(/\/$/, '')
+  return `${base}/api/graph/project/${encodeURIComponent(projectId)}/export-bundle`
+}
+
+/**
+ * Import a portable .crowdlens.zip project bundle into the active workspace.
+ * @param {File} file
+ * @returns {Promise}
+ */
+export function importProjectBundle(file) {
+  const formData = new FormData()
+  formData.append('file', file)
+  return service({
+    url: '/api/graph/project/import-bundle',
+    method: 'post',
+    data: formData,
+    headers: {
+      'Content-Type': 'multipart/form-data'
+    }
+  })
+}

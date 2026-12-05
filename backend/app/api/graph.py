@@ -7,12 +7,18 @@ import os
 import traceback
 import threading
 import time
-from flask import request, jsonify, current_app
+from flask import Response, request, jsonify, current_app
 from werkzeug.exceptions import HTTPException
 
 from . import graph_bp
 from ..config import Config
 from ..services.task_execution import TaskBusy
+from ..services.bundle_service import (
+    BundleError,
+    MAX_BUNDLE_BYTES,
+    export_project_bundle,
+    import_project_bundle,
+)
 from ..services.ontology_generator import OntologyGenerator
 from ..services.graph_builder import GraphBuilderService
 from ..services.embedding_benchmark import DEFAULT_QUERIES, run_embedding_benchmark
@@ -128,6 +134,74 @@ def delete_project(project_id: str):
         "success": True,
         "message": f"Project deleted: {project_id}"
     })
+
+
+@graph_bp.route('/project/<project_id>/export-bundle', methods=['GET'])
+def export_project_bundle_route(project_id: str):
+    """Export a project and its linked graph, simulations, and reports as a .crowdlens.zip archive."""
+    project = ProjectManager.get_project(project_id)
+    if not project:
+        return jsonify({
+            "success": False,
+            "error": f"Project does not exist: {project_id}"
+        }), 404
+    try:
+        storage = current_app.extensions.get('neo4j_storage')
+        zip_bytes, filename = export_project_bundle(project_id, storage=storage)
+    except BundleError as exc:
+        return jsonify({"success": False, "error": str(exc)}), 400
+    except Exception:
+        logger.exception("Failed to export portable bundle for project %s", project_id)
+        return jsonify({"success": False, "error": "Failed to export project bundle."}), 500
+
+    return Response(
+        zip_bytes,
+        status=200,
+        mimetype="application/zip",
+        headers={
+            "Content-Disposition": f'attachment; filename="{filename}"',
+            "Cache-Control": "no-store",
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
+
+
+@graph_bp.route('/project/import-bundle', methods=['POST'])
+def import_project_bundle_route():
+    """Import a portable .crowdlens.zip project bundle into the active workspace."""
+    uploaded = request.files.get('file') or request.files.get('bundle')
+    if uploaded is not None:
+        filename = (uploaded.filename or '').strip().lower()
+        if filename and not (filename.endswith('.zip') or filename.endswith('.crowdlens')):
+            return jsonify({
+                "success": False,
+                "error": "Upload a .crowdlens or .crowdlens.zip bundle archive.",
+            }), 400
+        raw_bytes = uploaded.stream.read(MAX_BUNDLE_BYTES + 1)
+    elif request.mimetype in {'application/zip', 'application/octet-stream'}:
+        raw_bytes = request.get_data(cache=False, as_text=False) or b''
+    else:
+        return jsonify({
+            "success": False,
+            "error": "Attach a .crowdlens.zip file using multipart field 'file'.",
+        }), 400
+
+    if len(raw_bytes) > MAX_BUNDLE_BYTES:
+        return jsonify({
+            "success": False,
+            "error": "Bundle archive exceeds the 50 MiB size limit.",
+        }), 413
+
+    try:
+        storage = current_app.extensions.get('neo4j_storage')
+        summary = import_project_bundle(raw_bytes, storage=storage)
+    except BundleError as exc:
+        return jsonify({"success": False, "error": str(exc)}), 400
+    except Exception:
+        logger.exception("Failed to import portable project bundle")
+        return jsonify({"success": False, "error": "Failed to import project bundle."}), 500
+
+    return jsonify({"success": True, "data": summary}), 201
 
 
 # ============== Case Management Interface ==============

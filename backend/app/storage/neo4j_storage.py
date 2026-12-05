@@ -1695,3 +1695,135 @@ class Neo4jStorage(GraphStorage):
             "expired_at": props.get("expired_at"),
             "episode_ids": episode_ids,
         }
+
+    def import_graph_snapshot(
+        self,
+        snapshot: Dict[str, Any],
+        *,
+        name: Optional[str] = None,
+    ) -> str:
+        """Import a portable graph snapshot into a fresh Neo4j graph."""
+        if not isinstance(snapshot, dict):
+            raise ValueError("Graph snapshot must be a JSON object")
+
+        graph_name = str(name or snapshot.get("name") or "Imported Graph").strip() or "Imported Graph"
+        description = str(snapshot.get("description") or "")
+        graph_id = self.create_graph(graph_name, description=description)
+
+        ontology = snapshot.get("ontology")
+        if isinstance(ontology, dict) and ontology:
+            self.set_ontology(graph_id, ontology)
+
+        nodes = snapshot.get("nodes") if isinstance(snapshot.get("nodes"), list) else []
+        edges = snapshot.get("edges") if isinstance(snapshot.get("edges"), list) else []
+        now = datetime.now(timezone.utc).isoformat()
+        node_uuid_map: Dict[str, str] = {}
+        seen_names: Dict[str, str] = {}
+        label_re = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,63}$")
+
+        with self._session() as session:
+            for node in nodes:
+                if not isinstance(node, dict):
+                    continue
+                node_name = str(node.get("name") or "").strip()
+                if not node_name:
+                    continue
+                old_uuid = str(node.get("uuid") or "")
+                name_lower = node_name.lower()
+                if name_lower in seen_names:
+                    if old_uuid:
+                        node_uuid_map[old_uuid] = seen_names[name_lower]
+                    continue
+
+                new_uuid = str(uuid.uuid4())
+                seen_names[name_lower] = new_uuid
+                if old_uuid:
+                    node_uuid_map[old_uuid] = new_uuid
+
+                summary = str(node.get("summary") or "")
+                attrs = node.get("attributes") if isinstance(node.get("attributes"), dict) else {}
+                created_at = str(node.get("created_at") or now)
+
+                def _create_node(tx, _uuid=new_uuid, _name=node_name, _nl=name_lower,
+                                 _summary=summary, _attrs=attrs, _created=created_at):
+                    tx.run(
+                        """
+                        CREATE (n:Entity {
+                            uuid: $uuid,
+                            graph_id: $gid,
+                            name: $name,
+                            name_lower: $name_lower,
+                            summary: $summary,
+                            attributes_json: $attrs_json,
+                            embedding: [],
+                            created_at: $created_at
+                        })
+                        """,
+                        uuid=_uuid,
+                        gid=graph_id,
+                        name=_name,
+                        name_lower=_nl,
+                        summary=_summary,
+                        attrs_json=json.dumps(_attrs, ensure_ascii=False),
+                        created_at=_created,
+                    )
+
+                self._call_with_retry(session.execute_write, _create_node)
+                raw_labels = node.get("labels") if isinstance(node.get("labels"), list) else []
+                for lbl in raw_labels:
+                    if isinstance(lbl, str) and lbl != "Entity" and label_re.fullmatch(lbl):
+                        def _set_label(tx, _uuid=new_uuid, _lbl=lbl):
+                            tx.run(
+                                f"MATCH (n:Entity {{uuid: $uuid, graph_id: $gid}}) SET n:`{_lbl}`",
+                                uuid=_uuid,
+                                gid=graph_id,
+                            )
+                        self._call_with_retry(session.execute_write, _set_label)
+
+            for edge in edges:
+                if not isinstance(edge, dict):
+                    continue
+                src_uuid = node_uuid_map.get(str(edge.get("source_node_uuid") or ""))
+                tgt_uuid = node_uuid_map.get(str(edge.get("target_node_uuid") or ""))
+                if not src_uuid or not tgt_uuid:
+                    continue
+                rel_uuid = str(uuid.uuid4())
+                rel_name = str(edge.get("name") or "RELATES_TO").strip() or "RELATES_TO"
+                fact = str(edge.get("fact") or "")
+                attrs = edge.get("attributes") if isinstance(edge.get("attributes"), dict) else {}
+                created_at = str(edge.get("created_at") or now)
+
+                def _create_edge(tx, _uuid=rel_uuid, _src=src_uuid, _tgt=tgt_uuid,
+                                 _name=rel_name, _fact=fact, _attrs=attrs, _created=created_at):
+                    tx.run(
+                        """
+                        MATCH (src:Entity {uuid: $src_uuid, graph_id: $gid})
+                        MATCH (tgt:Entity {uuid: $tgt_uuid, graph_id: $gid})
+                        CREATE (src)-[r:RELATION {
+                            uuid: $uuid,
+                            graph_id: $gid,
+                            name: $name,
+                            fact: $fact,
+                            fact_embedding: [],
+                            attributes_json: $attrs_json,
+                            episode_ids: [],
+                            created_at: $created_at,
+                            valid_at: null,
+                            invalid_at: null,
+                            expired_at: null
+                        }]->(tgt)
+                        """,
+                        src_uuid=_src,
+                        tgt_uuid=_tgt,
+                        uuid=_uuid,
+                        gid=graph_id,
+                        name=_name,
+                        fact=_fact,
+                        attrs_json=json.dumps(_attrs, ensure_ascii=False),
+                        created_at=_created,
+                    )
+
+                self._call_with_retry(session.execute_write, _create_edge)
+
+        logger.info("Imported portable Neo4j graph '%s' with id %s", graph_name, graph_id)
+        return graph_id

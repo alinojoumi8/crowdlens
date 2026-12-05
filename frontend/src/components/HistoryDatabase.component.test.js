@@ -2,7 +2,12 @@ import { mount, flushPromises } from '@vue/test-utils'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import HistoryDatabase from './HistoryDatabase.vue'
 import { getSimulationHistory } from '../api/simulation'
+import { importProjectBundle } from '../api/graph'
 vi.mock('../api/simulation', () => ({ getSimulationHistory: vi.fn() }))
+vi.mock('../api/graph', async (importOriginal) => {
+  const actual = await importOriginal()
+  return { ...actual, importProjectBundle: vi.fn() }
+})
 vi.mock('vue-router', () => ({ useRouter: () => ({ push: vi.fn() }), useRoute: () => ({ path: '/' }) }))
 beforeEach(() => {
   vi.resetAllMocks()
@@ -27,6 +32,53 @@ describe('history states', () => {
     await flushPromises()
     expect(getSimulationHistory).toHaveBeenCalledTimes(2)
     expect(wrapper.text()).toContain('No simulation records yet')
+    wrapper.unmount()
+  })
+  it('imports a portable .crowdlens bundle and refreshes history', async () => {
+    getSimulationHistory.mockResolvedValue({ success: true, data: [] })
+    importProjectBundle.mockResolvedValue({
+      success: true,
+      data: {
+        project_id: 'proj_imported_01',
+        name: 'Transit Brief',
+        report_ids: ['report_imported_01'],
+        counts: { nodes: 4, edges: 3, simulations: 1, reports: 1 }
+      }
+    })
+    const wrapper = mount(HistoryDatabase)
+    await flushPromises()
+    const input = wrapper.get('input[type="file"]')
+    const fakeFile = new File(['zip-bytes'], 'transit.crowdlens.zip', { type: 'application/zip' })
+    Object.defineProperty(input.element, 'files', { value: [fakeFile], configurable: true })
+    await input.trigger('change')
+    await flushPromises()
+    expect(importProjectBundle).toHaveBeenCalledWith(fakeFile)
+    expect(getSimulationHistory).toHaveBeenCalledTimes(2)
+    expect(wrapper.text()).toContain('Imported "Transit Brief" (4 nodes, 1 reports).')
+    wrapper.unmount()
+  })
+  it('shows portable bundle export link inside the simulation details modal', async () => {
+    getSimulationHistory.mockResolvedValue({
+      success: true,
+      data: [{
+        simulation_id: 'sim_abc123',
+        project_id: 'proj_xyz789',
+        graph_id: 'graph_001',
+        report_id: 'report_001',
+        simulation_requirement: 'Test off-peak fare cut reactions',
+        files: [{ filename: 'proposal.md' }],
+        created_at: '2026-12-05T12:00:00Z',
+        current_round: 2,
+        total_rounds: 4
+      }]
+    })
+    const wrapper = mount(HistoryDatabase, { attachTo: document.body })
+    await flushPromises()
+    await wrapper.get('.project-card').trigger('click')
+    await flushPromises()
+    const exportLink = document.body.querySelector('a.modal-bundle-export')
+    expect(exportLink).not.toBeNull()
+    expect(exportLink.getAttribute('href')).toContain('/api/graph/project/proj_xyz789/export-bundle')
     wrapper.unmount()
   })
 })

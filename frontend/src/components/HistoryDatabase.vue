@@ -115,6 +115,40 @@
     </div>
     <p v-else-if="projects.length === 0" class="history-message" role="status">No simulation records yet. Upload a document to start a scenario.</p>
 
+    <!-- Portable .crowdlens bundle import bar -->
+    <div v-if="!staticDemoMode" class="bundle-toolbar">
+      <input
+        ref="bundleFileInput"
+        type="file"
+        accept=".crowdlens,.zip"
+        class="bundle-file-input"
+        aria-label="Choose a portable .crowdlens bundle file"
+        @change="handleBundleSelected"
+      />
+      <button
+        type="button"
+        class="bundle-import-btn"
+        :disabled="importingBundle"
+        @click="triggerBundleImport"
+      >
+        {{ importingBundle ? 'Importing bundle...' : 'Import .crowdlens bundle' }}
+      </button>
+      <p v-if="bundleStatus" class="bundle-feedback bundle-feedback-ok" role="status">
+        {{ bundleStatus.message }}
+        <button
+          v-if="bundleStatus.projectId"
+          type="button"
+          class="bundle-open-link"
+          @click="openImportedBundle"
+        >
+          Open imported project
+        </button>
+      </p>
+      <p v-if="bundleError" class="bundle-feedback bundle-feedback-err" role="alert">
+        {{ bundleError }}
+      </p>
+    </div>
+
     <!-- Simulation playback details modal -->
     <Teleport to="body">
       <Transition name="modal">
@@ -204,6 +238,15 @@
                 <span class="btn-text">Analysis Report</span>
               </button>
             </div>
+            <!-- Portable project bundle export -->
+            <div v-if="!staticDemoMode && selectedProject.project_id" class="modal-bundle-row">
+              <a
+                class="modal-bundle-export"
+                :href="getProjectBundleExportUrl(selectedProject.project_id, apiBase)"
+              >
+                Export .crowdlens bundle (.zip)
+              </a>
+            </div>
             <!-- Playback unavailable notice -->
             <div class="modal-playback-hint">
               <span class="hint-text">{{ selectedProject.report_id ? 'Open the report to continue analysis, retry failed sections, or enter deep interaction.' : 'No report has been completed yet. Open Step3 to continue simulation or Step4 after a report starts.' }}</span>
@@ -219,6 +262,12 @@
 import { ref, computed, onMounted, onUnmounted, onActivated, watch, nextTick } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
 import { getSimulationHistory } from '../api/simulation'
+import { getProjectBundleExportUrl, importProjectBundle } from '../api/graph'
+import { resolveApiBaseUrl } from '../api/baseUrl'
+import { isDemoMode } from '../demo/demoConfig'
+
+const apiBase = resolveApiBaseUrl(import.meta.env)
+const staticDemoMode = isDemoMode(import.meta.env)
 
 const router = useRouter()
 const route = useRoute()
@@ -232,6 +281,10 @@ const hoveringCard = ref(null)
 const historyContainer = ref(null)
 const selectedProject = ref(null)  // Currently selected project (for modal)
 const dialog = ref(null)
+const bundleFileInput = ref(null)
+const importingBundle = ref(false)
+const bundleStatus = ref(null)
+const bundleError = ref('')
 let dialogTrigger = null
 let observer = null
 let isAnimating = false  // Animation lock to prevent flickering
@@ -536,6 +589,50 @@ const loadHistory = async () => {
     historyError.value = true
   } finally {
     loading.value = false
+  }
+}
+
+const triggerBundleImport = () => {
+  bundleError.value = ''
+  if (bundleFileInput.value) {
+    bundleFileInput.value.value = ''
+    bundleFileInput.value.click()
+  }
+}
+
+const handleBundleSelected = async (event) => {
+  const file = event?.target?.files?.[0]
+  if (!file) return
+  importingBundle.value = true
+  bundleError.value = ''
+  bundleStatus.value = null
+  try {
+    const response = await importProjectBundle(file)
+    if (!response?.success || !response?.data) {
+      bundleError.value = response?.error || 'Could not import project bundle.'
+      return
+    }
+    const data = response.data
+    const counts = data.counts || {}
+    bundleStatus.value = {
+      projectId: data.project_id,
+      reportId: data.report_ids?.[0] || null,
+      message: `Imported "${data.name || data.project_id}" (${counts.nodes ?? 0} nodes, ${counts.reports ?? 0} reports).`
+    }
+    await loadHistory()
+  } catch (error) {
+    bundleError.value = error?.response?.data?.error || error?.message || 'Could not import project bundle.'
+  } finally {
+    importingBundle.value = false
+  }
+}
+
+const openImportedBundle = () => {
+  if (!bundleStatus.value) return
+  if (bundleStatus.value.reportId) {
+    router.push({ name: 'Report', params: { reportId: bundleStatus.value.reportId } })
+  } else if (bundleStatus.value.projectId) {
+    router.push({ name: 'Process', params: { projectId: bundleStatus.value.projectId } })
   }
 }
 
@@ -1471,5 +1568,116 @@ onUnmounted(() => {
   .phase-status-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
+}
+
+.bundle-toolbar {
+  position: relative;
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  margin-top: 20px;
+}
+
+.bundle-file-input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+.bundle-import-btn {
+  padding: 8px 16px;
+  border: 1px solid #D1D5DB;
+  border-radius: 6px;
+  background: #FFFFFF;
+  color: #171717;
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 0.74rem;
+  font-weight: 600;
+  letter-spacing: 0.3px;
+  cursor: pointer;
+  transition: border-color 0.2s ease, background-color 0.2s ease;
+}
+
+.bundle-import-btn:hover:not(:disabled) {
+  border-color: #FF4500;
+  background: #FFF5EF;
+}
+
+.bundle-import-btn:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.bundle-feedback {
+  margin: 0;
+  padding: 8px 14px;
+  border-radius: 6px;
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 0.72rem;
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+}
+
+.bundle-feedback-ok {
+  color: #047857;
+  background: #ECFDF5;
+  border: 1px solid #A7F3D0;
+}
+
+.bundle-feedback-err {
+  color: #B91C1C;
+  background: #FEF2F2;
+  border: 1px solid #FECACA;
+}
+
+.bundle-open-link {
+  border: none;
+  background: transparent;
+  color: #171717;
+  font-family: inherit;
+  font-size: inherit;
+  font-weight: 700;
+  text-decoration: underline;
+  cursor: pointer;
+  padding: 0;
+}
+
+.modal-bundle-row {
+  display: flex;
+  justify-content: center;
+  padding: 0 32px 14px;
+  background: #FFFFFF;
+}
+
+.modal-bundle-export {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 14px;
+  border: 1px solid #D1D5DB;
+  border-radius: 6px;
+  background: #F9FAFB;
+  color: #171717;
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 0.72rem;
+  font-weight: 600;
+  text-decoration: none;
+  transition: border-color 0.2s ease, background-color 0.2s ease;
+}
+
+.modal-bundle-export:hover {
+  border-color: #FF4500;
+  background: #FFF5EF;
 }
 </style>
