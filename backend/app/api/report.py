@@ -30,7 +30,7 @@ from ..utils.logger import get_logger
 from ..utils.llm_client import EmptyLLMResponseError
 from ..services.legal_authorities import normalize_legal_authorities, authority_digest
 
-logger = get_logger('mirofish.api.report')
+logger = get_logger('crowdlens.api.report')
 
 
 class ReportRequestConflict(ValueError):

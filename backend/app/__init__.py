@@ -41,7 +41,7 @@ def create_app(config_class=Config):
         app.json.ensure_ascii = False
 
     # Setup logging
-    logger = setup_logger('mirofish')
+    logger = setup_logger('crowdlens')
 
     # Only print startup info in reloader subprocess (avoid printing twice in debug mode)
     is_reloader_process = os.environ.get('WERKZEUG_RUN_MAIN') == 'true'
@@ -118,7 +118,7 @@ def create_app(config_class=Config):
     def log_request():
         g.request_started_at = time.perf_counter()
         g.request_id = request.headers.get('X-Request-ID') or str(uuid.uuid4())
-        logger = get_logger('mirofish.request')
+        logger = get_logger('crowdlens.request')
         logger.debug("Request started: %s %s", request.method, request.path)
         if request.content_type and 'json' in request.content_type:
             payload = request.get_json(silent=True)
@@ -139,7 +139,7 @@ def create_app(config_class=Config):
 
         response = sanitize_error_response(app, response, request_id)
 
-        logger = get_logger('mirofish.request')
+        logger = get_logger('crowdlens.request')
         started_at = getattr(g, "request_started_at", None)
         duration_ms = (time.perf_counter() - started_at) * 1000 if started_at else 0
         message = "HTTP %s %s -> %s duration_ms=%.1f"
@@ -155,7 +155,7 @@ def create_app(config_class=Config):
     @app.teardown_request
     def log_unhandled_exception(exc):
         if exc is not None:
-            logger = get_logger('mirofish.request')
+            logger = get_logger('crowdlens.request')
             logger.error(
                 "Unhandled exception during %s %s",
                 request.method,

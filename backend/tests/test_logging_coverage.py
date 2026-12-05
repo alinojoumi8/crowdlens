@@ -85,7 +85,7 @@ def app_client(monkeypatch):
 
 
 def test_request_logging_records_method_path_status_and_duration(app_client, capture_named_logger):
-    records = capture_named_logger("mirofish.request")
+    records = capture_named_logger("crowdlens.request")
 
     response = app_client.get("/health")
 
@@ -99,7 +99,7 @@ def test_request_logging_records_method_path_status_and_duration(app_client, cap
 
 
 def test_request_logging_warns_for_client_errors(app_client, capture_named_logger):
-    records = capture_named_logger("mirofish.request")
+    records = capture_named_logger("crowdlens.request")
 
     response = app_client.get("/missing")
 
@@ -113,7 +113,7 @@ def test_request_logging_warns_for_client_errors(app_client, capture_named_logge
 
 
 def test_request_logging_errors_for_unhandled_exceptions(app_client, capture_named_logger):
-    records = capture_named_logger("mirofish.request")
+    records = capture_named_logger("crowdlens.request")
 
     response = app_client.get("/boom")
 
@@ -170,7 +170,7 @@ def test_status_includes_control_plane_in_overall_readiness(app_client, monkeypa
 
 
 def test_task_manager_logs_lifecycle_transitions(capture_named_logger):
-    records = capture_named_logger("mirofish.task")
+    records = capture_named_logger("crowdlens.task")
     manager = TaskManager()
     manager._tasks.clear()
 
@@ -206,7 +206,7 @@ def test_task_manager_logs_lifecycle_transitions(capture_named_logger):
 
 
 def test_task_manager_warns_when_updating_missing_task(capture_named_logger):
-    records = capture_named_logger("mirofish.task")
+    records = capture_named_logger("crowdlens.task")
     manager = TaskManager()
     manager._tasks.clear()
 
@@ -225,7 +225,7 @@ def test_task_manager_warns_when_updating_missing_task(capture_named_logger):
 
 
 def test_task_manager_logs_task_failures(capture_named_logger):
-    records = capture_named_logger("mirofish.task")
+    records = capture_named_logger("crowdlens.task")
     manager = TaskManager()
     manager._tasks.clear()
 
@@ -242,7 +242,7 @@ def test_task_manager_logs_task_failures(capture_named_logger):
 
 def test_case_snapshot_warns_when_case_missing(capture_named_logger, tmp_path, monkeypatch):
     monkeypatch.setattr(CaseManager, "CASES_DIR", str(tmp_path / "cases"))
-    records = capture_named_logger("mirofish.case")
+    records = capture_named_logger("crowdlens.case")
 
     result = CaseManager.record_prediction_snapshot("case_missing", "ver_x", {"Win": 0.5})
 
@@ -257,7 +257,7 @@ def test_case_snapshot_warns_when_case_missing(capture_named_logger, tmp_path, m
 
 def test_case_snapshot_warns_when_version_missing(capture_named_logger, tmp_path, monkeypatch):
     monkeypatch.setattr(CaseManager, "CASES_DIR", str(tmp_path / "cases"))
-    records = capture_named_logger("mirofish.case")
+    records = capture_named_logger("crowdlens.case")
     case = CaseManager.create_case(name="Doe v Roe")
 
     result = CaseManager.record_prediction_snapshot(case.case_id, "ver_missing", {"Win": 0.5})
@@ -273,7 +273,7 @@ def test_case_snapshot_warns_when_version_missing(capture_named_logger, tmp_path
 
 def test_case_snapshot_logs_success(capture_named_logger, tmp_path, monkeypatch):
     monkeypatch.setattr(CaseManager, "CASES_DIR", str(tmp_path / "cases"))
-    records = capture_named_logger("mirofish.case")
+    records = capture_named_logger("crowdlens.case")
     case = CaseManager.create_case(name="Doe v Roe")
     version = CaseManager.create_version(case.case_id, project_id="proj_1")
 
@@ -292,7 +292,7 @@ def test_case_snapshot_logs_success(capture_named_logger, tmp_path, monkeypatch)
 
 def test_update_version_warns_when_case_missing(capture_named_logger, tmp_path, monkeypatch):
     monkeypatch.setattr(CaseManager, "CASES_DIR", str(tmp_path / "cases"))
-    records = capture_named_logger("mirofish.case")
+    records = capture_named_logger("crowdlens.case")
 
     result = CaseManager.update_version("case_missing", "ver_x", status="built")
 
@@ -307,7 +307,7 @@ def test_update_version_warns_when_case_missing(capture_named_logger, tmp_path, 
 
 def test_update_version_warns_when_version_missing(capture_named_logger, tmp_path, monkeypatch):
     monkeypatch.setattr(CaseManager, "CASES_DIR", str(tmp_path / "cases"))
-    records = capture_named_logger("mirofish.case")
+    records = capture_named_logger("crowdlens.case")
     case = CaseManager.create_case(name="Doe v Roe")
 
     result = CaseManager.update_version(case.case_id, "ver_missing", graph_id="g1")
@@ -322,7 +322,7 @@ def test_update_version_warns_when_version_missing(capture_named_logger, tmp_pat
 
 def test_update_version_warns_on_unknown_field(capture_named_logger, tmp_path, monkeypatch):
     monkeypatch.setattr(CaseManager, "CASES_DIR", str(tmp_path / "cases"))
-    records = capture_named_logger("mirofish.case")
+    records = capture_named_logger("crowdlens.case")
     case = CaseManager.create_case(name="Doe v Roe")
     version = CaseManager.create_version(case.case_id, project_id="proj_1")
 
@@ -340,7 +340,7 @@ def test_numeric_forecast_warns_when_market_enrichment_fails(capture_named_logge
     import app.utils.market_data as market_data
     from app.services.forecasting import ForecastSynthesizer
 
-    records = capture_named_logger("mirofish.forecast")
+    records = capture_named_logger("crowdlens.forecast")
     monkeypatch.setattr(market_data, "is_enabled", lambda: True)
 
     def _boom(*args, **kwargs):
@@ -372,7 +372,7 @@ def test_numeric_forecast_warns_when_market_enrichment_fails(capture_named_logge
 def test_file_parser_warns_when_document_extraction_fails(capture_named_logger, tmp_path):
     from app.utils.file_parser import FileParser
 
-    records = capture_named_logger("mirofish.file_parser")
+    records = capture_named_logger("crowdlens.file_parser")
     missing = str(tmp_path / "does_not_exist.pdf")
 
     merged = FileParser.extract_from_multiple([missing])

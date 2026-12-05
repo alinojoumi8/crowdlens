@@ -70,7 +70,7 @@ class WorkspaceStore:
         except sqlite3.Error as exc:
             # Access telemetry cannot change a committed response or suppress a
             # denial. Creation audit below stays atomic with owner registration.
-            logging.getLogger('mirofish.workspace').error(
+            logging.getLogger('crowdlens.workspace').error(
                 'Workspace audit unavailable: workspace=%r action=%r resource=%r:%r error=%s',
                 workspace_id, action, kind, identifier, type(exc).__name__)
 

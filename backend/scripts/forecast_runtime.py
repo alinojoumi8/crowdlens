@@ -24,7 +24,7 @@ SHORT_MEMORY_FILE = "agent_short_memory.json"
 SUMMARY_MEMORY_FILE = "agent_memory_summaries.json"
 MAX_MEMORY_ITEMS = 8
 SUMMARY_INTERVAL_ROUNDS = 5
-logger = logging.getLogger('mirofish.forecast_memory')
+logger = logging.getLogger('crowdlens.forecast_memory')
 
 
 def _validate_memory(data: Any, *, summary: bool) -> None:

@@ -12,7 +12,7 @@ from neo4j import Session as Neo4jSession
 
 from .embedding_service import EmbeddingService
 
-logger = logging.getLogger('mirofish.search')
+logger = logging.getLogger('crowdlens.search')
 
 # The vector indexes are shared by all graphs and return global neighbours, so a
 # query widens its candidate pool until this graph has enough hits or the index ends.

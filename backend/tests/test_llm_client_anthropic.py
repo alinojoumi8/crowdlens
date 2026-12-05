@@ -153,7 +153,7 @@ def test_anthropic_transport_retries_temporary_dns_failures(monkeypatch):
         timeout=12,
     )
 
-    target_logger, handler, previous_level = capture_logger("mirofish.llm_client")
+    target_logger, handler, previous_level = capture_logger("crowdlens.llm_client")
     try:
         result = client.chat([{"role": "user", "content": "Reply OK"}])
     finally:

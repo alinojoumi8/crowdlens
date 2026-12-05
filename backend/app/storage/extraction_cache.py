@@ -12,7 +12,7 @@ from ..config import Config
 from ..services.workspace import cache_namespace
 
 
-logger = logging.getLogger('mirofish.extraction_cache')
+logger = logging.getLogger('crowdlens.extraction_cache')
 
 
 class ExtractionCache:

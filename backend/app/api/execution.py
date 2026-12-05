@@ -8,7 +8,7 @@ from ..services import administrator_quotas as quotas
 from ..services.workspace import current_workspace
 from ..utils.logger import get_logger
 
-logger = get_logger('mirofish.api.execution')
+logger = get_logger('crowdlens.api.execution')
 
 GENERATION_ENDPOINTS = {
     'graph.generate_ontology': 'ontology', 'graph.build_graph': 'graph',

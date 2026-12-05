@@ -107,7 +107,7 @@ async def run_smoke(args: argparse.Namespace, root: str) -> dict:
 
 def main() -> int:
     args = parse_args()
-    root = tempfile.mkdtemp(prefix="mirofish-economy-smoke-")
+    root = tempfile.mkdtemp(prefix="crowdlens-economy-smoke-")
     try:
         result = asyncio.run(run_smoke(args, root))
         gc.collect()

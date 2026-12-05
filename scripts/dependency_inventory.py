@@ -13,7 +13,7 @@ import subprocess
 from urllib.parse import urlsplit
 
 
-TARGETS = {'mirofish-neo4j', 'mirofish-ollama'}
+TARGETS = {'crowdlens-neo4j', 'crowdlens-ollama'}
 PORTS = {7474, 7687, 7688, 7690, 11434, 8010, 8011}
 ENDPOINT_KEYS = {
     'NEO4J_URI', 'NEO4J_URL', 'OLLAMA_HOST', 'OLLAMA_URL', 'OLLAMA_BASE_URL',

@@ -18,7 +18,7 @@ from ..storage import GraphStorage
 from ..storage.extraction_cache import ExtractionCache
 from .text_processor import TextProcessor
 
-logger = logging.getLogger('mirofish.graph_builder')
+logger = logging.getLogger('crowdlens.graph_builder')
 
 
 @dataclass

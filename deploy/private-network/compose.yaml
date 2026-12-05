@@ -2,7 +2,7 @@
 # Require Engine >= 28.0.0 and Compose >= 2.24.4; run the inventory preflight first.
 # !override replaces, rather than appends, ports (including unsafe base mappings).
 services:
-  mirofish:
+  crowdlens:
     # Pinned to the deployed app image (fix/general-mode-and-halted-personas c18e3a6). Change only for a reviewed deployment.
     build: !reset null
     image: sha256:9877a5eba179d0a486cc3d5ba106b9dc9b044a73735bf2de293600e90f2dfad8

@@ -70,7 +70,7 @@ import json, sqlite3
 from pathlib import Path
 token = __TOKEN__
 path = Path('/app/backend/uploads/staging-fixture-' + token + '.txt')
-with sqlite3.connect('/app/backend/uploads/mirofish.db') as db:
+with sqlite3.connect('/app/backend/uploads/crowdlens.db') as db:
     if __CREATE__:
         db.execute('CREATE TABLE IF NOT EXISTS staging_fixture (id TEXT PRIMARY KEY, value TEXT)')
         db.execute('INSERT INTO staging_fixture VALUES (?, ?)', (token, 'fictional-only'))

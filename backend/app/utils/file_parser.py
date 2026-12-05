@@ -8,7 +8,7 @@ from typing import List
 
 from .logger import get_logger
 
-logger = get_logger("mirofish.file_parser")
+logger = get_logger("crowdlens.file_parser")
 
 
 class FileParser:

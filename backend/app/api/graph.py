@@ -34,7 +34,7 @@ from ..models.case import (
 )
 
 # Get logger
-logger = get_logger('mirofish.api')
+logger = get_logger('crowdlens.api')
 
 
 def _get_storage():
@@ -754,7 +754,7 @@ def build_graph():
 
         # Start background task
         def build_task():
-            build_logger = get_logger('mirofish.build')
+            build_logger = get_logger('crowdlens.build')
             build_started = time.perf_counter()
             timing = PhaseTimer("graph_build", metadata={
                 "project_id": project_id,

@@ -48,7 +48,7 @@ from .forecasting import (
     normalize_forecast_settings,
 )
 
-logger = get_logger('mirofish.report_agent')
+logger = get_logger('crowdlens.report_agent')
 
 
 class ReportLogger:
@@ -389,8 +389,8 @@ class ReportConsoleLogger:
 
         # Add to report_agent related loggers
         loggers_to_attach = [
-            'mirofish.report_agent',
-            'mirofish.graph_tools',
+            'crowdlens.report_agent',
+            'crowdlens.graph_tools',
         ]
 
         for logger_name in loggers_to_attach:
@@ -405,8 +405,8 @@ class ReportConsoleLogger:
 
         if self._file_handler:
             loggers_to_detach = [
-                'mirofish.report_agent',
-                'mirofish.graph_tools',
+                'crowdlens.report_agent',
+                'crowdlens.graph_tools',
             ]
 
             for logger_name in loggers_to_detach:

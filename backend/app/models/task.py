@@ -14,7 +14,7 @@ from dataclasses import dataclass, field
 from ..utils.logger import get_logger
 
 
-logger = get_logger('mirofish.task')
+logger = get_logger('crowdlens.task')
 
 
 class TaskStatus(str, Enum):

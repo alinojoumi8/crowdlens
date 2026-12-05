@@ -12,7 +12,7 @@ from typing import Any, Dict, Iterable, List, Optional, Tuple
 from ..config import Config
 from ..utils.logger import get_logger
 
-logger = get_logger("mirofish.forecast")
+logger = get_logger("crowdlens.forecast")
 
 
 FORECAST_MODES = {"general", "legal_case", "market_economy"}

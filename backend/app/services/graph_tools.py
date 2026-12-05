@@ -19,7 +19,7 @@ from ..utils.llm_client import LLMClient
 from ..storage import GraphStorage
 from ..config import Config
 
-logger = get_logger('mirofish.graph_tools')
+logger = get_logger('crowdlens.graph_tools')
 
 
 @dataclass

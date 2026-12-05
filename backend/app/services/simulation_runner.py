@@ -72,7 +72,7 @@ def owned_run_start(function):
                     raise
     return wrapped
 
-logger = get_logger('mirofish.simulation_runner')
+logger = get_logger('crowdlens.simulation_runner')
 
 # Flag whether cleanup function is registered
 _cleanup_registered = False
