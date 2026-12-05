@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from functools import partial
 import io
 import json
 import os
@@ -28,7 +29,7 @@ from app.services.workspace import (
     register,
     workspace_scope,
 )
-from app.storage import SqliteGraphStorage
+from app.storage import SqliteGraphStorage, create_graph_storage
 
 
 class DeterministicNER:
@@ -82,12 +83,21 @@ def _configure_isolated_env(monkeypatch, base_dir: Path):
     monkeypatch.setattr(Config, "GRAPH_BACKEND", "sqlite")
     monkeypatch.setattr(Config, "GRAPH_DB_PATH", str(graph_db))
     monkeypatch.setattr(Config, "EMBEDDING_PROVIDER", "none")
+    monkeypatch.setattr(Config, "LLM_API_KEY", None)
     monkeypatch.setattr(Config, "GRAPH_EXTRACTION_CACHE_ENABLED", False)
     monkeypatch.setattr(Config, "GRAPH_EMBEDDING_CACHE_ENABLED", False)
     monkeypatch.setattr(Config, "STARTUP_STATUS_CHECK", False)
+    monkeypatch.setattr(Config, "LLM_DEFAULT_PROVIDER", "openai")
+    monkeypatch.setattr(Config, "LLM_BASE_URL", "https://provider.invalid/v1")
+    monkeypatch.setattr(Config, "LLM_MODEL_NAME", "test-model")
+    monkeypatch.setattr(Config, "LLM_API_KEY", "test-key-never-called")
     monkeypatch.setattr(ProjectManager, "PROJECTS_DIR", str(projects_dir))
     monkeypatch.setattr(SimulationManager, "SIMULATION_DATA_DIR", str(sims_dir))
     monkeypatch.setattr(ReportManager, "_get_reports_dir", classmethod(lambda cls: str(reports_dir)))
+    monkeypatch.setattr(
+        "app.storage.create_graph_storage",
+        partial(create_graph_storage, ner_extractor=DeterministicNER(_sample_extraction())),
+    )
 
     app = create_app()
     app.config["UPLOAD_FOLDER"] = str(uploads)
@@ -97,7 +107,6 @@ def _configure_isolated_env(monkeypatch, base_dir: Path):
 
     storage = app.extensions["neo4j_storage"]
     assert isinstance(storage, SqliteGraphStorage)
-    storage._ner = DeterministicNER(_sample_extraction())
     return app, storage, uploads
 
 
