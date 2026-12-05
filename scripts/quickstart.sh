@@ -426,7 +426,7 @@ if [[ "$MODE" == "docker" ]]; then
     fi
     sleep 2
   done
-  echo "[WARN] Services started, but http://127.0.0.1:5001/health did not respond within 60s. Check: docker compose logs -f mirofish"
+  echo "[WARN] Services started, but http://127.0.0.1:5001/health did not respond within 60s. Check: docker compose logs -f crowdlens"
   exit 0
 fi
 
