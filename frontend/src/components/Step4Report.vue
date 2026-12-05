@@ -15,10 +15,16 @@
               <span class="report-tag">{{ evidenceOnlyReport || forecastData?.status === 'unavailable' ? 'Source Analysis Report' : 'Scenario Analysis Report' }}</span>
               <span class="report-id">ID: {{ reportId || 'REF-2024-X92' }}</span>
             </div>
-            <a v-if="isComplete && reportId" class="report-download"
-               :href="`${reportApiBase}/api/report/${encodeURIComponent(reportId)}/download`">
-              Download report (.md)
-            </a>
+            <div v-if="isComplete && reportId" class="report-export-actions">
+              <a class="report-download"
+                 :href="`${reportApiBase}/api/report/${encodeURIComponent(reportId)}/download`">
+                Download report (.md)
+              </a>
+              <a class="report-download report-download-brief"
+                 :href="`${reportApiBase}/api/report/${encodeURIComponent(reportId)}/export/web-brief`">
+                Export Interactive Web Brief (.html)
+              </a>
+            </div>
             <nav v-if="reportRevision.parent_report_id" class="revision-navigation" aria-label="Report revision history">
               <strong>Saved revision · Needs review</strong>
               <a :href="`/report/${encodeURIComponent(reportRevision.parent_report_id)}`">Parent report</a>
@@ -6087,6 +6093,9 @@ watch(() => props.reportId, (newId) => {
 </style>
 
 <style scoped>
-.report-download { display: inline-block; margin: 12px 0; padding: 10px 14px; border: 1px solid #6b7280; color: #111827; text-decoration: underline; }
+.report-export-actions { display: flex; flex-wrap: wrap; gap: 10px; margin: 12px 0; }
+.report-download { display: inline-flex; align-items: center; min-height: 44px; padding: 10px 14px; border: 1px solid #6b7280; color: #111827; text-decoration: underline; border-radius: 4px; }
+.report-download-brief { background: #111827; border-color: #111827; color: #ffffff; text-decoration: none; font-weight: 600; }
+.report-download-brief:hover { background: #1f2937; }
 .report-download:focus-visible { outline: 2px solid #2563eb; outline-offset: 3px; }
 </style>
