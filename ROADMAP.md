@@ -36,7 +36,7 @@ Feed it your real documents (pricing memos, product specs, policy drafts, legal 
 - **Live local Ollama end-to-end verification (`T06`):** Deferred while prioritizing zero-local-model development; run one full fictional workflow on a local Ollama model to supersede the failed 2026-10-29 local Qwen run.
 - **Independent human quality baseline (`T08`):** Measure source attribution, unsupported claims, omissions, and reviewer effort with human labels (`reviewer_kind=human`) on held-out packets.
 - **Custom-domain static demo deployment:** `frontend/dist-demo/` builds and verifies cleanly locally (`docs/static-demo.md`), pending hosting on a public custom domain and linking from [README.md](README.md).
-- **Ollama runtime auto-detection:** Startup `GET /api/tags` hardware/model auto-selection and pre-authorization runtime estimates remain open alongside `T06`.
+- **Ollama runtime estimation & local-hardware tuning:** `GET /api/tags` model discovery, pull hints, RAM-aware quickstart selection, and `<7B` undersized-model warnings shipped in `PR #51`; pre-authorization wall-time runtime estimates and hardware-validated runtime tiers remain open alongside `T06`.
 - **Lint & typecheck scripts:** `pnpm lint` and `pnpm typecheck` are not currently configured in the repository.
 
 ---
@@ -51,7 +51,7 @@ Feed it your real documents (pricing memos, product specs, policy drafts, legal 
 - [ ] **Local Ollama end-to-end acceptance (`T06`):** Execute a fresh full workflow (ingest -> graph -> personas -> simulation -> evidence-only report -> proposal review) on a local Ollama model and verify zero hallucinated neutral stances, zero invented percentages on qualitative-only requests, zero `<tool_result>` leakage, and matching `simulated_hours`. *(Deferred until local-model runs are re-enabled.)*
 - [ ] **First human source-quality baseline (`T08`):** Record human claim-review judgments and timing on held-out packets (replacing AI-only review stand-ins).
 - [ ] **Deploy static interactive demo to custom domain:** Publish `frontend/dist-demo/` with SPA fallback and link the live showcase from [README.md](README.md). *(Static build and local verification shipped in `PR #48`.)*
-- [x] **Fix pre-existing UI overflow bugs:** Resolved `Step5Interaction.vue` tab clipping at `1440px`, `ReportView.vue` header wrapping at `390px` (`PR #49`), `GraphPanel.vue` forensic detail banner offset (`PR #57`), and `HistoryDatabase.vue` mobile card stacking at `390px`.
+- [x] **Fix pre-existing UI overflow bugs:** Resolved `Step5Interaction.vue` tab clipping at `1440px`, `ReportView.vue` header wrapping at `390px` (`PR #50`), `GraphPanel.vue` forensic detail banner offset (`PR #57`), and `HistoryDatabase.vue` mobile card stacking & tall-list scroll stability at `390px`.
 - [x] **Streamline 1-command local quickstart:** Shipped `scripts/quickstart.sh` with preflight checks, Compose startup, `--gpu`, and `--manual` modes (`PR #51`).
 
 *Exit criteria:* All three PRs reconciled/merged cleanly (`done`), UI regressions covered by tests and live Chromium checks (`done`), 1-command quickstart shipped (`done`); remaining human/ops gates are one recorded passing local Ollama E2E run (`T06`), human claim-review baseline (`T08`), and live custom-domain static demo hosting.
@@ -64,10 +64,10 @@ Feed it your real documents (pricing memos, product specs, policy drafts, legal 
 
 - [x] **Embedded default graph store (Neo4j optional):** Shipped zero-container local SQLite graph storage (`SqliteGraphStorage`, `GRAPH_BACKEND=sqlite`) behind the existing graph storage boundary while preserving Neo4j as the scale-up backend for large graphs (`PR #52`).
 - [x] **Portable `.crowdlens` project bundles:** Shipped `.crowdlens.zip` export and import packaging sources, graph, simulation logs, reports, and human reviews with SHA-256 manifest verification (`PR #55`).
-- [ ] **Ollama model & hardware auto-detection:** Query local Ollama (`GET /api/tags`) on startup, auto-select installed chat + embedding models, warn honestly when a model is undersized or lacks JSON reliability, and show an estimated runtime before authorization. *(Deferred alongside `T06`.)*
+- [ ] **Ollama model & hardware auto-detection *(partially shipped in `PR #51`)*:** Startup `GET /api/tags` discovery, missing-model pull hints, purpose-filtered model suggestions, `<7B` undersized-model warnings, and RAM-aware quickstart defaults are implemented (`PR #51`); auto-selecting installed models in the UI and showing a calibrated pre-authorization wall-time estimate remain open alongside `T06`.
 - [x] **1-Click "Export Interactive Web Brief":** Generalized the static demo adapter so any completed project/report exports into a self-contained, zero-backend interactive HTML/ZIP brief (graph + personas + timeline + evidence-linked report + verbatim SHA-256 source excerpts + in-browser `HumanClaimReview`) (`PR #53`).
 
-*Exit criteria:* Embedded zero-Neo4j graph backend, portable `.crowdlens` bundles, and 1-click offline Interactive Web Brief export are implemented and verified; Ollama runtime auto-detection (`GET /api/tags`) remains open pending local-model testing.
+*Exit criteria:* Embedded zero-Neo4j graph backend (`PR #52`), portable `.crowdlens` bundles (`PR #55`), 1-click offline Interactive Web Brief export (`PR #53`), and Ollama `GET /api/tags` discovery + `<7B` warnings (`PR #51`) are implemented and verified; pre-authorization wall-time estimates and live local-Ollama end-to-end validation remain open pending local-model testing.
 
 ---
 
