@@ -211,3 +211,39 @@ export function importProjectBundle(file) {
     }
   })
 }
+
+/**
+ * Record an actual real-world outcome (30/60/90d) on a Case to compute Brier calibration and postmortem.
+ * @param {string} caseId
+ * @param {Object} data
+ */
+export function recordCaseOutcome(caseId, data) {
+  return service({
+    url: `/api/graph/case/${encodeURIComponent(caseId)}/outcomes`,
+    method: 'post',
+    data
+  })
+}
+
+/**
+ * Fetch recorded outcomes, Brier scores, and postmortems for a single Case.
+ * @param {string} caseId
+ */
+export function getCaseCalibration(caseId) {
+  return service({
+    url: `/api/graph/case/${encodeURIComponent(caseId)}/calibration`,
+    method: 'get'
+  })
+}
+
+/**
+ * Fetch the workspace-wide Calibration Ledger across all resolved Cases.
+ * @param {number} limit
+ */
+export function getCalibrationLedger(limit = 200) {
+  return service({
+    url: '/api/graph/calibration/ledger',
+    method: 'get',
+    params: { limit }
+  })
+}

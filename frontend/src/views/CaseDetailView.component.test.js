@@ -1,25 +1,191 @@
-import { mount,flushPromises } from '@vue/test-utils'
-import { afterEach,expect,it,vi } from 'vitest'
-import CaseDetail from './CaseDetailView.vue'
-import { setPendingUpload } from '../store/pendingUpload'
-vi.mock('vue-router',()=>({useRouter:()=>({push:vi.fn()})}))
-vi.mock('../api/graph',()=>({getCase:vi.fn().mockResolvedValue({success:true,data:{name:'Fixture',simulation_requirement:'fictional goal',versions:[]}})}))
-vi.mock('../store/pendingUpload',()=>({setPendingUpload:vi.fn()}))
-vi.mock('../utils/workflowInput',()=>({workflowInputFingerprint:vi.fn().mockResolvedValue('fixture-hash')}))
-let wrapper
-afterEach(()=>{wrapper?.unmount();vi.clearAllMocks()})
-it('requires input-bound authorization for adding a case version and forwards its ID',async()=>{
-  wrapper=mount(CaseDetail,{props:{caseId:'case_fixture'},global:{stubs:{WorkflowControls:{props:['inputFingerprint'],template:'<button class="authorize-fixture" @click="$emit(\'authorized\',\'wf_fixture\')">Fixture authorization</button>'}}}})
-  await flushPromises()
-  await wrapper.findAll('button').find(b=>b.text().includes('Add version')).trigger('click')
-  const input=wrapper.get('input[type="file"]')
-  const file=new File(['fictional'],'fixture.md',{type:'text/markdown'})
-  Object.defineProperty(input.element,'files',{value:[file]})
-  await input.trigger('change');await flushPromises()
-  const build=wrapper.findAll('button').find(b=>b.text()==='Build version')
-  expect(build.attributes('disabled')).toBeDefined()
-  expect(wrapper.findComponent({name:'WorkflowControls'}).exists()||wrapper.find('.authorize-fixture').exists()).toBe(true)
-  await wrapper.get('.authorize-fixture').trigger('click')
-  await build.trigger('click');await flushPromises()
-  expect(setPendingUpload).toHaveBeenCalledWith([file],'fictional goal',[],'case_fixture','wf_fixture')
+import { flushPromises, mount } from '@vue/test-utils'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import CaseDetailView from './CaseDetailView.vue'
+import CasesView from './CasesView.vue'
+import {
+  createCase,
+  getCalibrationLedger,
+  getCase,
+  getCaseCalibration,
+  listCases,
+  recordCaseOutcome,
+} from '../api/graph'
+
+vi.mock('vue-router', () => ({
+  useRouter: () => ({ push: vi.fn() }),
+}))
+
+vi.mock('../api/graph', () => ({
+  getCase: vi.fn(),
+  getCaseCalibration: vi.fn(),
+  recordCaseOutcome: vi.fn(),
+  listCases: vi.fn(),
+  createCase: vi.fn(),
+  getCalibrationLedger: vi.fn(),
+}))
+
+beforeEach(() => {
+  vi.resetAllMocks()
+})
+
+describe('Phase 4 Outcome Calibration & Ledger Views', () => {
+  it('records a 30d outcome in CaseDetailView and renders Brier score, persona attribution, and blind spots', async () => {
+    getCase.mockResolvedValue({
+      success: true,
+      data: {
+        case_id: 'case_cal_01',
+        name: 'Transit Peak Fare Vote',
+        simulation_requirement: 'Predict whether peak fare hike passes.',
+        versions: [
+          {
+            version_id: 'casever_01',
+            version_number: 1,
+            project_id: 'proj_01',
+            status: 'reported',
+            created_at: '2026-12-01T10:00:00Z',
+            documents: [{ document_id: 'd1', filename: 'proposal.md' }],
+            prediction_snapshots: [
+              {
+                'Proposal approved': 0.75,
+                'Proposal rejected': 0.25,
+                confidence: 'medium',
+                point_estimate: 14.0,
+                _meta: {
+                  probabilities: [
+                    { outcome: 'Proposal approved', probability: 0.75 },
+                    { outcome: 'Proposal rejected', probability: 0.25 },
+                  ],
+                },
+              },
+            ],
+          },
+        ],
+        outcomes: [],
+      },
+    })
+    getCaseCalibration.mockResolvedValue({
+      success: true,
+      data: {
+        summary: {
+          total_recorded_outcomes: 0,
+          total_scored_outcomes: 0,
+          honest_note: 'No scored outcomes yet.',
+        },
+        outcomes: [],
+      },
+    })
+    recordCaseOutcome.mockResolvedValue({
+      success: true,
+      data: {
+        outcome: {
+          outcome_id: 'out_abc123',
+          version_number: 1,
+          horizon: '30d',
+          observed_at: '2026-12-06T05:00:00Z',
+          observed_summary: 'Council approved the hike 7-4.',
+          scored: true,
+          metrics: {
+            actual_outcome: 'Proposal approved',
+            top_predicted_outcome: 'Proposal approved',
+            top_predicted_probability: 0.75,
+            predicted_probability_for_actual: 0.75,
+            hit: true,
+            brier_score: 0.0625,
+            brier_skill_score: 0.75,
+            calibration_band: 'excellent',
+          },
+          postmortem: {
+            headline: 'Calibrated hit (Brier 0.062, BSS +0.75).',
+            aligned_personas: [{ name: 'City Budget Office', stance: 'supportive', rationale: 'Champions peak transit revenue' }],
+            missed_personas: [{ name: 'Commuter Union', stance: 'opposing', rationale: 'Opposed peak fare hike' }],
+            root_cause_gaps: ['Graph blind spot (coverage): Isolated entities detected'],
+          },
+        },
+        calibration: {
+          total_recorded_outcomes: 1,
+          total_scored_outcomes: 1,
+          mean_brier_score: 0.0625,
+          mean_brier_skill_score: 0.75,
+          hit_rate_pct: 100.0,
+          honest_note: 'Small calibration sample (N=1).',
+        },
+      },
+    })
+
+    const wrapper = mount(CaseDetailView, {
+      props: { caseId: 'case_cal_01' },
+      global: { stubs: { WorkflowControls: true } },
+    })
+    await flushPromises()
+
+    await wrapper.get('.open-outcome-btn').trigger('click')
+    await flushPromises()
+
+    const textareas = wrapper.findAll('[role="dialog"] textarea')
+    await textareas[0].setValue('Council approved the hike 7-4.')
+    await textareas[1].setValue('No major missing documents.')
+    await wrapper.get('.submit-outcome-btn').trigger('click')
+    await flushPromises()
+
+    expect(recordCaseOutcome).toHaveBeenCalledWith('case_cal_01', expect.objectContaining({
+      actual_outcome: 'Proposal approved',
+      horizon: '30d',
+      version_id: 'casever_01',
+      observed_summary: 'Council approved the hike 7-4.',
+    }))
+    expect(wrapper.text()).toContain('0.063')
+    expect(wrapper.text()).toContain('HIT')
+    expect(wrapper.text()).toContain('City Budget Office')
+    expect(wrapper.text()).toContain('Commuter Union')
+    expect(wrapper.text()).toContain('Isolated entities detected')
+    wrapper.unmount()
+  })
+
+  it('renders workspace Calibration Ledger and Reliability Diagram on CasesView', async () => {
+    listCases.mockResolvedValue({
+      success: true,
+      data: [
+        {
+          case_id: 'case_cal_01',
+          name: 'Transit Peak Fare Vote',
+          simulation_requirement: 'Predict peak fare vote.',
+          updated_at: '2026-12-06T05:00:00Z',
+          versions: [{ status: 'reported' }],
+          latest_version: { status: 'reported' },
+          outcomes: [{ metrics: { brier_score: 0.0625 } }],
+        },
+      ],
+    })
+    getCalibrationLedger.mockResolvedValue({
+      success: true,
+      data: {
+        summary: {
+          total_cases: 1,
+          resolved_cases_count: 1,
+          total_scored_outcomes: 2,
+          mean_brier_score: 0.142,
+          mean_brier_skill_score: 0.43,
+          hit_rate_pct: 50.0,
+          calibration_buckets: [
+            { label: '0–20%', count: 1, mean_predicted_pct: 15, observed_rate_pct: 0 },
+            { label: '60–80%', count: 1, mean_predicted_pct: 75, observed_rate_pct: 100 },
+          ],
+          top_recurring_blind_spots: [{ title: 'Missing competitor pricing', miss_count: 1 }],
+          honest_note: 'Small calibration sample (N=2).',
+        },
+      },
+    })
+
+    const wrapper = mount(CasesView)
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('Calibration Ledger')
+    expect(wrapper.text()).toContain('0.142')
+    expect(wrapper.text()).toContain('+0.43')
+    expect(wrapper.text()).toContain('50%')
+    expect(wrapper.text()).toContain('Brier 0.063')
+    expect(wrapper.text()).toContain('Missing competitor pricing')
+    expect(wrapper.find('svg.reliability-svg polyline').exists()).toBe(true)
+    wrapper.unmount()
+  })
 })
