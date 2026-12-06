@@ -17,4 +17,17 @@ describe('claim evidence', () => {
     expect(wrapper.text()).toContain('No original source linked')
     expect(wrapper.find('article').exists()).toBe(false)
   })
+  it('emits focus-claim when Highlight in graph is clicked and highlights matched claims', async () => {
+    const wrapper = mount(ClaimEvidence, {
+      props: {
+        interactiveGraph: true,
+        highlightedClaimIds: ['c_1'],
+        checks: [{ claim_id: 'c_1', claim_text: 'Downtown Merchants oppose delivery fees.', outcome: 'supported', sources: [{ evidence_id: 'e1', episode_id: 'ep1', excerpt: 'Delivery fee objection.' }] }]
+      }
+    })
+    expect(wrapper.text()).toContain('Matched in graph')
+    await wrapper.get('button.claim-graph-btn').trigger('click')
+    expect(wrapper.emitted('focus-claim')).toHaveLength(1)
+    expect(wrapper.emitted('focus-claim')[0][0].claimId).toBe('c_1')
+  })
 })

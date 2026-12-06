@@ -8,6 +8,13 @@
         <p>Type coverage does not establish balanced viewpoints or verified party roles.</p>
         <p v-for="warning in participantSelection.warnings || []" :key="warning" role="status">{{ warning }}</p>
       </section>
+      <!-- Pre-run Missing Evidence Radar -->
+      <MissingEvidenceRadar
+        v-if="projectData?.graph_id"
+        :graph-id="projectData.graph_id"
+        :project-id="projectData.project_id || ''"
+        :requirement="projectData.simulation_requirement || ''"
+      />
       <!-- Step 01: Simulation Instance -->
       <div class="step-card" :class="{ 'active': phase === 0, 'completed': phase > 0 }">
         <div class="card-header">
@@ -876,6 +883,7 @@ import {
   getSimulationConfigRealtime
 } from '../api/simulation'
 import { resolveMarketTarget, getMarketStatus } from '../api/market'
+import MissingEvidenceRadar from './MissingEvidenceRadar.vue'
 import {
   DEFAULT_ECONOMY_SETTINGS,
   normalizeEconomySettings

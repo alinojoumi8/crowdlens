@@ -21,6 +21,7 @@ from ..services.bundle_service import (
 )
 from ..services.ontology_generator import OntologyGenerator
 from ..services.graph_builder import GraphBuilderService
+from ..services.evidence_radar import analyze_missing_evidence
 from ..services.embedding_benchmark import DEFAULT_QUERIES, run_embedding_benchmark
 from ..services.text_processor import TextProcessor
 from ..storage.extraction_cache import ExtractionCache
@@ -1320,6 +1321,27 @@ def get_graph_quality(graph_id: str):
             "error": str(e),
             "traceback": traceback.format_exc()
         }), 500
+
+
+@graph_bp.route('/<graph_id>/evidence-radar', methods=['GET'])
+def get_graph_evidence_radar(graph_id: str):
+    """Return pre-run Missing Evidence Radar structural blind spots for a graph."""
+    storage = _get_storage()
+    project_id = (request.args.get('project_id') or '').strip()
+    requirement = (request.args.get('requirement') or '').strip()
+    project = None
+    if project_id:
+        project = ProjectManager.get_project(project_id)
+    try:
+        report = analyze_missing_evidence(
+            graph_id,
+            storage,
+            simulation_requirement=requirement,
+            project=project,
+        )
+    except ValueError as exc:
+        return jsonify({"success": False, "error": str(exc)}), 404
+    return jsonify({"success": True, "data": report}), 200
 
 
 @graph_bp.route('/<graph_id>/benchmark-embeddings', methods=['POST'])

@@ -38,12 +38,26 @@
               <span>Forecasts, unselected sections and untouched summary text are inherited and were not verified by the section review.</span>
             </nav>
             <h1 class="main-title">{{ reportOutline.title }}</h1>
+            <div v-if="graphFocusSummary" class="forensic-graph-banner" role="status">
+              <span>
+                <strong>Graph focus:</strong> {{ graphFocusSummary.label }}
+                · {{ graphFocusSummary.totalMatches }} matching claim(s)
+              </span>
+              <button type="button" class="forensic-banner-clear" @click="emit('clear-graph-focus')">Clear</button>
+            </div>
             <p class="report-reading-guide">Review the summary, compare proposed changes in each section, and check the original sources. Generated analysis is not a verified forecast.</p>
             <p class="sub-title">{{ reportOutline.summary }}</p>
           <SummarySources :passages="reportRevision.summary_sources || []" />
             <ReportReview :assessment="currentReview" />
             <ActivityAccounting :summary="activitySummary" />
-            <ClaimEvidence :checks="reportOutline.summary_claim_checks || []" />
+            <ClaimEvidence
+              :checks="reportOutline.summary_claim_checks || []"
+              :interactive-graph="graphInteractive"
+              :active-claim-id="activeClaimId"
+              :highlighted-claim-ids="graphFocusSummary?.matchingClaimIds || []"
+              scope-prefix="summary"
+              @focus-claim="handleFocusClaim"
+            />
             <p v-if="forecastData?.status === 'unavailable'" class="sub-title" role="status">
               {{ forecastData.limitations }}
             </p>
@@ -177,8 +191,20 @@
               <div class="section-body" v-show="!collapsedSections.has(idx)">
                 <details v-if="section.claim_ledger?.length" class="saved-ledger">
                   <summary>Saved claims and sources · {{ section.claim_ledger.length }} statements</summary>
-                  <details v-for="claim in section.claim_ledger" :key="claim.claim_id">
+                  <details
+                    v-for="(claim, cIdx) in section.claim_ledger"
+                    :key="claim.claim_id || cIdx"
+                    :class="{ 'ledger-claim-matched': graphMatchedClaimSet.has(String(claim.claim_id || `ledger:${idx}:${cIdx}`)) }"
+                  >
                     <summary>{{ claim.kind.replaceAll('_', ' ') }} — {{ claim.text }}</summary>
+                    <button
+                      v-if="graphInteractive"
+                      type="button"
+                      class="ledger-graph-btn"
+                      @click.stop="handleFocusLedgerClaim(claim, section, idx, cIdx)"
+                    >
+                      Highlight in graph
+                    </button>
                     <p v-if="claim.attribution">Attributed to {{ claim.attribution }}</p>
                     <p v-if="claim.premise_claim_ids?.length">Premises: {{ claim.premise_claim_ids.join(', ') }}</p>
                     <p v-if="!claim.checks?.length">Source support remains unverified.</p>
@@ -188,7 +214,14 @@
                     </article>
                   </details>
                 </details>
-                <ClaimEvidence :checks="section.claim_checks || []" />
+                <ClaimEvidence
+                  :checks="section.claim_checks || []"
+                  :interactive-graph="graphInteractive"
+                  :active-claim-id="activeClaimId"
+                  :highlighted-claim-ids="graphFocusSummary?.matchingClaimIds || []"
+                  :scope-prefix="`section:${idx}`"
+                  @focus-claim="handleFocusClaim"
+                />
                 <EvidenceDraftReview v-if="isComplete && ['completed', 'needs_review'].includes(reportStatus)"
                   :report-id="reportId" :section-index="idx + 1"
                   :summary-text="reportOutline.summary"
@@ -634,6 +667,7 @@ import ClaimEvidence from './ClaimEvidence.vue'
 import SummarySources from './SummarySources.vue'
 import ReportReview from './ReportReview.vue'
 import EvidenceDraftReview from './EvidenceDraftReview.vue'
+import { matchGraphSelectionToClaims } from '../utils/forensicGraphMatch'
 
 const router = useRouter()
 const route = useRoute()
@@ -663,10 +697,37 @@ const handleDownloadReport = async (event) => {
 const props = defineProps({
   reportId: String,
   simulationId: String,
-  systemLogs: Array
+  systemLogs: Array,
+  graphInteractive: { type: Boolean, default: false },
+  activeClaimId: { type: String, default: '' },
+  focusedGraphEntity: { type: Object, default: null }
 })
 
-const emit = defineEmits(['add-log', 'update-status'])
+const emit = defineEmits(['add-log', 'update-status', 'focus-claim', 'clear-graph-focus'])
+
+const graphFocusSummary = computed(() => {
+  if (!props.focusedGraphEntity || !reportOutline.value) return null
+  return matchGraphSelectionToClaims(props.focusedGraphEntity, {
+    summaryChecks: reportOutline.value.summary_claim_checks || [],
+    sections: reportOutline.value.sections || []
+  })
+})
+
+const graphMatchedClaimSet = computed(() => new Set(graphFocusSummary.value?.matchingClaimIds || []))
+
+const handleFocusClaim = (claimPayload) => {
+  emit('focus-claim', claimPayload)
+}
+
+const handleFocusLedgerClaim = (claim, section, sectionIdx, claimIdx) => {
+  const linkedSources = (section?.evidence_cards || []).filter(s => claim?.citation_ids?.includes(s.evidence_id))
+  emit('focus-claim', {
+    claimId: String(claim?.claim_id || `ledger:${sectionIdx}:${claimIdx}`),
+    claimText: claim?.text || '',
+    outcome: claim?.kind || '',
+    sources: linkedSources
+  })
+}
 
 // Navigation
 const goToInteraction = () => {
@@ -6123,4 +6184,9 @@ watch(() => props.reportId, (newId) => {
 .report-download-brief { background: #111827; border-color: #111827; color: #ffffff; text-decoration: none; font-weight: 600; }
 .report-download-brief:hover { background: #1f2937; }
 .report-download:focus-visible { outline: 2px solid #2563eb; outline-offset: 3px; }
+.forensic-graph-banner { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px; margin: 10px 0 14px; padding: 10px 14px; border-radius: 6px; background: #fff5ef; border: 1px solid #fdba74; color: #171717; font-size: 0.85rem; }
+.forensic-banner-clear { padding: 4px 10px; min-height: 32px; border: 1px solid #d1d5db; border-radius: 4px; background: #ffffff; color: #171717; font-size: 0.78rem; font-weight: 600; cursor: pointer; }
+.ledger-graph-btn { margin: 6px 0; padding: 4px 10px; min-height: 32px; border: 1px solid #d1d5db; border-radius: 4px; background: #ffffff; color: #171717; font-size: 0.76rem; font-weight: 600; cursor: pointer; }
+.ledger-graph-btn:hover { border-color: #ff4500; background: #fff5ef; color: #c2410c; }
+.ledger-claim-matched { border-left: 3px solid #ff4500; padding-left: 10px; background: #fff9f5; }
 </style>

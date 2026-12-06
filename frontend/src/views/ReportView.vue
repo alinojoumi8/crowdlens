@@ -42,8 +42,12 @@
           :loading="graphLoading"
           :currentPhase="4"
           :isSimulating="false"
+          :forensicHighlight="forensicHighlight"
           @refresh="refreshGraph"
           @toggle-maximize="toggleMaximize('graph')"
+          @select-node="handleGraphSelection"
+          @select-edge="handleGraphSelection"
+          @clear-highlight="clearForensicHighlight"
         />
       </div>
 
@@ -53,8 +57,13 @@
           :reportId="currentReportId"
           :simulationId="simulationId"
           :systemLogs="systemLogs"
+          :graphInteractive="Boolean(graphData?.nodes?.length)"
+          :activeClaimId="forensicHighlight?.claimId || ''"
+          :focusedGraphEntity="focusedGraphEntity"
           @add-log="addLog"
           @update-status="updateStatus"
+          @focus-claim="handleFocusClaim"
+          @clear-graph-focus="clearGraphFocus"
         />
       </div>
     </main>
@@ -69,6 +78,7 @@ import Step4Report from '../components/Step4Report.vue'
 import { getProject, getGraphData } from '../api/graph'
 import { getSimulation } from '../api/simulation'
 import { getReport } from '../api/report'
+import { matchClaimToGraph } from '../utils/forensicGraphMatch'
 
 const route = useRoute()
 const router = useRouter()
@@ -89,6 +99,35 @@ const graphData = ref(null)
 const graphLoading = ref(false)
 const systemLogs = ref([])
 const currentStatus = ref('processing') // processing | completed | error
+const forensicHighlight = ref(null)
+const focusedGraphEntity = ref(null)
+
+const handleFocusClaim = (claimPayload) => {
+  if (!claimPayload) {
+    forensicHighlight.value = null
+    return
+  }
+  const match = matchClaimToGraph(claimPayload, graphData.value)
+  forensicHighlight.value = match
+  if (viewMode.value === 'workbench') {
+    viewMode.value = 'split'
+  }
+}
+
+const clearForensicHighlight = () => {
+  forensicHighlight.value = null
+}
+
+const handleGraphSelection = (selection) => {
+  focusedGraphEntity.value = selection || null
+  if (selection && viewMode.value === 'graph') {
+    viewMode.value = 'split'
+  }
+}
+
+const clearGraphFocus = () => {
+  focusedGraphEntity.value = null
+}
 
 // --- Computed Layout Styles ---
 const leftPanelStyle = computed(() => {

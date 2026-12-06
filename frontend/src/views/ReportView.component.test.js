@@ -20,3 +20,22 @@ it.each(['interrupted', 'failed', 'cancelled', 'stale'])('reflects the child %s 
   await flushPromises()
   expect(wrapper.get('.status-indicator').text()).toBe(status[0].toUpperCase() + status.slice(1))
 })
+
+it('switches from workbench to split view when a claim triggers graph provenance focus', async () => {
+  wrapper = mount(ReportView, {
+    global: {
+      stubs: {
+        GraphPanel: { template: '<div class="stub-graph" />', props: ['forensicHighlight'] },
+        Step4Report: {
+          template: '<button class="trigger-focus" @click="$emit(\'focus-claim\', { claimId: \'c1\', claimText: \'Downtown Merchants oppose toll.\', sources: [] })">focus</button>',
+          props: ['activeClaimId', 'focusedGraphEntity', 'graphInteractive']
+        }
+      }
+    }
+  })
+  await flushPromises()
+  expect(wrapper.findAll('.switch-btn').find(b => b.classes('active')).text()).toBe('Workbench')
+  await wrapper.get('.trigger-focus').trigger('click')
+  await flushPromises()
+  expect(wrapper.findAll('.switch-btn').find(b => b.classes('active')).text()).toBe('Split')
+})
