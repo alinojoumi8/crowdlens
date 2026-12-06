@@ -294,3 +294,29 @@ it('downloads diagnostics JSON via fetch Blob without calling window.open and su
     fetchSpy.mockRestore()
   }
 })
+
+it('unlocks Generate review report before running social rounds when Evidence-only report is checked', async () => {
+  let resolveReport
+  getRunStatus.mockResolvedValueOnce({ success: true, data: { runner_status: 'idle' } })
+  generateReport.mockImplementationOnce(() => new Promise(resolve => { resolveReport = resolve }))
+
+  wrapper = mount(Step3Simulation, { props: { simulationId: 'sim_test' } })
+  await flushPromises()
+
+  const reportBtn = () => wrapper.findAll('button').find(b => b.attributes('aria-describedby') === 'simulation-next-help')
+  expect(reportBtn().attributes('disabled')).toBeDefined()
+
+  await wrapper.get('input[type="checkbox"]').setValue(true)
+  expect(reportBtn().attributes('disabled')).toBeUndefined()
+
+  await reportBtn().trigger('click')
+  expect(reportBtn().attributes('disabled')).toBeDefined()
+  expect(generateReport).toHaveBeenCalledWith(expect.objectContaining({
+    simulation_id: 'sim_test',
+    evidence_only: true
+  }))
+
+  resolveReport({ success: true, data: { report_id: 'report_ev_skip' } })
+  await flushPromises()
+  expect(mockPush).toHaveBeenCalledWith({ name: 'Report', params: { reportId: 'report_ev_skip' } })
+})

@@ -29,7 +29,7 @@
     </template>
     <template v-if="status">
       <p v-if="!authorize && status.fallback" class="fallback-provider">Backup when rate limited: <strong>{{ status.fallback.provider }}</strong> · Model: <strong>{{ status.fallback.model }}</strong>. Backup calls count toward the same limits.</p>
-      <p><strong>{{ status.state }}</strong> · {{ status.admitted }}/{{ status.max_requests }} requests · {{ status.in_flight }} in flight · <span v-if="status.unknown_usage_attempts != null">{{ status.unknown_usage_attempts }} with unknown token usage</span><span v-else>Unknown token usage count not reported</span> · {{ Math.round(status.elapsed_seconds) }} seconds elapsed</p>
+      <p><strong>{{ status.state }}</strong> · {{ status.admitted }}/{{ status.max_requests }} requests · {{ status.in_flight }} in flight · <span v-if="status.unknown_usage_attempts != null">{{ status.unknown_usage_attempts }} with unknown token usage</span><span v-else>Unknown token usage count not reported</span> · <span v-if="hasMetricSeconds(status.active_seconds)">{{ Math.round(Number(status.active_seconds)) }} seconds active<template v-if="hasMetricSeconds(status.elapsed_seconds)"> ({{ Math.round(Number(status.elapsed_seconds)) }} seconds total)</template></span><span v-else>{{ hasMetricSeconds(status.elapsed_seconds) ? Math.round(Number(status.elapsed_seconds)) : 0 }} seconds elapsed</span></p>
       <p v-if="status.unknown_usage_attempts > 0">Unknown token usage can include in-flight requests and does not mean they are still running. These counts can overlap; do not add them.</p>
       <div v-if="status.quotas?.workspace" aria-label="Shared workspace quota">
         <p>Shared workspace usage: {{ status.quotas.workspace.usage.requests }}/{{ status.quotas.workspace.limits.requests }} requests total · {{ status.quotas.workspace.usage.daily_requests }}/{{ status.quotas.workspace.limits.daily_requests }} today (UTC).</p>
@@ -72,6 +72,7 @@ const maxRequests = ref(60), maxMinutes = ref(30)
 const spendEnabled = ref(false), budgetUsd = ref(''), reserveUsd = ref(''), inputRate = ref(''), outputRate = ref(''), priceReference = ref('')
 const renewBudget = ref('')
 const usd = micros => new Intl.NumberFormat('en-US', { style:'currency', currency:'USD', minimumFractionDigits:2, maximumFractionDigits:6 }).format(micros / 1e6)
+const hasMetricSeconds = value => value !== null && value !== undefined && value !== '' && Number.isFinite(Number(value))
 const validUsd = value => /^(0|[1-9][0-9]{0,6})(\.[0-9]{1,6})?$/.test(value) && Number(value) <= 1000000
 const spendValid = computed(() => configuration.value?.quotas?.managed || !spendEnabled.value || ([budgetUsd, reserveUsd, inputRate, outputRate].every(field => validUsd(field.value)) && Number(reserveUsd.value) > 0 && Number(budgetUsd.value) >= Number(reserveUsd.value) && !!priceReference.value.trim()))
 const displayedFallback = computed(() => {

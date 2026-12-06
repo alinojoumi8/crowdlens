@@ -1,6 +1,32 @@
 <template>
   <div class="env-setup-panel">
     <div class="scroll-container">
+      <section v-if="simulationId" class="fast-track-bar" aria-label="Fast-track actions">
+        <div class="fast-track-copy">
+          <span class="fast-track-title">Fast-Track Actions</span>
+          <span class="fast-track-desc">Skip persona and social setup to run zero-LLM arenas or a direct evidence-only report immediately.</span>
+        </div>
+        <div class="fast-track-actions">
+          <button
+            v-if="!staticDemoMode"
+            type="button"
+            class="fast-track-btn arena"
+            :disabled="skippingToReport"
+            @click="$emit('open-arenas')"
+          >
+            Decision Arenas (0 LLM)
+          </button>
+          <button
+            type="button"
+            class="fast-track-btn report"
+            :disabled="skippingToReport"
+            @click="handleSkipToEvidenceReport"
+          >
+            {{ skippingToReport ? 'Starting Evidence Report...' : 'Skip to Evidence Report' }}
+          </button>
+        </div>
+        <p v-if="fastTrackError" class="fast-track-error" role="alert">{{ fastTrackError }}</p>
+      </section>
       <section v-if="participantSelection" aria-label="Participant coverage" class="info-card">
         <strong>Participant coverage</strong>
         <p v-for="person in participantSelection.selected_entities || []" :key="person.uuid">{{ person.name }} · {{ person.entity_type }}</p>
@@ -757,7 +783,7 @@
               ← Return graph construction
             </button>
             <button
-              v-if="simulationId"
+              v-if="simulationId && !staticDemoMode"
               type="button"
               class="action-btn secondary"
               @click="$emit('open-arenas')"
@@ -882,6 +908,7 @@
 <script setup>
 import { noOverlap } from '../utils/poller'
 import { ref, computed, watch, onMounted, onUnmounted, nextTick } from 'vue'
+import { useRouter } from 'vue-router'
 import {
   prepareSimulation,
   getPrepareStatus,
@@ -890,7 +917,9 @@ import {
   getSimulationConfig,
   getSimulationConfigRealtime
 } from '../api/simulation'
+import { generateReport } from '../api/report'
 import { resolveMarketTarget, getMarketStatus } from '../api/market'
+import { isDemoMode } from '../demo/demoConfig'
 import MissingEvidenceRadar from './MissingEvidenceRadar.vue'
 import {
   DEFAULT_ECONOMY_SETTINGS,
@@ -905,6 +934,10 @@ const props = defineProps({
 })
 
 const emit = defineEmits(['go-back', 'next-step', 'open-arenas', 'add-log', 'update-status'])
+const router = useRouter()
+const staticDemoMode = isDemoMode(import.meta.env)
+const skippingToReport = ref(false)
+const fastTrackError = ref('')
 
 // State
 const phase = ref(0) // 0: Initialization, 1: Generate Personas, 2: Generate Configuration, 3: Complete
@@ -1264,6 +1297,34 @@ const totalTopicsCount = computed(() => {
 // Methods
 const addLog = (msg) => {
   emit('add-log', msg)
+}
+
+const handleSkipToEvidenceReport = async () => {
+  if (!props.simulationId || skippingToReport.value) return
+  skippingToReport.value = true
+  fastTrackError.value = ''
+  addLog('Fast-track: starting direct evidence-only report...')
+  try {
+    const res = await generateReport({
+      simulation_id: props.simulationId,
+      evidence_only: true,
+      report_depth: 'fast'
+    })
+    if (res?.success && res.data?.report_id) {
+      addLog(`✓ Evidence report started: ${res.data.report_id}`)
+      router?.push({ name: 'Report', params: { reportId: res.data.report_id } })
+    } else {
+      const errMsg = res?.error || 'Failed to start evidence report'
+      fastTrackError.value = errMsg
+      addLog(`✗ Evidence report failed: ${errMsg}`)
+    }
+  } catch (err) {
+    const errMsg = err?.response?.data?.error || err?.message || 'Failed to start evidence report'
+    fastTrackError.value = errMsg
+    addLog(`✗ Evidence report exception: ${errMsg}`)
+  } finally {
+    skippingToReport.value = false
+  }
 }
 
 const ALLOWANCE_STOPS = {
@@ -1727,6 +1788,86 @@ onUnmounted(() => {
   display: flex;
   flex-direction: column;
   gap: 20px;
+}
+
+.fast-track-bar {
+  background: #FFF8F5;
+  border: 1px solid #FFD5C5;
+  border-radius: 8px;
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.fast-track-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.fast-track-title {
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  color: #C2410C;
+  letter-spacing: 0.04em;
+}
+
+.fast-track-desc {
+  font-size: 12px;
+  color: #4B5563;
+  line-height: 1.45;
+}
+
+.fast-track-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.fast-track-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 9px 14px;
+  border-radius: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: opacity 0.2s, background-color 0.2s;
+}
+
+.fast-track-btn.arena {
+  background: #FF5722;
+  color: #FFFFFF;
+  border: 1px solid #FF5722;
+}
+
+.fast-track-btn.report {
+  background: #111827;
+  color: #FFFFFF;
+  border: 1px solid #111827;
+}
+
+.fast-track-btn:hover:not(:disabled) {
+  opacity: 0.88;
+}
+
+.fast-track-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.fast-track-error {
+  margin: 0;
+  padding: 8px 10px;
+  border-radius: 4px;
+  border: 1px solid #FECACA;
+  background: #FEF2F2;
+  color: #991B1B;
+  font-size: 12px;
 }
 
 /* Step Card */

@@ -217,21 +217,66 @@
             <span class="step-title">Build Complete</span>
           </div>
           <div class="step-status">
-            <span v-if="currentPhase >= 2" class="badge accent">In Progress</span>
+            <span v-if="currentPhase >= 2" class="badge accent">Ready</span>
           </div>
         </div>
-        
+
         <div class="card-content">
           <p class="api-note">POST /api/simulation/create</p>
-          <p class="description">Graph build is complete. Please proceed to the next step to set up the simulation environment</p>
-          <button 
-            class="action-btn" 
-            :disabled="currentPhase < 2 || creatingSimulation"
-            @click="handleEnterEnvSetup"
-          >
-            <span v-if="creatingSimulation" class="spinner-sm"></span>
-            {{ creatingSimulation ? 'Creating...' : 'Enter Environment Setup ➝' }}
-          </button>
+          <p class="description">Graph build is complete. Launch instant zero-LLM Decision Arenas, jump straight to a source-grounded Evidence Report, or enter full social simulation setup.</p>
+          <div class="launcher-lanes" aria-label="Post-build launch lanes">
+            <div v-if="!staticDemoMode" class="launcher-lane featured">
+              <div class="lane-header">
+                <span class="lane-title">Decision Arenas</span>
+                <span class="lane-badge instant">Instant · 0 LLM calls</span>
+              </div>
+              <p class="lane-desc">Run Red-Team War Room, Pricing Lab, or Negotiation Arena directly from this graph.</p>
+              <button
+                type="button"
+                class="action-btn lane-btn accent"
+                :disabled="currentPhase < 2 || isLaunching"
+                @click="handleOpenArenas"
+              >
+                <span v-if="launchingLane === 'arenas'" class="spinner-sm"></span>
+                {{ launchingLane === 'arenas' ? 'Opening Arenas...' : 'Open Decision Arenas ➝' }}
+              </button>
+            </div>
+
+            <div class="launcher-lane">
+              <div class="lane-header">
+                <span class="lane-title">Direct Evidence Report</span>
+                <span class="lane-badge fast-track">Fast-Track · Skip Social Feed</span>
+              </div>
+              <p class="lane-desc">Generate a fast source-grounded evidence report directly from the graph without social rounds.</p>
+              <button
+                type="button"
+                class="action-btn lane-btn"
+                :disabled="currentPhase < 2 || isLaunching"
+                @click="handleDirectEvidenceReport"
+              >
+                <span v-if="launchingLane === 'report'" class="spinner-sm"></span>
+                {{ launchingLane === 'report' ? 'Starting Report...' : 'Generate Evidence Report ➝' }}
+              </button>
+            </div>
+
+            <div class="launcher-lane">
+              <div class="lane-header">
+                <span class="lane-title">Full Social Simulation</span>
+                <span class="lane-badge optional">Optional</span>
+              </div>
+              <p class="lane-desc">Configure agent personas, scenario packs, and social feed rounds in Environment Setup.</p>
+              <button
+                type="button"
+                class="action-btn lane-btn secondary"
+                :disabled="currentPhase < 2 || isLaunching"
+                @click="handleEnterEnvSetup"
+              >
+                <span v-if="launchingLane === 'env'" class="spinner-sm"></span>
+                {{ launchingLane === 'env' ? 'Creating...' : 'Enter Environment Setup ➝' }}
+              </button>
+            </div>
+          </div>
+          <p v-if="launchError" class="launch-error" role="alert">{{ launchError }}</p>
         </div>
       </div>
     </div>
@@ -256,8 +301,11 @@
 import { computed, ref, watch, nextTick } from 'vue'
 import { useRouter } from 'vue-router'
 import { createSimulation } from '../api/simulation'
+import { generateReport } from '../api/report'
+import { isDemoMode } from '../demo/demoConfig'
 
 const router = useRouter()
+const staticDemoMode = isDemoMode(import.meta.env)
 
 const props = defineProps({
   currentPhase: { type: Number, default: 0 },
@@ -272,7 +320,11 @@ const emit = defineEmits(['next-step', 'update-build-settings'])
 
 const selectedOntologyItem = ref(null)
 const logContent = ref(null)
-const creatingSimulation = ref(false)
+const launchingLane = ref('')
+const launchError = ref('')
+const createdShellKey = ref('')
+const createdSimulationId = ref('')
+const isLaunching = computed(() => Boolean(launchingLane.value))
 const graphSettings = ref({
   build_preset: 'fast_scan',
   chunk_size: 4500,
@@ -295,38 +347,89 @@ watch(graphSettings, (settings) => {
   emit('update-build-settings', { ...settings })
 }, { deep: true, immediate: true })
 
-// Enter environment setup - create simulation and navigate
-const handleEnterEnvSetup = async () => {
+const ensureSimulationShell = async () => {
   if (!props.projectData?.project_id || !props.projectData?.graph_id) {
-    console.error('Missing project or graph information')
-    return
+    throw new Error('Missing project or graph information')
   }
-  
-  creatingSimulation.value = true
-  
+  const key = `${props.projectData.project_id}:${props.projectData.graph_id}`
+  if (createdSimulationId.value && createdShellKey.value === key) {
+    return createdSimulationId.value
+  }
+  const res = await createSimulation({
+    project_id: props.projectData.project_id,
+    graph_id: props.projectData.graph_id,
+    enable_twitter: true,
+    enable_reddit: true
+  })
+  if (res?.success && res.data?.simulation_id) {
+    createdShellKey.value = key
+    createdSimulationId.value = res.data.simulation_id
+    return res.data.simulation_id
+  }
+  throw new Error(res?.error || 'Failed to create simulation')
+}
+
+const handleOpenArenas = async () => {
+  if (staticDemoMode || isLaunching.value) return
+  launchingLane.value = 'arenas'
+  launchError.value = ''
   try {
-    const res = await createSimulation({
-      project_id: props.projectData.project_id,
-      graph_id: props.projectData.graph_id,
-      enable_twitter: true,
-      enable_reddit: true
+    const simulationId = await ensureSimulationShell()
+    await router.push({
+      name: 'SimulationArena',
+      params: { simulationId }
     })
-    
-    if (res.success && res.data?.simulation_id) {
-      // Navigate to simulation page
-      router.push({
-        name: 'Simulation',
-        params: { simulationId: res.data.simulation_id }
+  } catch (err) {
+    console.error('Failed to open Decision Arenas:', err)
+    launchError.value = err?.response?.data?.error || err?.message || 'Failed to open Decision Arenas'
+  } finally {
+    launchingLane.value = ''
+  }
+}
+
+const handleDirectEvidenceReport = async () => {
+  if (isLaunching.value) return
+  launchingLane.value = 'report'
+  launchError.value = ''
+  try {
+    const simulationId = await ensureSimulationShell()
+    const reportRes = await generateReport({
+      simulation_id: simulationId,
+      evidence_only: true,
+      report_depth: 'fast'
+    })
+    if (reportRes?.success && reportRes.data?.report_id) {
+      await router.push({
+        name: 'Report',
+        params: { reportId: reportRes.data.report_id }
       })
     } else {
-      console.error('Failed to create simulation:', res.error)
-      alert('Failed to create simulation: ' + (res.error || 'Unknown error'))
+      throw new Error(reportRes?.error || 'Failed to start evidence report')
     }
   } catch (err) {
-    console.error('Simulation creation exception:', err)
-    alert('Simulation creation exception: ' + err.message)
+    console.error('Direct evidence report exception:', err)
+    launchError.value = err?.response?.data?.error || err?.message || 'Failed to start evidence report'
   } finally {
-    creatingSimulation.value = false
+    launchingLane.value = ''
+  }
+}
+
+// Enter environment setup - create simulation and navigate
+const handleEnterEnvSetup = async () => {
+  if (isLaunching.value) return
+  launchingLane.value = 'env'
+  launchError.value = ''
+  try {
+    const simulationId = await ensureSimulationShell()
+    await router.push({
+      name: 'Simulation',
+      params: { simulationId }
+    })
+  } catch (err) {
+    console.error('Simulation creation exception:', err)
+    launchError.value = err?.response?.data?.error || err?.message || 'Failed to create simulation'
+  } finally {
+    launchingLane.value = ''
   }
 }
 
@@ -845,27 +948,133 @@ watch(() => props.systemLogs.length, () => {
   display: block;
 }
 
-/* Step 03 Button */
+/* Step 03 3-Lane Launcher */
+.launcher-lanes {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.launcher-lane {
+  border: 1px solid #E5E7EB;
+  border-radius: 6px;
+  padding: 14px;
+  background: #FBFBFB;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.launcher-lane.featured {
+  background: #FFF8F5;
+  border-color: #FFD5C5;
+}
+
+.lane-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.lane-title {
+  font-size: 13px;
+  font-weight: 700;
+  color: #111827;
+}
+
+.lane-badge {
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 10px;
+  font-weight: 700;
+  padding: 2px 7px;
+  border-radius: 4px;
+  text-transform: uppercase;
+}
+
+.lane-badge.instant {
+  background: #ECFDF5;
+  color: #047857;
+  border: 1px solid #A7F3D0;
+}
+
+.lane-badge.fast-track {
+  background: #FFF3ED;
+  color: #C2410C;
+  border: 1px solid #FDBA74;
+}
+
+.lane-badge.optional {
+  background: #F3F4F6;
+  color: #4B5563;
+  border: 1px solid #E5E7EB;
+}
+
+.lane-desc {
+  margin: 0;
+  font-size: 12px;
+  color: #555;
+  line-height: 1.45;
+}
+
 .action-btn {
   width: 100%;
   background: #000;
   color: #FFF;
   border: none;
-  padding: 14px;
+  padding: 12px 14px;
   border-radius: 4px;
   font-size: 12px;
   font-weight: 600;
   cursor: pointer;
-  transition: opacity 0.2s;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  transition: opacity 0.2s, background-color 0.2s;
+}
+
+.action-btn.accent {
+  background: #FF5722;
+  color: #FFF;
+}
+
+.action-btn.accent .spinner-sm {
+  border-color: rgba(255, 255, 255, 0.35);
+  border-top-color: #FFFFFF;
+}
+
+.action-btn.secondary {
+  background: #FFFFFF;
+  color: #111827;
+  border: 1px solid #D1D5DB;
+}
+
+.action-btn.secondary:hover:not(:disabled) {
+  background: #F3F4F6;
+  opacity: 1;
 }
 
 .action-btn:hover:not(:disabled) {
-  opacity: 0.8;
+  opacity: 0.85;
 }
 
 .action-btn:disabled {
   background: #CCC;
+  color: #FFF;
+  border-color: transparent;
   cursor: not-allowed;
+}
+
+.launch-error {
+  margin: 12px 0 0;
+  padding: 8px 10px;
+  border-radius: 4px;
+  border: 1px solid #FECACA;
+  background: #FEF2F2;
+  color: #991B1B;
+  font-size: 12px;
 }
 
 .progress-section {

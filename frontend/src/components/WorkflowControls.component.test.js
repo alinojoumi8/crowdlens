@@ -268,3 +268,55 @@ it('uses neutral source-input copy and explains EMBEDDING_PROVIDER=none for remo
   expect(wrapper.text()).not.toContain('Select the fictional input')
   expect(wrapper.text()).toContain('EMBEDDING_PROVIDER=none')
 })
+
+it('displays active_seconds alongside wall-clock total when reported and stays backward compatible with elapsed_seconds only', async () => {
+  getWorkflow.mockResolvedValueOnce({
+    data: {
+      workflow_id: 'wf_active_clock',
+      state: 'authorized',
+      admitted: 4,
+      max_requests: 60,
+      in_flight: 1,
+      unknown_usage_attempts: 0,
+      active_seconds: 42.4,
+      elapsed_seconds: 310.7
+    }
+  })
+  wrapper = mount(WorkflowControls, { props: { pendingId: 'wf_active_clock' } })
+  await flushPromises()
+  expect(wrapper.text()).toContain('42 seconds active (311 seconds total)')
+  wrapper.unmount()
+
+  getWorkflow.mockResolvedValueOnce({
+    data: {
+      workflow_id: 'wf_active_zero',
+      state: 'authorized',
+      admitted: 0,
+      max_requests: 60,
+      in_flight: 0,
+      unknown_usage_attempts: 0,
+      active_seconds: 0,
+      elapsed_seconds: 120
+    }
+  })
+  wrapper = mount(WorkflowControls, { props: { pendingId: 'wf_active_zero' } })
+  await flushPromises()
+  expect(wrapper.text()).toContain('0 seconds active (120 seconds total)')
+  wrapper.unmount()
+
+  getWorkflow.mockResolvedValueOnce({
+    data: {
+      workflow_id: 'wf_elapsed_only',
+      state: 'authorized',
+      admitted: 2,
+      max_requests: 60,
+      in_flight: 0,
+      unknown_usage_attempts: 0,
+      elapsed_seconds: 95.6
+    }
+  })
+  wrapper = mount(WorkflowControls, { props: { pendingId: 'wf_elapsed_only' } })
+  await flushPromises()
+  expect(wrapper.text()).toContain('96 seconds elapsed')
+  expect(wrapper.text()).not.toContain('seconds active')
+})

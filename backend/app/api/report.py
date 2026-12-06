@@ -52,6 +52,7 @@ def _generation_replay(task_manager, request_key, fingerprint):
         active = task['status'] in {'pending', 'processing'}
         return jsonify(success=True, data={
             **{key: metadata[key] for key in ('simulation_id', 'report_id', 'report_mode', 'report_depth')},
+            'evidence_only': bool(metadata.get('evidence_only', False)),
             'task_id': task['task_id'],
             'status': 'generating' if active else result.get('status', task['status']),
             'error': task.get('error'), 'reused_task': True,
@@ -135,10 +136,13 @@ def generate_report():
         if not state:
             return jsonify({"success": False, "error": f"Simulation does not exist: {simulation_id}"}), 404
 
-        simulation_config = load_simulation_config(simulation_id)
+        project = ProjectManager.get_project(state.project_id) if getattr(state, "project_id", None) else None
+        raw_simulation_config = load_simulation_config(simulation_id)
+        simulation_config = raw_simulation_config if isinstance(raw_simulation_config, dict) else {}
         sim_requirement = (
             simulation_config.get("simulation_requirement")
             or getattr(state, "simulation_requirement", "")
+            or (getattr(project, "simulation_requirement", "") if project else "")
             or ""
         )
         evidence_only = (
@@ -154,13 +158,15 @@ def generate_report():
         if not requested_report_mode:
             forecast_settings = normalize_forecast_settings(
                 simulation_config,
-                simulation_requirement=simulation_config.get("simulation_requirement", ""),
+                simulation_requirement=sim_requirement,
             )
             report_mode = normalize_report_mode(
                 simulation_config.get("report_mode")
                 or (simulation_config.get("prediction_settings") or {}).get("report_mode")
                 or infer_report_mode_from_forecast(forecast_settings.forecast_mode)
             )
+        default_disable_interviews = bool(evidence_only and not simulation_config)
+        disable_interviews = _json_bool(data.get("disable_interviews"), default_disable_interviews)
 
         request_key = data.get('request_key')
         if reference_digest and report_mode != 'legal_case':
@@ -173,8 +179,9 @@ def generate_report():
             'report_depth': report_depth, 'force_regenerate': bool(force_regenerate),
             **({'evidence_only': True} if evidence_only else {}),
             **({'authority_digest': reference_digest} if reference_digest else {}),
+            'disable_interviews': disable_interviews,
             **{key: _json_bool(data.get(key), False) for key in
-               ('disable_interviews', 'strict_antirepetition', 'allow_degraded')},
+               ('strict_antirepetition', 'allow_degraded')},
         }, sort_keys=True).encode()).hexdigest()
         task_manager = TaskManager()
         with task_manager.runtime.gate():
@@ -207,11 +214,11 @@ def generate_report():
                     "status": existing_report.status.value,
                     "report_mode": existing_report.report_mode,
                     "report_depth": existing_report.report_depth,
+                    "evidence_only": bool(existing_report.evidence_only),
                     "message": "Report already exists",
                     "already_generated": True
                 }})
 
-        project = ProjectManager.get_project(state.project_id)
         if not project:
             return jsonify({"success": False, "error": f"Project does not exist: {state.project_id}"}), 404
 
@@ -280,7 +287,7 @@ def generate_report():
                     simulation_id=simulation_id,
                     simulation_requirement=simulation_requirement,
                     graph_tools=graph_tools,
-                    disable_interviews=_json_bool(data.get("disable_interviews"), False),
+                    disable_interviews=disable_interviews,
                     strict_antirepetition=_json_bool(data.get("strict_antirepetition"), False),
                     report_mode=report_mode,
                     report_depth=report_depth,
@@ -315,6 +322,7 @@ def generate_report():
             "status": "generating",
             "report_mode": report_mode,
             "report_depth": report_depth,
+            "evidence_only": evidence_only,
             "message": "Report generation task started. Query progress via /api/report/generate/status",
             "already_generated": False
         }})
