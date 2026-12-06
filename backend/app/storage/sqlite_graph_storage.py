@@ -1796,6 +1796,256 @@ class SqliteGraphStorage(GraphStorage):
         edge["paragraph"] = row["paragraph"]
         return edge
 
+    @owned("graph", "graph_id")
+    def export_graph_snapshot(self, graph_id: str) -> Dict[str, Any]:
+        """Export a portable JSON-serializable snapshot of a SQLite graph."""
+        with self._transaction() as conn:
+            graph_row = conn.execute(
+                """
+                SELECT graph_id, name, description, ontology_json, created_at
+                FROM graphs
+                WHERE graph_id = ?
+                """,
+                (graph_id,),
+            ).fetchone()
+            if not graph_row:
+                raise ValueError(f"Graph not found: {graph_id}")
+
+            node_rows = conn.execute(
+                """
+                SELECT uuid, name, labels_json, summary, attributes_json, created_at
+                FROM entities
+                WHERE graph_id = ?
+                ORDER BY created_at ASC, uuid ASC
+                """,
+                (graph_id,),
+            ).fetchall()
+            edge_rows = conn.execute(
+                """
+                SELECT *
+                FROM relations
+                WHERE graph_id = ?
+                ORDER BY created_at ASC, uuid ASC
+                """,
+                (graph_id,),
+            ).fetchall()
+            episode_rows = conn.execute(
+                """
+                SELECT *
+                FROM episodes
+                WHERE graph_id = ?
+                ORDER BY created_at ASC, uuid ASC
+                """,
+                (graph_id,),
+            ).fetchall()
+
+        return {
+            "graph_id": graph_row["graph_id"],
+            "name": graph_row["name"] or "",
+            "description": graph_row["description"] or "",
+            "created_at": graph_row["created_at"] or "",
+            "ontology": self._decode_json_dict(graph_row["ontology_json"]),
+            "nodes": [self._row_to_node_dict(row) for row in node_rows],
+            "edges": [self._row_to_edge_dict(row) for row in edge_rows],
+            "episodes": [self._row_to_episode_dict(row) for row in episode_rows],
+        }
+
+    def import_graph_snapshot(
+        self,
+        snapshot: Dict[str, Any],
+        *,
+        name: Optional[str] = None,
+    ) -> str:
+        """Import a portable graph snapshot atomically into a new SQLite graph."""
+        if not isinstance(snapshot, dict):
+            raise ValueError("Graph snapshot must be a JSON object")
+
+        graph_id = str(uuid.uuid4())
+        register("graph", graph_id)
+        now = _utc_now()
+        embedding_info = self._embedding.info
+
+        graph_name = str(name or snapshot.get("name") or "Imported Graph").strip() or "Imported Graph"
+        description = str(snapshot.get("description") or "")
+        ontology = snapshot.get("ontology") if isinstance(snapshot.get("ontology"), dict) else {}
+        nodes = snapshot.get("nodes") if isinstance(snapshot.get("nodes"), list) else []
+        edges = snapshot.get("edges") if isinstance(snapshot.get("edges"), list) else []
+        episodes = snapshot.get("episodes") if isinstance(snapshot.get("episodes"), list) else []
+
+        episode_uuid_map: Dict[str, str] = {}
+        node_uuid_map: Dict[str, str] = {}
+        seen_names: Dict[str, str] = {}
+
+        with self._transaction() as conn:
+            conn.execute(
+                """
+                INSERT INTO graphs (
+                    graph_id, name, description, ontology_json,
+                    embedding_provider, embedding_model, embedding_dimensions,
+                    embedding_provider_id, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    graph_id,
+                    graph_name,
+                    description,
+                    json.dumps(ontology, ensure_ascii=False),
+                    embedding_info.provider,
+                    embedding_info.model,
+                    embedding_info.dimensions,
+                    embedding_info.provider_id,
+                    now,
+                ),
+            )
+
+            for ep in episodes:
+                if not isinstance(ep, dict):
+                    continue
+                old_ep_id = str(ep.get("uuid") or "")
+                new_ep_id = str(uuid.uuid4())
+                if old_ep_id:
+                    episode_uuid_map[old_ep_id] = new_ep_id
+                conn.execute(
+                    """
+                    INSERT INTO episodes (
+                        uuid, graph_id, data, processed, origin,
+                        case_id, case_version_id, document_id, filename,
+                        document_type, chunk_index, page, paragraph, created_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        new_ep_id,
+                        graph_id,
+                        str(ep.get("data") or ""),
+                        1 if ep.get("processed", True) else 0,
+                        ep.get("origin"),
+                        ep.get("case_id"),
+                        ep.get("case_version_id"),
+                        ep.get("document_id"),
+                        ep.get("filename"),
+                        ep.get("document_type"),
+                        ep.get("chunk_index"),
+                        ep.get("page"),
+                        ep.get("paragraph"),
+                        str(ep.get("created_at") or now),
+                    ),
+                )
+
+            for node in nodes:
+                if not isinstance(node, dict):
+                    continue
+                node_name = str(node.get("name") or "").strip()
+                if not node_name:
+                    continue
+                old_uuid = str(node.get("uuid") or "")
+                name_lower = node_name.lower()
+                if name_lower in seen_names:
+                    if old_uuid:
+                        node_uuid_map[old_uuid] = seen_names[name_lower]
+                    continue
+
+                new_uuid = str(uuid.uuid4())
+                seen_names[name_lower] = new_uuid
+                if old_uuid:
+                    node_uuid_map[old_uuid] = new_uuid
+
+                raw_labels = node.get("labels") if isinstance(node.get("labels"), list) else []
+                clean_labels = ["Entity"]
+                for lbl in raw_labels:
+                    if isinstance(lbl, str) and lbl != "Entity" and _ENTITY_LABEL_RE.fullmatch(lbl):
+                        if lbl not in clean_labels:
+                            clean_labels.append(lbl)
+                summary = str(node.get("summary") or "")
+                attrs = node.get("attributes") if isinstance(node.get("attributes"), dict) else {}
+                created_at = str(node.get("created_at") or now)
+
+                conn.execute(
+                    """
+                    INSERT INTO entities (
+                        uuid, graph_id, name, name_lower, labels_json,
+                        summary, attributes_json, embedding_blob, embedding_dim, created_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, NULL, 0, ?)
+                    """,
+                    (
+                        new_uuid,
+                        graph_id,
+                        node_name,
+                        name_lower,
+                        json.dumps(clean_labels, ensure_ascii=False),
+                        summary,
+                        json.dumps(attrs, ensure_ascii=False),
+                        created_at,
+                    ),
+                )
+                if self._fts5_enabled:
+                    conn.execute(
+                        "INSERT INTO entities_fts(uuid, graph_id, name, summary) VALUES (?, ?, ?, ?)",
+                        (new_uuid, graph_id, node_name, summary),
+                    )
+
+            for edge in edges:
+                if not isinstance(edge, dict):
+                    continue
+                src_uuid = node_uuid_map.get(str(edge.get("source_node_uuid") or ""))
+                tgt_uuid = node_uuid_map.get(str(edge.get("target_node_uuid") or ""))
+                if not src_uuid or not tgt_uuid:
+                    continue
+                rel_uuid = str(uuid.uuid4())
+                rel_name = str(edge.get("name") or "RELATES_TO").strip() or "RELATES_TO"
+                fact = str(edge.get("fact") or "")
+                attrs = edge.get("attributes") if isinstance(edge.get("attributes"), dict) else {}
+                prov = edge.get("provenance") if isinstance(edge.get("provenance"), dict) else {}
+                raw_ep_ids = edge.get("episode_ids") if isinstance(edge.get("episode_ids"), list) else []
+                mapped_ep_ids = [
+                    episode_uuid_map.get(str(eid), str(eid))
+                    for eid in raw_ep_ids
+                    if eid
+                ]
+                created_at = str(edge.get("created_at") or now)
+
+                conn.execute(
+                    """
+                    INSERT INTO relations (
+                        uuid, graph_id, source_uuid, target_uuid, name, fact,
+                        attributes_json, episode_ids_json,
+                        fact_embedding_blob, fact_embedding_dim,
+                        case_id, case_version_id, document_id, filename,
+                        document_type, chunk_index, page, paragraph,
+                        created_at, valid_at, invalid_at, expired_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        rel_uuid,
+                        graph_id,
+                        src_uuid,
+                        tgt_uuid,
+                        rel_name,
+                        fact,
+                        json.dumps(attrs, ensure_ascii=False),
+                        json.dumps(mapped_ep_ids, ensure_ascii=False),
+                        prov.get("case_id"),
+                        prov.get("version_id"),
+                        prov.get("document_id"),
+                        prov.get("filename"),
+                        prov.get("document_type"),
+                        prov.get("chunk_index"),
+                        prov.get("page"),
+                        prov.get("paragraph"),
+                        created_at,
+                        edge.get("valid_at"),
+                        edge.get("invalid_at"),
+                        edge.get("expired_at"),
+                    ),
+                )
+                if self._fts5_enabled:
+                    conn.execute(
+                        "INSERT INTO relations_fts(uuid, graph_id, name, fact) VALUES (?, ?, ?, ?)",
+                        (rel_uuid, graph_id, rel_name, fact),
+                    )
+
+        logger.info("Imported portable SQLite graph '%s' with id %s", graph_name, graph_id)
+        return graph_id
+
     @staticmethod
     def _row_to_episode_dict(row: sqlite3.Row) -> Dict[str, Any]:
         return {
