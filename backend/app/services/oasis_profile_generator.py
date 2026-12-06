@@ -1363,32 +1363,24 @@ Important:
         if graph_id:
             self.graph_id = graph_id
 
-        if not use_llm:
-            return self.generate_profiles_batch(
-                entities=entities,
-                use_llm=False,
-                progress_callback=progress_callback,
-                graph_id=graph_id,
-                realtime_output_path=realtime_output_path,
-                output_platform=output_platform,
+        if use_llm:
+            client = getattr(self, "client", None)
+            client_supports_batch = client is None or hasattr(client, "chat_json")
+            use_batch = (
+                (batch_size is not None and batch_size > 1)
+                or (batch_size is None and len(entities) > 1 and client_supports_batch)
             )
-
-        client_supports_batch = self.client is None or hasattr(self.client, "chat_json")
-        use_batch = (
-            (batch_size is not None and batch_size > 1)
-            or (batch_size is None and len(entities) > 1 and client_supports_batch)
-        )
-        if use_batch and client_supports_batch:
-            return self.generate_profiles_batch(
-                entities=entities,
-                use_llm=True,
-                batch_size=batch_size or self.DEFAULT_BATCH_SIZE,
-                progress_callback=progress_callback,
-                graph_id=graph_id,
-                parallel_count=parallel_count,
-                realtime_output_path=realtime_output_path,
-                output_platform=output_platform,
-            )
+            if use_batch and client_supports_batch:
+                return self.generate_profiles_batch(
+                    entities=entities,
+                    use_llm=True,
+                    batch_size=batch_size or self.DEFAULT_BATCH_SIZE,
+                    progress_callback=progress_callback,
+                    graph_id=graph_id,
+                    parallel_count=parallel_count,
+                    realtime_output_path=realtime_output_path,
+                    output_platform=output_platform,
+                )
 
         import concurrent.futures
         from threading import Lock
