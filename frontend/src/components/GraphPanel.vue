@@ -61,7 +61,7 @@
         </div>
         
         <!-- Node/Edge Details Panel -->
-        <div v-if="selectedItem" class="detail-panel">
+        <div v-if="selectedItem" class="detail-panel" :class="{ 'below-forensic-banner': !!forensicHighlight }">
           <div class="detail-panel-header">
             <span class="detail-title">{{ selectedItem.type === 'node' ? 'Node Details' : 'Relationship' }}</span>
             <span v-if="selectedItem.type === 'node'" class="detail-type-badge" :style="{ background: selectedItem.color, color: '#fff' }">
@@ -1186,6 +1186,11 @@ input:checked + .slider:before {
   flex-direction: column;
 }
 
+.detail-panel.below-forensic-banner {
+  top: 114px;
+  max-height: calc(100% - 144px);
+}
+
 .detail-panel-header {
   display: flex;
   justify-content: space-between;
@@ -1582,7 +1587,8 @@ input:checked + .slider:before {
 .forensic-focus-text {
   display: flex;
   align-items: center;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
+  min-width: 0;
   gap: 8px;
   font-size: 12px;
   color: #171717;
@@ -1597,16 +1603,22 @@ input:checked + .slider:before {
   font-size: 10px;
   font-weight: 700;
   text-transform: uppercase;
+  flex-shrink: 0;
 }
 
 .forensic-focus-claim {
   font-weight: 600;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .forensic-focus-counts {
   font-family: 'JetBrains Mono', monospace;
   font-size: 11px;
   color: #9A3412;
+  flex-shrink: 0;
 }
 
 .forensic-clear-btn {
