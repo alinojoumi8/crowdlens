@@ -135,4 +135,85 @@ describe('history states', () => {
     expect(document.body.textContent).toContain('sim_fork_child')
     wrapper.unmount()
   })
+
+  it('stacks history cards in a single centered column on narrow mobile viewports (390px)', async () => {
+    const origWidth = window.innerWidth
+    Object.defineProperty(window, 'innerWidth', { value: 390, writable: true, configurable: true })
+    getSimulationHistory.mockResolvedValue({
+      success: true,
+      data: [
+        { simulation_id: 'sim_m1', project_id: 'p1', simulation_requirement: 'Scenario A', created_at: '2026-12-06T01:00:00Z' },
+        { simulation_id: 'sim_m2', project_id: 'p2', simulation_requirement: 'Scenario B', created_at: '2026-12-06T02:00:00Z' },
+        { simulation_id: 'sim_m3', project_id: 'p3', simulation_requirement: 'Scenario C', created_at: '2026-12-06T03:00:00Z' },
+      ]
+    })
+    try {
+      const wrapper = mount(HistoryDatabase)
+      await flushPromises()
+      wrapper.vm.isExpanded = true
+      await wrapper.vm.$nextTick()
+      const cards = wrapper.findAll('.project-card')
+      expect(cards).toHaveLength(3)
+      for (const card of cards) {
+        expect(card.attributes('style')).toContain('translate(0px,')
+      }
+      wrapper.unmount()
+    } finally {
+      Object.defineProperty(window, 'innerWidth', { value: origWidth, writable: true, configurable: true })
+    }
+  })
+
+  it('stays expanded on tall single-column mobile lists when intersectionRatio drops below 0.4', async () => {
+    vi.useFakeTimers()
+    const origWidth = window.innerWidth
+    const origObserver = global.IntersectionObserver
+    let observerCallback = null
+    let observerOptions = null
+    global.IntersectionObserver = class {
+      constructor(cb, options) {
+        observerCallback = cb
+        observerOptions = options
+      }
+      observe() {}
+      disconnect() {}
+    }
+    Object.defineProperty(window, 'innerWidth', { value: 390, writable: true, configurable: true })
+    getSimulationHistory.mockResolvedValue({
+      success: true,
+      data: Array.from({ length: 12 }, (_, idx) => ({
+        simulation_id: `sim_tall_${idx}`,
+        project_id: `p_${idx}`,
+        simulation_requirement: `Scenario ${idx}`,
+        created_at: '2026-12-06T01:00:00Z'
+      }))
+    })
+    try {
+      const wrapper = mount(HistoryDatabase)
+      await flushPromises()
+      vi.advanceTimersByTime(150)
+      expect(observerCallback).toBeTruthy()
+      expect(observerOptions.threshold).toContain(0)
+
+      // 1. Collapsed container enters viewport and expands
+      observerCallback([{ isIntersecting: true, intersectionRatio: 0.55, intersectionRect: { height: 260 } }])
+      vi.advanceTimersByTime(100)
+      expect(wrapper.vm.isExpanded).toBe(true)
+
+      // 2. Expanded tall container (~3600px) drops intersectionRatio to 0.08 while still visible
+      observerCallback([{ isIntersecting: true, intersectionRatio: 0.08, intersectionRect: { height: 520 } }])
+      vi.advanceTimersByTime(1200)
+      expect(wrapper.vm.isExpanded).toBe(true)
+
+      // 3. Scrolling completely out of view collapses cleanly
+      observerCallback([{ isIntersecting: false, intersectionRatio: 0, intersectionRect: { height: 0 } }])
+      vi.advanceTimersByTime(300)
+      expect(wrapper.vm.isExpanded).toBe(false)
+
+      wrapper.unmount()
+    } finally {
+      vi.useRealTimers()
+      global.IntersectionObserver = origObserver
+      Object.defineProperty(window, 'innerWidth', { value: origWidth, writable: true, configurable: true })
+    }
+  })
 })

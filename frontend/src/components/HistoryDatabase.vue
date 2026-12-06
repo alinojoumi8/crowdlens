@@ -377,11 +377,29 @@ let isAnimating = false  // Animation lock to prevent flickering
 let expandDebounceTimer = null  // Debounce timer
 let pendingState = null  // Records the target state to be executed
 
-// Card layout configuration - adjusted to wider aspect ratio
-const CARDS_PER_ROW = 4
-const CARD_WIDTH = 280
+// Responsive card layout configuration (prevents horizontal overflow on mobile viewports)
 const CARD_HEIGHT = 280
 const CARD_GAP = 24
+const viewportWidth = ref(typeof window !== 'undefined' ? window.innerWidth : 1280)
+
+const cardsPerRow = computed(() => {
+  if (viewportWidth.value <= 640) return 1
+  if (viewportWidth.value <= 960) return 2
+  if (viewportWidth.value <= 1200) return 3
+  return 4
+})
+
+const cardWidth = computed(() => {
+  if (viewportWidth.value <= 640) return Math.min(320, Math.max(220, viewportWidth.value - 40))
+  if (viewportWidth.value <= 1200) return 240
+  return 280
+})
+
+const handleResize = () => {
+  if (typeof window !== 'undefined') {
+    viewportWidth.value = window.innerWidth
+  }
+}
 
 // Dynamically calculate container height style
 const containerStyle = computed(() => {
@@ -396,9 +414,9 @@ const containerStyle = computed(() => {
     return { minHeight: '280px' }
   }
 
-  const rows = Math.ceil(total / CARDS_PER_ROW)
+  const rows = Math.ceil(total / cardsPerRow.value)
   // Calculate actual required height: rows * card height + (rows-1) * gap + small bottom spacing
-  const expandedHeight = rows * CARD_HEIGHT + (rows - 1) * CARD_GAP + 10
+  const expandedHeight = rows * CARD_HEIGHT + (rows - 1) * CARD_GAP + 30
 
   return { minHeight: `${expandedHeight}px` }
 })
@@ -406,23 +424,24 @@ const containerStyle = computed(() => {
 // Get card style
 const getCardStyle = (index) => {
   const total = projects.value.length
+  const perRow = cardsPerRow.value
+  const width = cardWidth.value
 
   if (isExpanded.value) {
-    // Expanded state: grid layout
+    // Expanded state: responsive grid layout
     const transition = 'transform 700ms cubic-bezier(0.23, 1, 0.32, 1), opacity 700ms cubic-bezier(0.23, 1, 0.32, 1), box-shadow 0.3s ease, border-color 0.3s ease'
 
-    const col = index % CARDS_PER_ROW
-    const row = Math.floor(index / CARDS_PER_ROW)
+    const row = Math.floor(index / perRow)
 
     // Calculate card count for current row, ensure each row is centered
-    const currentRowStart = row * CARDS_PER_ROW
-    const currentRowCards = Math.min(CARDS_PER_ROW, total - currentRowStart)
+    const currentRowStart = row * perRow
+    const currentRowCards = Math.min(perRow, total - currentRowStart)
 
-    const rowWidth = currentRowCards * CARD_WIDTH + (currentRowCards - 1) * CARD_GAP
+    const rowWidth = currentRowCards * width + (currentRowCards - 1) * CARD_GAP
 
-    const startX = -(rowWidth / 2) + (CARD_WIDTH / 2)
-    const colInRow = index % CARDS_PER_ROW
-    const x = startX + colInRow * (CARD_WIDTH + CARD_GAP)
+    const startX = -(rowWidth / 2) + (width / 2)
+    const colInRow = index % perRow
+    const x = Math.round(startX + colInRow * (width + CARD_GAP))
 
     // Expand downward, increase spacing from title
     const y = 20 + row * (CARD_HEIGHT + CARD_GAP)
@@ -434,17 +453,20 @@ const getCardStyle = (index) => {
       transition: transition
     }
   } else {
-    // Collapsed state: fan-shaped stacking
+    // Collapsed state: fan-shaped stacking clamped within viewport width
     const transition = 'transform 700ms cubic-bezier(0.23, 1, 0.32, 1), opacity 700ms cubic-bezier(0.23, 1, 0.32, 1), box-shadow 0.3s ease, border-color 0.3s ease'
 
     const centerIndex = (total - 1) / 2
     const offset = index - centerIndex
 
-    const x = offset * 35
+    const isNarrow = viewportWidth.value <= 640
+    const rawStep = isNarrow ? 10 : 35
+    const maxFanX = Math.max(0, Math.floor((viewportWidth.value - width) / 2) - 12)
+    const x = Math.max(-maxFanX, Math.min(maxFanX, Math.round(offset * rawStep)))
     // Adjust starting position, close to title but maintain proper spacing
     const y = 25 + Math.abs(offset) * 8
-    const r = offset * 3
-    const s = 0.95 - Math.abs(offset) * 0.05
+    const r = isNarrow ? offset * 1.2 : offset * 3
+    const s = Math.max(0.8, 0.95 - Math.abs(offset) * 0.05)
 
     return {
       transform: `translate(${x}px, ${y}px) rotate(${r}deg) scale(${s})`,
@@ -792,6 +814,19 @@ const openImportedBundle = () => {
   }
 }
 
+// Determine whether the history grid should be expanded without oscillating on tall lists
+const shouldExpandFromEntry = (entry, currentlyExpanded) => {
+  if (!entry?.isIntersecting) return false
+  const visibleHeight = entry.intersectionRect?.height
+  if (currentlyExpanded) {
+    return visibleHeight === undefined ? true : visibleHeight > 0
+  }
+  if (visibleHeight !== undefined) {
+    return visibleHeight >= 120 || (entry.intersectionRatio ?? 0) >= 0.4
+  }
+  return (entry.intersectionRatio ?? 0) >= 0.4
+}
+
 // Initialize IntersectionObserver
 const initObserver = () => {
   if (observer) {
@@ -801,7 +836,8 @@ const initObserver = () => {
   observer = new IntersectionObserver(
     (entries) => {
       entries.forEach((entry) => {
-        const shouldExpand = entry.isIntersecting
+        const currentlyExpanded = pendingState !== null ? pendingState : isExpanded.value
+        const shouldExpand = shouldExpandFromEntry(entry, currentlyExpanded)
 
         // Update target state to execute (always record latest target state regardless of animation)
         pendingState = shouldExpand
@@ -860,10 +896,11 @@ const initObserver = () => {
       })
     },
     {
-      // Use multiple thresholds for smoother detection
-      threshold: [0.4, 0.6, 0.8],
-      // Adjust rootMargin: shrink viewport bottom upward, require more scrolling to trigger expansion
-      rootMargin: '0px 0px -150px 0px'
+      // Include low thresholds so tall expanded single-column mobile lists stay intersecting
+      // even when viewportHeight / expandedContainerHeight drops below 0.4
+      threshold: [0, 0.05, 0.15, 0.3, 0.4],
+      // Adjust rootMargin: shrink viewport bottom upward, require scrolling into view to expand
+      rootMargin: '0px 0px -120px 0px'
     }
   )
 
@@ -881,6 +918,9 @@ watch(() => route.path, (newPath) => {
 })
 
 onMounted(async () => {
+  if (typeof window !== 'undefined') {
+    window.addEventListener('resize', handleResize)
+  }
   // Ensure DOM rendering is complete before loading data
   await nextTick()
   await loadHistory()
@@ -897,6 +937,9 @@ onActivated(() => {
 })
 
 onUnmounted(() => {
+  if (typeof window !== 'undefined') {
+    window.removeEventListener('resize', handleResize)
+  }
   // Clean up Intersection Observer
   if (observer) {
     observer.disconnect()
@@ -918,7 +961,8 @@ onUnmounted(() => {
   min-height: 280px;
   margin-top: 40px;
   padding: 35px 0 40px;
-  overflow: visible;
+  overflow-x: clip;
+  overflow-y: visible;
 }
 
 /* Simplified display when no projects */
@@ -1349,7 +1393,20 @@ onUnmounted(() => {
     padding: 0 20px;
   }
   .project-card {
-    width: 200px;
+    width: 240px;
+  }
+}
+
+@media (max-width: 640px) {
+  .section-header {
+    padding: 0 16px;
+    gap: 12px;
+  }
+  .cards-container {
+    padding: 0 12px;
+  }
+  .project-card {
+    width: min(320px, calc(100vw - 40px));
   }
 }
 

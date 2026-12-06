@@ -50,11 +50,11 @@ before you commit to it.
 
 ## What you can test
 
-- **A new product idea.** Upload the pitch deck or the product brief. Explore which groups get interested, which groups push back, and what they ask first.
-- **A pricing change.** Upload the pricing page and the announcement. Explore who accepts the change and who objects.
-- **A launch message.** Run one announcement, then run another. Compare how the conversation moves.
-- **A market entry.** Add market research and competitor pages as sources. Explore how buyers and incumbents might respond.
-- **More than products.** The same workflow supports communication planning, policy scenario exploration, and research and storytelling.
+- **A new product idea.** Upload the pitch deck or the product brief. Inspect the pre-run **Missing Evidence Radar** for blind spots, then explore which groups get interested, which groups push back, and what they ask first.
+- **A pricing change.** Upload the pricing page and announcement. Run the **Pricing & Market Adoption Lab** (backed by double-entry wallet & switching-cost accounting) or **Fork & Inject Event** to diff two pricing options side by side.
+- **A launch message or policy draft.** Stress-test arguments in the **Red-Team War Room** (where claims lacking document support are live-flagged `[UNSUPPORTED BY SOURCES]`) and click any report claim to highlight its knowledge-graph provenance.
+- **A commercial or legal negotiation.** Explore offers, counteroffers, ZOPA overlap, and deadlock triggers in the **Negotiation & Settlement Arena**.
+- **Automated PRDs & RFCs in CI or coding agents.** Run the headless CLI (`./scripts/crowdlens`) or connect the stdio MCP server (`crowdlens mcp`) directly from your editor or pipeline.
 
 ## How it works
 
@@ -67,10 +67,10 @@ flowchart LR
     E --> F["Follow-up<br/>chat · interviews · surveys"]
 ```
 
-1. **Connect your sources.** Upload PDF, Markdown, or text files, or paste website links. Describe the scenario you want to explore. CrowdLens organizes the people, topics, and relationships into a source-linked knowledge graph.
-2. **Set up participants.** CrowdLens creates simulated participants from that graph. You select who takes part and choose the scenario settings.
-3. **Explore reactions.** Participants post and respond on a simulated public feed and a discussion community. You watch the activity and the run status.
-4. **Review the report.** Read a structured analysis with excerpts from your original sources. For an analysis with no forecast percentages, choose the evidence-only report.
+1. **Connect your sources.** Upload PDF, Markdown, or text files, or paste website links. Describe the scenario you want to explore. CrowdLens organizes the people, topics, and relationships into a source-linked knowledge graph (on embedded SQLite or Neo4j) and runs the **Missing Evidence Radar** to surface structural blind spots before simulation starts.
+2. **Set up participants.** CrowdLens creates simulated participants with graph-grounded stances. You select who takes part and choose the scenario settings.
+3. **Explore reactions & counterfactuals.** Run participants on the dual-platform social feed or in a **Domain Arena** (*Red-Team War Room*, *Pricing & Market Adoption Lab*, or *Negotiation & Settlement Arena*), and **Fork & Inject Event** to compare Branch A vs. Branch B side by side.
+4. **Review the report & share offline.** Read a structured analysis with verbatim SHA-256 source excerpts and bidirectional **Claim ↔ Graph** highlighting. Choose **Evidence-only** for zero forecast percentages, export a 1-click **Interactive Web Brief** or portable `.crowdlens.zip` bundle, and later record real-world results in the **Calibration Ledger** (Brier score & postmortems).
 5. **Ask follow-up questions.** Chat with the report assistant, talk to one participant, or send a survey to the simulated crowd. Agent interviews require an available simulation environment.
 
 A report is a draft that you can improve. **Draft with sources** proposes a
@@ -102,7 +102,7 @@ boundaries, current verification evidence, and remaining gaps.
 
 ## You stay in control
 
-- **Local-first.** The default setup uses Ollama and Neo4j on your hardware. Hosted generation and embedding providers are optional; enabling them sends the corresponding inputs to the configured provider. Website ingestion and optional market lookups also require network access.
+- **Local-first & zero-container option.** Run completely locally with embedded SQLite (`GRAPH_BACKEND=sqlite`) — no external Neo4j required — or scale up with Docker Compose (Ollama + Neo4j). Hosted generation and embedding providers are optional; enabling them sends only the corresponding inputs to the configured provider. Website ingestion and optional market lookups also require network access.
 - **You set the limits.** Before generation starts, you authorize a maximum number of requests and minutes for the workflow. A request limit is not a monetary ceiling.
 - **Open source.** CrowdLens is AGPL-3.0. You can read the code that produces your report.
 
@@ -184,9 +184,30 @@ Local models need a capable machine. See the
 [hardware requirements](docs/setup.md#hardware-requirements) for memory, VRAM,
 and lighter model options.
 
+### Zero-setup CLI, MCP server & static demo (no Docker or local LLM required)
+
+```bash
+# Run all 5 deterministic Starter Benchmark Packs on embedded SQLite
+./scripts/crowdlens benchmark run --pack all
+
+# Audit a PRD, RFC, or policy draft with Missing Evidence Radar + Red-Team War Room
+./scripts/crowdlens run docs/my-prd.md --requirement "Evaluate Q3 pricing rollout risks" --min-radar-score 60
+
+# Start the stdio MCP server (7 tools + crowdlens://benchmarks) for coding agents
+./scripts/crowdlens mcp
+
+# Build the zero-backend static interactive demo (writes to frontend/dist-demo/)
+pnpm build:demo && pnpm preview:demo
+```
+
+See [Headless CLI, MCP server & benchmark packs](docs/cli-and-mcp.md) and
+[Static interactive demo deployment](docs/static-demo.md) for full details.
+
 ## Documentation
 
 - [Setup and configuration](docs/setup.md) — manual install, providers, architecture, hardware, development checks
+- [Headless CLI, MCP server & benchmark packs](docs/cli-and-mcp.md) — offline CLI CI gates, stdio MCP tools, and 5 starter benchmark packs
+- [Static interactive demo deployment](docs/static-demo.md) — zero-backend `dist-demo/` showcase build and custom-domain hosting
 - [Product capabilities, contracts, and verification gaps](docs/product-capabilities.md)
 - [Architecture](docs/architecture.md)
 - [Evidence-first report proposals and revisions](docs/evidence-first-reports.md)
@@ -226,13 +247,13 @@ and lighter model options.
 
 ## What's original in CrowdLens
 
-CrowdLens was built into a standalone local-first simulation and evidence-review workbench with major architectural, reliability, and product engineering beyond its original ancestor:
+CrowdLens was built into a standalone local-first decision simulator and evidence-review workbench with major architectural, reliability, and product engineering beyond its original ancestor:
 
-- **Evidence-first reporting & immutable revisions:** Source-linked claim ledgers, SHA-256 original-source excerpts, **Draft with sources** proposal audits, saved immutable child revisions, recorded human claim reviews with disagreement tracking, and an **Evidence-only** report mode with no forecast percentages.
-- **Frozen forecast provenance & scenario ensembles:** Multi-seed ensemble aggregation, frozen headline probability tables, separate accounting for model-generated actions vs. scheduled/initial scenario inputs, and optional Economic Twin wallet/budget modeling.
-- **Transactional SQLite control plane & durable recovery:** WAL-mode SQLite persistence (`crowdlens.db`) for projects, case versions, tasks, and simulation runs, startup reconciliation of interrupted runs, and verified cold backup/restore runbooks.
-- **Local-first storage & multi-provider hardening:** Local Neo4j + Ollama/Gemini graph retrieval with persistent NER and embedding caches, hybrid vector + BM25 search, non-generation metadata readiness probes, and explicit per-workflow request/time authorization controls.
-- **Security, containerization, and regression coverage:** Non-root production container with offline smoke testing, workspace isolation, optional OIDC sign-in boundary, full English UI redesign, and 1,400+ automated backend and frontend tests.
+- **Zero-friction local runtime & shareable artifacts:** Embedded SQLite graph storage (`GRAPH_BACKEND=sqlite`) with optional Neo4j scale-up, portable `.crowdlens.zip` project bundles with SHA-256 manifests, 1-click self-contained **Interactive Web Brief** exports, and an opt-in zero-backend static demo build (`frontend/dist-demo/`).
+- **Counterfactual branching & Domain-Native Arenas:** **Fork & Inject Event** with side-by-side Branch A vs. Branch B stance/objection diffing, plus three structured arenas alongside the social feed — **Red-Team War Room** (live `[UNSUPPORTED BY SOURCES]` guard), **Pricing & Market Adoption Lab** (wired to `EconomyStore` double-entry wallets), and **Negotiation & Settlement Arena** (ZOPA detection & deadlock triggers).
+- **Forensic provenance, Evidence-first reporting & Calibration Ledger:** Pre-run **Missing Evidence Radar**, live bidirectional **Claim ↔ Graph** highlighting, SHA-256 verbatim source excerpts, **Draft with sources** proposal audits, saved immutable child revisions, multi-reviewer `HumanClaimReview`, **Evidence-only** report mode, and Case **Record Actual Outcome & Calibration Ledger** (Brier score, Brier Skill Score, postmortems, SVG Reliability Diagram).
+- **Headless CLI, MCP server & open benchmarks:** Zero-local-model CLI (`./scripts/crowdlens`) with CI quality gates, zero-dependency JSON-RPC 2.0 stdio MCP server (`crowdlens mcp`, 7 tools + `crowdlens://benchmarks`), and 5 reproducible Starter Benchmark Packs.
+- **Transactional control plane, security & regression coverage:** WAL-mode SQLite persistence (`crowdlens.db`), startup recovery of interrupted runs, GPT-5/reasoning-model compatibility, explicit per-workflow request/time authorization controls, non-root production container with offline smoke testing, optional OIDC sign-in boundary, and 1,700+ automated backend and frontend tests.
 
 ## License & Upstream Attribution
 

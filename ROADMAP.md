@@ -1,6 +1,6 @@
 # CrowdLens Roadmap
 
-*Updated 2026-12-03.* This is a prioritized capability roadmap, not fixed release dates or a quality certification. See [the capability manifest](docs/product-capabilities.md) for current boundaries and [the historical delivery ledger](docs/tasks/2026-10-10-delivery-sequence.md) for earlier verification receipts.
+*Updated 2026-12-06.* This is a prioritized capability roadmap, not fixed release dates or a quality certification. See [the capability manifest](docs/product-capabilities.md) for current boundaries and [the historical delivery ledger](docs/tasks/2026-10-10-delivery-sequence.md) for earlier verification receipts.
 
 ---
 
@@ -16,30 +16,28 @@ Feed it your real documents (pricing memos, product specs, policy drafts, legal 
 
 ---
 
-## Current State (as of `main` `f2f0999`)
+## Current State (as of `main` `5df191e`)
 
 ### Already implemented on `main`
 
 | Capability | Current status | Remaining boundary |
 | --- | --- | --- |
-| Document/URL ingestion & versioned `Cases` | Implemented; Markdown ingestion, case versions, and version-to-version comparison | Independent extraction fidelity checks across PDF/HTML/URL corpora. |
-| Neo4j knowledge graph, provenance & embeddings | Implemented; chunk provenance, SHA-256 hashes, embedding status/repair/benchmark | Requires external Neo4j today; embedded zero-setup graph default planned in Phase 2. |
-| Stakeholder personas, dual-platform simulation & ensembles | Implemented; capped type-aware selection, multi-seed ensembles, `ActivityAccounting`, optional `Economic Twin` (`economy.py`) | Social-feed arena only today; domain arenas and economic-to-adoption wiring planned in Phase 3. |
-| Root reports, `evidence_only` mode & recovery | Implemented; progress polling, resume, section regeneration, frozen forecast authority | Independent human quality ratings (`T08`) and live local Ollama retest remain open. |
-| Source-scoped proposals, immutable revisions & `HumanClaimReview` | Implemented; side-by-side diff, clickable verbatim source excerpts, immutable child revisions, multi-reviewer disagreement tracking & ZIP export | Cross-packet real-model reliability and human evaluation baseline remain open. |
-| Workflow admission, Stop, `/api/status` & recovery | Implemented; request/time ceilings, optional USD reservation admission, disk/provider readiness, coordinated cold restore rehearsal | Admission estimates are not provider billing caps; lossless mid-run restart is not promised. |
+| Document/URL ingestion, versioned `Cases` & portable bundles | Implemented; Markdown/PDF/URL ingestion, case versions, version-to-version comparison, and `.crowdlens.zip` export/import with SHA-256 manifest verification (`PR #55`) | Independent extraction fidelity checks across PDF/HTML/URL corpora. |
+| Dual-backend knowledge graph (SQLite & Neo4j), provenance & embeddings | Implemented; zero-container embedded SQLite graph store (`GRAPH_BACKEND=sqlite`, `PR #52`), Neo4j scale-up backend, chunk provenance, SHA-256 hashes, embedding status/repair/benchmark | Hybrid-search weight tuning and temporal edge decay evaluation remain in Phase 4 engineering backlog. |
+| Stakeholder personas, dual-platform simulation, ensembles & Domain Arenas | Implemented; graph-grounded stance enforcement (`PR #47`), multi-seed ensembles, `ActivityAccounting`, `Red-Team War Room` with live `[UNSUPPORTED BY SOURCES]` flagging (`PR #58`), `Pricing & Market Adoption Lab` wired to `EconomyStore` (`PR #58`), and `Negotiation & Settlement Arena` with ZOPA & deadlock triggers (`PR #59`) | Live local Ollama E2E run (`T06`) and vLLM/`llama.cpp` runtime verification remain open. |
+| Counterfactual branching, Missing Evidence Radar & Forensic Canvas | Implemented; **Fork & Inject Event** with side-by-side Branch A vs. Branch B diff (`PR #56`), pre-run **Missing Evidence Radar** (`0–100` blind-spot score), and live bidirectional **Claim <-> Graph** highlighting (`PR #57`) | Cross-packet real-model reliability and human evaluation baseline (`T08`) remain open. |
+| Reports, `evidence_only` mode, Interactive Web Briefs & Static Demo | Implemented; GPT-5/reasoning-model compat (`PR #47`), progress polling, resume, section regeneration, frozen forecast authority, 1-click self-contained Interactive Web Brief export (`PR #53`), and zero-backend static demo build (`pnpm build:demo` -> `frontend/dist-demo/`, `PR #48`) | Custom-domain static demo deployment, `T06` local Ollama acceptance, and `T08` human baseline remain open. |
+| Source-scoped proposals, immutable revisions, `HumanClaimReview` & Calibration Ledger | Implemented; side-by-side diff, clickable verbatim source excerpts, immutable child revisions, multi-reviewer disagreement tracking, and **Record Actual Outcome & Calibration Ledger** (Brier score, Brier Skill Score, persona/Radar postmortems, SVG Reliability Diagram — `PR #60`) | Real-world longitudinal case outcomes and independent human source-quality baseline (`T08`) remain open. |
+| Headless CLI, Stdio MCP Server & Open Starter Benchmark Packs | Implemented; offline CLI (`./scripts/crowdlens`) with CI exit-code gates, zero-dependency stdio MCP server (`crowdlens mcp` — 7 tools + `crowdlens://benchmarks`), and 5 reproducible Starter Benchmark Packs (`PR #61`) | Published head-to-head Ollama vs. hosted API benchmark scorecards remain open pending local model testing. |
+| Workflow admission, Stop, quickstart & responsive UI | Implemented; request/time ceilings, optional USD reservation admission, `scripts/quickstart.sh` (`PR #51`), full CrowdLens branding (`PR #54`), coordinated cold restore rehearsal, and responsive mobile/desktop layout fixes (`Step5Interaction.vue`, `ReportView.vue`, `GraphPanel.vue`, `HistoryDatabase.vue`) | Admission estimates are not provider billing caps; `pnpm lint` and `pnpm typecheck` scripts are not yet configured. |
 
-### CI-green in open Draft PRs (pending CodeRabbit review & merge)
+### Known open quality & operational gaps
 
-- **[PR #47](https://github.com/alinojoumi8/crowdlens/pull/47) (`fix/output-quality-and-model-compat`):** GPT-5 & reasoning-model JSON hardening (`openai_chat_compat.py`, `LLMClient.chat_json`), graph-grounded neutral-stance enforcement (`stance.py`, `SimulationConfigGenerator`), automatic `evidence_only` enforcement for qualitative-only requests plus zero-section outline fallback, `<tool_result>` leakage stripping/validation, and `simulated_hours` API/UI alignment.
-- **[PR #48](https://github.com/alinojoumi8/crowdlens/pull/48) (`feat/static-interactive-demo`):** Opt-in zero-backend static demo build (`pnpm build:demo` -> `frontend/dist-demo/`) driving CrowdLens's real 5-step Vue workbench on the fictional *Project Atlas* scenario with zero live LLM calls, Evidence-Only vs. 5-Seed Forecast switching, in-browser `HumanClaimReview`, immutable revision creation, and deployment docs.
-- **Needs triage:** **[PR #45](https://github.com/alinojoumi8/crowdlens/pull/45)** (`fix/general-mode-and-halted-personas`) overlaps PR #47 on `backend/app/utils/llm_client.py` and has open CodeRabbit findings to reconcile before merging.
-
-### Known open quality & UI gaps
-
-- **Live local Ollama end-to-end verification (`T06`):** Run one full fictional workflow on a local Ollama model after PR #47 lands to supersede the failed 2026-10-29 local Qwen run.
+- **Live local Ollama end-to-end verification (`T06`):** Deferred while prioritizing zero-local-model development; run one full fictional workflow on a local Ollama model to supersede the failed 2026-10-29 local Qwen run.
 - **Independent human quality baseline (`T08`):** Measure source attribution, unsupported claims, omissions, and reviewer effort with human labels (`reviewer_kind=human`) on held-out packets.
-- **Two pre-existing UI layout overflows:** Right-pane tab clipping in `Step5Interaction.vue` at `1440px` (`Send survey to the world` clipped), and fixed `60px` `.app-header` overlap in `ReportView.vue` at `390px` mobile width.
+- **Custom-domain static demo deployment:** `frontend/dist-demo/` builds and verifies cleanly locally (`docs/static-demo.md`), pending hosting on a public custom domain and linking from [README.md](README.md).
+- **Ollama runtime estimation & local-hardware tuning:** `GET /api/tags` model discovery, pull hints, RAM-aware quickstart selection, and `<7B` undersized-model warnings shipped in `PR #51`; pre-authorization wall-time runtime estimates and hardware-validated runtime tiers remain open alongside `T06`.
+- **Lint & typecheck scripts:** `pnpm lint` and `pnpm typecheck` are not currently configured in the repository.
 
 ---
 
@@ -49,14 +47,14 @@ Feed it your real documents (pricing memos, product specs, policy drafts, legal 
 
 *Goal: Land verified fixes, prove end-to-end quality on local Ollama hardware, and publish a zero-cost live interactive demo on a custom domain.*
 
-- [ ] **Land PR #47 and PR #48** after completing CodeRabbit review and reconciling [PR #45](https://github.com/alinojoumi8/crowdlens/pull/45) on `llm_client.py`.
-- [ ] **Local Ollama end-to-end acceptance (`T06`):** Execute a fresh full workflow (ingest -> graph -> personas -> simulation -> evidence-only report -> proposal review) on a local Ollama model and verify zero hallucinated neutral stances, zero invented percentages on qualitative-only requests, zero `<tool_result>` leakage, and matching `simulated_hours`.
+- [x] **Land PR #47 and PR #48** after reconciling [PR #45](https://github.com/alinojoumi8/crowdlens/pull/45) on `llm_client.py` and completing CrowdLens branding cleanup (`PR #54`).
+- [ ] **Local Ollama end-to-end acceptance (`T06`):** Execute a fresh full workflow (ingest -> graph -> personas -> simulation -> evidence-only report -> proposal review) on a local Ollama model and verify zero hallucinated neutral stances, zero invented percentages on qualitative-only requests, zero `<tool_result>` leakage, and matching `simulated_hours`. *(Deferred until local-model runs are re-enabled.)*
 - [ ] **First human source-quality baseline (`T08`):** Record human claim-review judgments and timing on held-out packets (replacing AI-only review stand-ins).
-- [ ] **Deploy static interactive demo to custom domain:** Publish `frontend/dist-demo/` with SPA fallback and link the live showcase from [README.md](README.md).
-- [ ] **Fix pre-existing UI overflow bugs:** Resolve `Step5Interaction.vue` tab clipping at `1440px` and `ReportView.vue` header wrapping at `390px`.
-- [ ] **Streamline 1-command local quickstart:** Provide a single verified local startup path (Ollama + Neo4j Compose profile / quickstart script) so visitors moving from the live demo to local install succeed in minutes.
+- [ ] **Deploy static interactive demo to custom domain:** Publish `frontend/dist-demo/` with SPA fallback and link the live showcase from [README.md](README.md). *(Static build and local verification shipped in `PR #48`.)*
+- [x] **Fix pre-existing UI overflow bugs:** Resolved `Step5Interaction.vue` tab clipping at `1440px`, `ReportView.vue` header wrapping at `390px` (`PR #50`), `GraphPanel.vue` forensic detail banner offset (`PR #57`), and `HistoryDatabase.vue` mobile card stacking & tall-list scroll stability at `390px`.
+- [x] **Streamline 1-command local quickstart:** Shipped `scripts/quickstart.sh` with preflight checks, Compose startup, `--gpu`, and `--manual` modes (`PR #51`).
 
-*Exit criteria:* All three PRs reconciled/merged cleanly, one recorded passing local Ollama E2E run with human claim-review packet, live static demo reachable on custom domain with 0 console/network errors, and both UI regressions covered by tests.
+*Exit criteria:* All three PRs reconciled/merged cleanly (`done`), UI regressions covered by tests and live Chromium checks (`done`), 1-command quickstart shipped (`done`); remaining human/ops gates are one recorded passing local Ollama E2E run (`T06`), human claim-review baseline (`T08`), and live custom-domain static demo hosting.
 
 ---
 
@@ -64,12 +62,12 @@ Feed it your real documents (pricing memos, product specs, policy drafts, legal 
 
 *Goal: Eliminate Neo4j setup friction for first-time local users and turn the static demo engine into a viral sharing feature for every local run.*
 
-- [ ] **Embedded default graph store (Neo4j optional):** Add a zero-container local graph backend (SQLite / embedded graph store behind the existing graph storage boundary) for quick single-machine workspaces while preserving Neo4j as the scale-up backend for large graphs.
-- [ ] **Portable `.crowdlens` project bundles:** Package a project's sources, graph, simulation logs, reports, and human reviews cleanly for backup or handoff without manual database dumps.
-- [ ] **Ollama model & hardware auto-detection:** Query local Ollama (`GET /api/tags`) on startup, auto-select installed chat + embedding models, warn honestly when a model is undersized or lacks JSON reliability, and show an estimated runtime before authorization.
-- [ ] **1-Click "Export Interactive Web Brief":** Generalize PR #48's static adapter so any local user can export any completed project/report into a self-contained, zero-backend static web bundle (graph + personas + timeline + evidence-linked report + verbatim SHA-256 source excerpts + in-browser `HumanClaimReview`) ready to share with teammates, clients, or co-counsel.
+- [x] **Embedded default graph store (Neo4j optional):** Shipped zero-container local SQLite graph storage (`SqliteGraphStorage`, `GRAPH_BACKEND=sqlite`) behind the existing graph storage boundary while preserving Neo4j as the scale-up backend for large graphs (`PR #52`).
+- [x] **Portable `.crowdlens` project bundles:** Shipped `.crowdlens.zip` export and import packaging sources, graph, simulation logs, reports, and human reviews with SHA-256 manifest verification (`PR #55`).
+- [ ] **Ollama model & hardware auto-detection *(partially shipped in `PR #51`)*:** Startup `GET /api/tags` discovery, missing-model pull hints, purpose-filtered model suggestions, `<7B` undersized-model warnings, and RAM-aware quickstart defaults are implemented (`PR #51`); auto-selecting installed models in the UI and showing a calibrated pre-authorization wall-time estimate remain open alongside `T06`.
+- [x] **1-Click "Export Interactive Web Brief":** Generalized the static demo adapter so any completed project/report exports into a self-contained, zero-backend interactive HTML/ZIP brief (graph + personas + timeline + evidence-linked report + verbatim SHA-256 source excerpts + in-browser `HumanClaimReview`) (`PR #53`).
 
-*Exit criteria:* Fresh local user runs a 3-document scenario end-to-end using only Python/Node + Ollama (no Docker/Neo4j required), and exports a completed report into a standalone static bundle that opens cleanly offline with zero backend calls.
+*Exit criteria:* Embedded zero-Neo4j graph backend (`PR #52`), portable `.crowdlens` bundles (`PR #55`), 1-click offline Interactive Web Brief export (`PR #53`), and Ollama `GET /api/tags` discovery + `<7B` warnings (`PR #51`) are implemented and verified; pre-authorization wall-time estimates and live local-Ollama end-to-end validation remain open pending local-model testing.
 
 ---
 
@@ -77,17 +75,17 @@ Feed it your real documents (pricing memos, product specs, policy drafts, legal 
 
 *Goal: Move beyond passive social-feed roleplay into an active counterfactual lab that changes real decisions.*
 
-- [ ] **Counterfactual Branching ("Git for Scenarios"):** Add **"Fork & Inject Event"** from any baseline scenario or round (e.g., add a legacy price lock, change price point, inject a competitor move, or add a new document) while keeping persona identities and base graph memory intact.
-- [ ] **Visual Branch A vs. Branch B Diff:** Compare forked branches side by side — showing which stakeholders flipped stance (`opposing -> neutral`), which objections resolved, which new risks emerged, and exact citations to the source facts driving the shift.
-- [ ] **Domain-Native Arenas (alongside the social feed):**
-  - *Red-Team War Room:* Structured adversarial debate between grounded personas where arguments lacking source support are live-flagged `[UNSUPPORTED BY SOURCES]`.
-  - *Pricing & Market Adoption Lab:* Connect `backend/app/services/economy.py` wallets, budgets, and switching costs to stakeholder actions (*keep, upgrade, downgrade, churn, switch*) to produce tangible adoption/retention curves alongside qualitative objections.
-  - *Negotiation & Settlement Arena:* Structured offer / counteroffer / walk-away rounds with reservation constraints and deadlock triggers for commercial and legal scenarios.
-- [ ] **Fused Forensic Canvas & Missing Evidence Radar:**
-  - Live bidirectional **Claim <-> Graph** highlighting: clicking any claim in the report highlights its supporting or contradicting entity nodes, edges, and verbatim document passages in the D3 graph.
-  - Pre-run **Missing Evidence Radar**: inspect the extracted graph before running a simulation and surface key structural blind spots absent from the uploaded documents (e.g., missing revenue split, missing competitor pricing, unrepresented stakeholder side).
+- [x] **Counterfactual Branching ("Git for Scenarios"):** Added **"Fork & Inject Event"** from any baseline scenario or round (price lock, price change, competitor move, or new policy document) while preserving persona identities and base graph memory (`PR #56`).
+- [x] **Visual Branch A vs. Branch B Diff:** Implemented side-by-side branch comparison showing stakeholder stance flips (`opposing -> neutral`), resolved objections, emerging risks, and citations to driving source facts (`PR #56`).
+- [x] **Domain-Native Arenas (alongside the social feed):**
+  - *Red-Team War Room:* Structured adversarial debate between grounded personas where arguments lacking source support are live-flagged `[UNSUPPORTED BY SOURCES]` (`PR #58`).
+  - *Pricing & Market Adoption Lab:* Connected `backend/app/services/economy.py` double-entry wallets, budgets, and switching costs to stakeholder actions (*keep, upgrade, downgrade, churn, switch*) producing adoption/retention/revenue curves alongside qualitative objections (`PR #58`).
+  - *Negotiation & Settlement Arena:* Structured offer / counteroffer / walk-away rounds with reservation constraints, ZOPA detection, and deadlock triggers for commercial and legal scenarios (`PR #59`).
+- [x] **Fused Forensic Canvas & Missing Evidence Radar:**
+  - Live bidirectional **Claim <-> Graph** highlighting linking clicked report claims to supporting/contradicting D3 graph nodes, edges, and verbatim document passages (`PR #57`).
+  - Pre-run **Missing Evidence Radar** inspecting the extracted graph before simulation and scoring structural blind spots (`0–100`) absent from uploaded documents (`PR #57`).
 
-*Exit criteria:* A user can fork a scenario with one injected policy change, inspect a deterministic visual stance/objection diff between Branch A and Branch B, run at least one non-social arena (War Room or Pricing Lab) with real source-citation guards, and click any report claim to highlight its graph provenance.
+*Exit criteria:* **Complete.** Users can fork a scenario with an injected event, inspect a deterministic side-by-side Branch A vs. Branch B diff, run all three Domain-Native Arenas with live source-citation guards, audit missing evidence pre-run, and click report claims to highlight graph provenance.
 
 ---
 
@@ -95,16 +93,16 @@ Feed it your real documents (pricing memos, product specs, policy drafts, legal 
 
 *Goal: Build measurable, verifiable trust that generic chat interfaces and uncalibrated simulators cannot match.*
 
-- [ ] **"Record Actual Outcome" & Calibration Ledger:** Record what actually happened 30/60/90 days later on any `Case`, automatically computing Brier calibration scores and postmortems showing which persona/assumption predicted reality vs. which missing document caused the miss.
-- [ ] **Open Local-Model Benchmark Packs:** Ship 5 transparent, reproducible starter scenarios (SaaS Pricing Shock, Open-Source License Change, Product Recall Crisis, Legal Motion Risk, Regulatory Compliance Shift) to benchmark local Ollama models vs. hosted APIs on source fidelity, stance accuracy, and latency.
-- [ ] **Headless CLI (`crowdlens run`) & MCP Server:** Allow developers, CI pipelines, and AI coding agents to trigger CrowdLens red-teams and evidence audits programmatically against PRDs, RFCs, architecture docs, and policy drafts.
+- [x] **"Record Actual Outcome" & Calibration Ledger:** Record actual outcomes on any `Case`, automatically computing Brier calibration scores, Brier Skill Score (BSS), SVG Reliability Diagram, and postmortems showing which persona/assumption predicted reality vs. which Missing Evidence Radar blind spot contributed to the miss (`PR #60`).
+- [x] **Open Starter Benchmark Packs:** Shipped 5 transparent, reproducible starter scenarios (`saas_pricing_shock`, `oss_license_change`, `product_recall_crisis`, `legal_motion_risk`, `regulatory_compliance_shift`) verifying stance accuracy, source fidelity, Missing Evidence Radar readiness, Domain Arena invariants, and wall time headlessly on embedded SQLite (`PR #61`), ready for Ollama vs. hosted API scorecards.
+- [x] **Headless CLI (`./scripts/crowdlens`) & Stdio MCP Server (`crowdlens mcp`):** Enabled developers, CI pipelines, and AI coding agents to trigger CrowdLens Missing Evidence Radar audits, Red-Team War Room debates, claim checks, Domain Arenas, benchmarks, and Calibration Ledger inspection programmatically via CLI exit-code gates or 7 MCP tools + `crowdlens://benchmarks` (`PR #61`).
 - [ ] **Retrieval & runtime engineering backlog (measured against fixed baselines):**
   - Verify Python 3.12+ compatibility for the pinned CAMEL/OASIS dependency set (Python 3.11 remains the verified baseline until then).
   - Evaluate hybrid-search weights, graph-aware reranking, temporal edge decay, and per-task model routing against held-out extraction/retrieval benchmarks.
   - Verify vLLM and `llama.cpp` server compatibility before listing them as supported backends.
   - Add optional JSON structured logging and WebSocket progress only where measured polling/diagnostics fall short.
 
-*Exit criteria:* At least 5 reproducible benchmark packs runnable headlessly on Ollama with published scorecards (source fidelity, stance accuracy, wall time), and working outcome-calibration tracking on `Cases`.
+*Exit criteria:* 5 reproducible starter benchmark packs, headless CLI, stdio MCP server, and Case outcome-calibration tracking are implemented and CI-verified on `main`; publishing live local-Ollama vs. hosted-API benchmark scorecards and completing the optional retrieval/runtime engineering backlog items remain open.
 
 ---
 
