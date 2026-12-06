@@ -37,6 +37,12 @@ export const routes = [
     props: true,
   },
   {
+    path: '/simulation/:simulationId/arenas',
+    name: 'SimulationArena',
+    component: () => import('../views/ArenaView.vue'),
+    props: true,
+  },
+  {
     path: '/report/:reportId',
     name: 'Report',
     component: () => import('../views/ReportView.vue'),

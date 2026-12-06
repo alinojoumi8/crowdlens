@@ -25,6 +25,13 @@ from ..services.counterfactual_service import (
     fork_simulation,
     list_simulation_branches,
 )
+from ..services.arena_engine import (
+    ArenaError,
+    audit_war_room_claim,
+    get_arena_run,
+    list_arena_runs,
+    run_arena,
+)
 from ..models.case import normalize_prediction_settings
 from ..utils.logger import get_logger
 from ..models.project import ProjectManager
@@ -42,7 +49,7 @@ def _reject_path_values():
     """simulation_id and platform become file path parts, so refuse path syntax."""
     body = request.get_json(silent=True)
     for source in (request.view_args or {}, request.args, body if isinstance(body, dict) else {}):
-        for key in ('simulation_id', 'baseline_id', 'branch_id'):
+        for key in ('simulation_id', 'baseline_id', 'branch_id', 'arena_run_id'):
             candidate = source.get(key)
             if candidate is not None and _unsafe_path_part(candidate):
                 return jsonify({"success": False, "error": "Invalid simulation id"}), 400
@@ -1064,6 +1071,77 @@ def compare_simulation_branches():
         storage = current_app.extensions.get('neo4j_storage')
         result = compare_simulations(baseline_id, branch_id, storage=storage)
     except CounterfactualError as exc:
+        status_code = 404 if 'does not exist' in str(exc).lower() else 400
+        return jsonify({"success": False, "error": str(exc)}), status_code
+    return jsonify({"success": True, "data": result}), 200
+
+
+@simulation_bp.route('/<simulation_id>/arenas', methods=['GET'])
+def list_simulation_arenas(simulation_id: str):
+    """List saved Domain-Native Arena runs for a simulation."""
+    try:
+        runs = list_arena_runs(simulation_id)
+    except ArenaError as exc:
+        status_code = 404 if 'does not exist' in str(exc).lower() else 400
+        return jsonify({"success": False, "error": str(exc)}), status_code
+    return jsonify({"success": True, "data": {"simulation_id": simulation_id, "runs": runs}}), 200
+
+
+@simulation_bp.route('/<simulation_id>/arenas/run', methods=['POST'])
+def run_simulation_arena(simulation_id: str):
+    """Run a Domain-Native Arena (Red-Team War Room or Pricing & Market Adoption Lab)."""
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict):
+        return jsonify({"success": False, "error": "JSON body is required"}), 400
+    storage = current_app.extensions.get('neo4j_storage')
+    if not storage:
+        return jsonify({"success": False, "error": "GraphStorage not initialized"}), 503
+    arena_type = payload.get('arena_type', '')
+    params = payload.get('params')
+    if params is None:
+        params = {k: v for k, v in payload.items() if k != 'arena_type'}
+    try:
+        result = run_arena(
+            simulation_id,
+            arena_type=arena_type,
+            storage=storage,
+            params=params,
+        )
+    except ArenaError as exc:
+        status_code = 404 if 'does not exist' in str(exc).lower() else 400
+        return jsonify({"success": False, "error": str(exc)}), status_code
+    return jsonify({"success": True, "data": result}), 201
+
+
+@simulation_bp.route('/<simulation_id>/arenas/<arena_run_id>', methods=['GET'])
+def get_simulation_arena(simulation_id: str, arena_run_id: str):
+    """Fetch a single saved Domain-Native Arena run."""
+    try:
+        result = get_arena_run(simulation_id, arena_run_id)
+    except ArenaError as exc:
+        status_code = 404 if 'does not exist' in str(exc).lower() else 400
+        return jsonify({"success": False, "error": str(exc)}), status_code
+    if result is None:
+        return jsonify({"success": False, "error": f"Arena run not found: {arena_run_id}"}), 404
+    return jsonify({"success": True, "data": result}), 200
+
+
+@simulation_bp.route('/<simulation_id>/arenas/audit-claim', methods=['POST'])
+def audit_simulation_arena_claim(simulation_id: str):
+    """Live source-citation guard check for a single claim against the simulation's knowledge graph."""
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict):
+        return jsonify({"success": False, "error": "JSON body is required"}), 400
+    storage = current_app.extensions.get('neo4j_storage')
+    if not storage:
+        return jsonify({"success": False, "error": "GraphStorage not initialized"}), 503
+    try:
+        result = audit_war_room_claim(
+            simulation_id,
+            payload.get('statement', ''),
+            storage=storage,
+        )
+    except ArenaError as exc:
         status_code = 404 if 'does not exist' in str(exc).lower() else 400
         return jsonify({"success": False, "error": str(exc)}), status_code
     return jsonify({"success": True, "data": result}), 200
