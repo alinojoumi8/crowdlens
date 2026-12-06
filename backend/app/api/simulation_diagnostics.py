@@ -1,7 +1,7 @@
 """Read-only diagnostics endpoints for completed and running simulations."""
 
+import io
 import json
-import tempfile
 import traceback
 
 from flask import jsonify, request, send_file
@@ -71,13 +71,14 @@ def get_off_track_agents(simulation_id: str):
 def export_run_diagnostics(simulation_id: str):
     try:
         diagnostics = SimulationRunner.get_run_diagnostics(simulation_id)
+        payload = json.dumps(diagnostics, ensure_ascii=False, indent=2).encode('utf-8')
         from ..services.quota_io import charge
-        charge(len(json.dumps(diagnostics, ensure_ascii=False, indent=2).encode('utf-8')))
-        with tempfile.NamedTemporaryFile(
-            mode='w', suffix='.json', delete=False, encoding='utf-8'
-        ) as handle:
-            json.dump(diagnostics, handle, ensure_ascii=False, indent=2)
-            path = handle.name
-        return send_file(path, as_attachment=True, download_name=f"{simulation_id}-diagnostics.json")
+        charge(len(payload))
+        return send_file(
+            io.BytesIO(payload),
+            mimetype='application/json',
+            as_attachment=True,
+            download_name=f"{simulation_id}-diagnostics.json",
+        )
     except Exception as exc:
         return _failure("Failed to export diagnostics", exc)

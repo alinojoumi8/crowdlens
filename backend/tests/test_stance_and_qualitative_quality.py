@@ -296,3 +296,52 @@ def test_react_section_writer_strips_fabricated_tool_result_from_history_and_out
     assert "tool_result" not in output.lower()
     assistant_turns = [m["content"] for m in seen_messages[1] if m["role"] == "assistant"]
     assert assistant_turns and "FAKE_FABRICATED_RESULT" not in assistant_turns[0]
+
+
+@pytest.mark.parametrize(
+    "fact",
+    [
+        "Governor Kathy Hochul supports advancing the $12 peak toll, citing $550M in net revenue.",
+        "The Riders Coalition is supportive of the $12 peak toll to fund subway signals.",
+        "Civic leaders back advancing the $12 peak toll before 2028.",
+        "Transit advocates support a $12 peak toll for downtown congestion relief.",
+    ],
+)
+def test_stance_matches_policy_action_gerunds_and_supportive_phrases(fact):
+    target = {"question": "Will the $12 peak toll survive stakeholder pushback?"}
+    entity = FakeEntity(
+        "Kathy Hochul",
+        related_edges=[{"edge_name": "COMMENTS_ON", "fact": fact, "direction": "outgoing"}],
+    )
+    result = infer_stance(entity, target)
+    assert result["stance"] == "supportive"
+    assert result["sentiment_bias"] > 0
+
+
+def test_stance_ignores_incoming_edges_on_target_entity():
+    target = {"question": "How will stakeholders react to the $12 peak toll?"}
+    mta = FakeEntity(
+        "MTA",
+        etype="TransitAgency",
+        related_edges=[
+            {
+                "edge_name": "COMMENTS_ON",
+                "fact": "The NJ Commuter Alliance opposes the $12 peak toll.",
+                "direction": "incoming",
+            },
+            {
+                "edge_name": "OPPOSES",
+                "fact": "Commercial Delivery opposes the $12 peak toll.",
+                "direction": "incoming",
+            },
+            {
+                "edge_name": "COMMENTS_ON",
+                "fact": "Governor Kathy Hochul supports advancing the $12 peak toll.",
+                "direction": "incoming",
+            },
+        ],
+    )
+    result = infer_stance(mta, target)
+    assert result["stance"] == "neutral"
+    assert result["sentiment_bias"] == 0.0
+    assert result["rationale"] == ""

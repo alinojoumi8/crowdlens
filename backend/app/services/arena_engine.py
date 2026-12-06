@@ -357,16 +357,25 @@ def _load_arena_participants(
                 stance = "neutral"
             prof = profile_map.get(uid) or profile_map.get(name) or {}
             facts = list(graph_index["facts_by_node"].get(uid, []))
+            node_uid = uid
             if not facts:
                 # Try matching node by name
                 for n_uid, n_name, _ in graph_index["node_names"]:
                     if n_name.lower() == name.lower():
+                        node_uid = n_uid
                         facts = list(graph_index["facts_by_node"].get(n_uid, []))
                         break
             if stance == "neutral" and facts:
                 inferred = infer_stance(
                     SimpleNamespace(
-                        related_edges=[{"edge_name": f["relation"], "fact": f["fact"]} for f in facts]
+                        related_edges=[
+                            {
+                                "edge_name": f["relation"],
+                                "fact": f["fact"],
+                                "direction": "outgoing" if f["source_uuid"] == node_uid else "incoming",
+                            }
+                            for f in facts
+                        ]
                     )
                 )
                 if inferred.get("stance") in {"supportive", "opposing", "mixed"}:
@@ -397,7 +406,14 @@ def _load_arena_participants(
             facts = list(graph_index["facts_by_node"].get(uid, []))
             inferred = infer_stance(
                 SimpleNamespace(
-                    related_edges=[{"edge_name": f["relation"], "fact": f["fact"]} for f in facts]
+                    related_edges=[
+                        {
+                            "edge_name": f["relation"],
+                            "fact": f["fact"],
+                            "direction": "outgoing" if f["source_uuid"] == uid else "incoming",
+                        }
+                        for f in facts
+                    ]
                 )
             )
             stance = str(inferred.get("stance") or "neutral").lower()

@@ -167,3 +167,61 @@ def test_evidence_radar_enforces_workspace_isolation(monkeypatch, tmp_path):
                 analyze_missing_evidence(graph_id, storage)
     finally:
         configure_workspace(None)
+
+
+def test_evidence_radar_counts_supports_advancing_comments_on_edges_symmetrically(monkeypatch, tmp_path):
+    _app, storage = _setup_sqlite_app(monkeypatch, tmp_path / "mta_comments")
+    graph_id = storage.import_graph_snapshot({
+        "name": "NYC Peak Toll Review",
+        "nodes": [
+            {"uuid": "mta", "name": "MTA", "labels": ["TransitAgency"]},
+            {"uuid": "hochul", "name": "Kathy Hochul", "labels": ["GovernmentOfficial"]},
+            {"uuid": "riders", "name": "Subway & Bus Riders Coalition", "labels": ["AdvocacyOrganization"]},
+            {"uuid": "nj", "name": "NJ Commuter Alliance", "labels": ["AdvocacyOrganization"]},
+            {"uuid": "delivery", "name": "Commercial Delivery Association", "labels": ["AdvocacyOrganization"]},
+            {"uuid": "guild", "name": "Manhattan Small Business Guild", "labels": ["AdvocacyOrganization"]},
+            {"uuid": "taxi", "name": "NYC Taxi Drivers Union", "labels": ["AdvocacyOrganization"]},
+        ],
+        "edges": [
+            {
+                "source_node_uuid": "hochul", "target_node_uuid": "mta", "name": "COMMENTS_ON",
+                "fact": "Governor Kathy Hochul supports advancing the $12 peak toll, citing $550 million in net revenue.",
+                "provenance": {"filename": "nyc-congestion-pricing.md"},
+            },
+            {
+                "source_node_uuid": "riders", "target_node_uuid": "mta", "name": "COMMENTS_ON",
+                "fact": "The Subway & Bus Riders Coalition supports advancing the $12 peak toll, citing 7% ridership gains.",
+                "provenance": {"filename": "nyc-congestion-pricing.md"},
+            },
+            {
+                "source_node_uuid": "nj", "target_node_uuid": "mta", "name": "COMMENTS_ON",
+                "fact": "The NJ Commuter Alliance opposes the $12 peak toll due to double-tolling.",
+                "provenance": {"filename": "nyc-congestion-pricing.md"},
+            },
+            {
+                "source_node_uuid": "delivery", "target_node_uuid": "mta", "name": "COMMENTS_ON",
+                "fact": "The Commercial Delivery Association opposes the $12 peak toll, warning of truck surcharges.",
+                "provenance": {"filename": "nyc-congestion-pricing.md"},
+            },
+            {
+                "source_node_uuid": "guild", "target_node_uuid": "mta", "name": "COMMENTS_ON",
+                "fact": "The Manhattan Small Business Guild has a neutral or mixed position on the $12 peak toll.",
+                "provenance": {"filename": "nyc-congestion-pricing.md"},
+            },
+            {
+                "source_node_uuid": "taxi", "target_node_uuid": "mta", "name": "COMMENTS_ON",
+                "fact": "The NYC Taxi Drivers Union has a cautious or mixed position on the $12 peak toll.",
+                "provenance": {"filename": "nyc-congestion-pricing.md"},
+            },
+        ],
+    })
+
+    radar = analyze_missing_evidence(
+        graph_id,
+        storage,
+        simulation_requirement="Evaluate stakeholder reactions to advancing the $12 peak toll.",
+    )
+    assert radar["summary"]["stance_balance"] == {"supportive": 2, "opposing": 2, "neutral": 2}
+    spot_ids = {spot["id"] for spot in radar["blind_spots"]}
+    assert "missing_supporting_side" not in spot_ids
+    assert "missing_opposing_side" not in spot_ids

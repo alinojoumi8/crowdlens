@@ -791,9 +791,9 @@ def run_benchmark_pack(pack_id: str, *, work_dir: Optional[str] = None) -> Dict[
             src = edge.get("source_node_uuid")
             tgt = edge.get("target_node_uuid")
             if src:
-                edges_by_uuid.setdefault(src, []).append(rel_rec)
+                edges_by_uuid.setdefault(src, []).append({**rel_rec, "direction": "outgoing"})
             if tgt and tgt != src:
-                edges_by_uuid.setdefault(tgt, []).append(rel_rec)
+                edges_by_uuid.setdefault(tgt, []).append({**rel_rec, "direction": "incoming"})
 
         stance_details = []
         stance_correct = 0
