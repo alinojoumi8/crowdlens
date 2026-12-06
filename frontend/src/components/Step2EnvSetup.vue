@@ -1374,7 +1374,7 @@ const startPrepareSimulation = async () => {
       // Set immediatelyExpected Agent Total（FromprepareInterface return value retrieval）
       if (res.data.expected_entities_count) {
         expectedTotal.value = res.data.expected_entities_count
-        addLog(`FromNeo4jGraph read ${res.data.expected_entities_count} entities`)
+        addLog(`Read ${res.data.expected_entities_count} entities from graph`)
         if (res.data.entity_types && res.data.entity_types.length > 0) {
           addLog(`  └─ Entity Type: ${res.data.entity_types.join(', ')}`)
         }

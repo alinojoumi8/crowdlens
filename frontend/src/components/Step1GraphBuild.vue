@@ -122,7 +122,7 @@
         <div class="card-content">
           <p class="api-note">POST /api/graph/build</p>
           <p class="description">
-            Based on the generated ontology, automatically chunk documents and invoke Neo4j to build knowledge graphs, extract entities and relationships, and form temporal memory and community summaries
+            Based on the generated ontology, automatically chunk documents, extract entities and relationships, persist them to the graph store, and form temporal memory and community summaries
           </p>
 
           <div class="graph-build-controls">
@@ -182,7 +182,7 @@
             <div v-if="hasProfile" class="graph-progress-profile">
               <span>LLM {{ formatDuration(profileDetail.llm_extraction_seconds) }}</span>
               <span>Embed {{ formatDuration(profileDetail.embedding_seconds) }}</span>
-              <span>Neo4j {{ formatDuration(profileDetail.neo4j_write_seconds) }}</span>
+              <span>Graph store {{ formatDuration(profileDetail.neo4j_write_seconds) }}</span>
               <span v-if="profileDetail.cache_hits !== undefined">Cache {{ profileDetail.cache_hits }}/{{ profileDetail.cache_hits + (profileDetail.cache_misses || 0) }}</span>
             </div>
             <div v-if="hasTiming" class="graph-progress-profile">

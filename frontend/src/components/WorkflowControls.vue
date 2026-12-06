@@ -3,7 +3,7 @@
     <template v-if="authorize">
       <p>Provider: <strong>{{ configuration?.provider || 'Loading' }}</strong> · Model: <strong>{{ configuration?.model || 'Loading' }}</strong></p>
       <p v-if="displayedFallback" class="fallback-provider">Backup when rate limited: <strong>{{ displayedFallback.provider }}</strong> · Model: <strong>{{ displayedFallback.model }}</strong>. Backup calls count toward the same limits.</p>
-      <p>Authorize generation for: {{ inputDescription || 'Select the fictional input and describe the scenario first.' }}</p>
+      <p>Authorize generation for: {{ inputDescription || 'Add source documents or links and describe the scenario first.' }}</p>
       <div class="allowance-inputs">
         <label>Maximum requests <input v-model.number="maxRequests" type="number" min="1" max="100000" /></label>
         <label>Maximum minutes <input v-model.number="maxMinutes" type="number" min="1" max="1440" /></label>
@@ -90,7 +90,7 @@ const readableError = code => ({
   quota_provider_changed: 'The provider changed. Ask the administrator to review the saved quota pricing.',
   quota_unmetered_file_descriptor_unsupported: 'This operation cannot use an unmetered storage path. Contact the administrator.',
   secondary_provider_allowance_unsupported: 'Authorization is blocked because optional Jev provider modes are enabled. Turn off JEV_INTERVIEW_MODE, JEV_RERANK_MODE and JEV_EVIDENCE_MODE in the server configuration and restart the server.',
-  remote_embedding_allowance_unsupported: 'Authorization requires local Ollama embeddings. Configure the embedding provider and address on the server, then restart it.',
+  remote_embedding_allowance_unsupported: 'Authorization requires local Ollama embeddings or EMBEDDING_PROVIDER=none. Configure EMBEDDING_PROVIDER on the server, then restart it.',
   budget_cannot_reserve_next_request: 'The total budget must cover prior usage, unresolved reservations and one more request.',
   explicit_spend_budget_required: 'Confirm a total USD budget to renew this workflow.',
   invalid_usd_decimal: 'Use USD amounts with up to six decimal places.',

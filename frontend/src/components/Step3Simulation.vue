@@ -161,6 +161,14 @@
           Domain Arenas
         </button>
         <button
+          v-if="simulationId && !staticDemoMode"
+          type="button"
+          class="action-btn fork-nav"
+          @click="openForkBranch"
+        >
+          Fork &amp; Inject Event
+        </button>
+        <button
           class="action-btn primary"
           aria-describedby="simulation-next-help"
           :disabled="phase !== 2 || isGeneratingReport"
@@ -528,10 +536,16 @@ const props = defineProps({
 const emit = defineEmits(['go-back', 'next-step', 'add-log', 'update-status'])
 
 const router = useRouter()
+const staticDemoMode = isDemoMode(import.meta.env)
 
 const openDomainArenas = () => {
   if (!props.simulationId) return
   router.push({ name: 'SimulationArena', params: { simulationId: props.simulationId } })
+}
+
+const openForkBranch = () => {
+  if (!props.simulationId || staticDemoMode) return
+  router.push({ name: 'BranchCompare', query: { baseline: props.simulationId, fork: '1' } })
 }
 
 // State
@@ -674,19 +688,42 @@ const topicRows = computed(() => {
     .sort((a, b) => b.actions - a.actions)
 })
 
-const exportDiagnostics = () => {
+const triggerJsonDownload = (blob, filename) => {
+  const url = URL.createObjectURL(blob)
+  const link = document.createElement('a')
+  link.href = url
+  link.download = filename
+  document.body.appendChild(link)
+  link.click()
+  link.remove()
+  setTimeout(() => URL.revokeObjectURL(url), 1000)
+}
+
+const exportDiagnostics = async () => {
   if (!props.simulationId) return
-  if (isDemoMode(import.meta.env)) {
+  const filename = `${props.simulationId}-diagnostics.json`
+  if (staticDemoMode) {
     const blob = new Blob([JSON.stringify(diagnostics.value || {}, null, 2)], { type: 'application/json' })
-    const url = URL.createObjectURL(blob)
-    const link = document.createElement('a')
-    link.href = url
-    link.download = `${props.simulationId}-diagnostics.json`
-    link.click()
-    setTimeout(() => URL.revokeObjectURL(url), 1000)
+    triggerJsonDownload(blob, filename)
     return
   }
-  window.open(getDiagnosticsExportUrl(props.simulationId), '_blank')
+  try {
+    startError.value = null
+    const response = await fetch(getDiagnosticsExportUrl(props.simulationId), { credentials: 'same-origin' })
+    if (!response.ok) {
+      let detail = `Export failed (HTTP ${response.status})`
+      try {
+        const body = await response.json()
+        if (body?.error) detail = `Export failed: ${body.error}`
+      } catch { /* non-JSON error body */ }
+      throw new Error(detail)
+    }
+    const blob = await response.blob()
+    triggerJsonDownload(blob, filename)
+  } catch (err) {
+    startError.value = err?.message || 'Failed to export diagnostics JSON.'
+    addLog(`✗ Diagnostics export failed: ${startError.value}`)
+  }
 }
 
 // Methods
@@ -764,7 +801,7 @@ const doStartSimulation = async () => {
 
     const res = await startSimulation(params)
 
-    if (res.success && res.data) {
+    if (res?.success && res.data) {
       if (res.data.force_restarted) {
         addLog('✓ Cleaned old simulation logs and restarted simulation')
       }
@@ -807,6 +844,7 @@ const handleStopSimulation = async () => {
       phase.value = 2
       runStatus.value = { ...runStatus.value, ...res.data, runner_status: 'stopped' }
       stopPolling()
+      fetchRunStatusDetail()
       loadDiagnostics()
       emit('update-status', 'stopped')
     } else {
@@ -977,7 +1015,7 @@ const fetchRunStatus = async () => {
   try {
     const res = await getRunStatus(props.simulationId)
 
-    if (res.success && res.data) {
+    if (res?.success && res.data) {
       const data = res.data
 
       runStatus.value = { ...runStatus.value, ...data }
@@ -1007,6 +1045,7 @@ const fetchRunStatus = async () => {
         addLog(isStopped || isFailed ? `Simulation ${data.runner_status}: ${data.error || 'operator stop'}; partial output retained` : `Simulation rounds ended; activity result: ${data.activity_summary?.activity_outcome || 'unverified'}`)
         phase.value = 2
         stopPolling()
+        fetchRunStatusDetail()
         loadEconomy()
         loadDiagnostics()
       }
@@ -1034,7 +1073,7 @@ const loadDiagnostics = async () => {
   if (!props.simulationId) return
   try {
     const res = await getRunDiagnostics(props.simulationId)
-    if (res.success && res.data) {
+    if (res?.success && res.data) {
       diagnostics.value = res.data
       const quality = res.data.quality_report || {}
       addLog(`Run diagnostics: ${res.data.summary?.actions_count || 0} actions, ${res.data.off_track_agents?.length || 0} off-track agents`)
@@ -1077,7 +1116,7 @@ const fetchRunStatusDetail = async () => {
   try {
     const res = await getRunStatusDetail(props.simulationId)
 
-    if (res.success && res.data) {
+    if (res?.success && res.data) {
       // Use all_actions to get complete action list
       const serverActions = res.data.all_actions || []
       if (res.data.activity_summary) {
@@ -1180,7 +1219,7 @@ const handleNextStep = async () => {
       evidence_only: evidenceOnly.value
     })
 
-    if (res.success && res.data) {
+    if (res?.success && res.data) {
       const reportId = res.data.report_id
       addLog(`✓ Report generation task started: ${reportId}`)
 
@@ -1243,7 +1282,8 @@ onUnmounted(() => {
   flex-direction: column;
   background: #FFFFFF;
   font-family: 'Space Grotesk', 'Noto Sans SC', system-ui, sans-serif;
-  overflow: hidden;
+  overflow-y: auto;
+  overflow-x: hidden;
 }
 .report-option { margin: 0; padding: 8px 16px; font-size: 12px; color: #374151; }
 .origin-label { font-size: 11px; color: #4b5563; }
@@ -1457,6 +1497,17 @@ onUnmounted(() => {
   background: #F2FAF6;
 }
 
+.action-btn.fork-nav {
+  background: #FFF5EF;
+  color: #C2410C;
+  border: 1px solid #FDBA74;
+}
+
+.action-btn.fork-nav:hover:not(:disabled) {
+  background: #FFEDD5;
+  border-color: #FF4500;
+}
+
 /* Ensemble progress card */
 .ensemble-card.active {
   opacity: 1;
@@ -1482,7 +1533,8 @@ onUnmounted(() => {
 
 /* --- Main Content Area --- */
 .main-content-area {
-  flex: 1;
+  flex: 1 0 360px;
+  min-height: 360px;
   overflow-y: auto;
   position: relative;
   background: #FFF;
@@ -1492,12 +1544,14 @@ onUnmounted(() => {
   border-top: 1px solid #EAEAEA;
   background: #FFFFFF;
   padding: 12px 24px;
+  flex-shrink: 0;
 }
 
 .economy-panel {
   border-top: 1px solid #DDE7E3;
   background: #F7FBF9;
   padding: 12px 24px;
+  flex-shrink: 0;
 }
 
 .economy-grid .diagnostic-metric {
@@ -2020,15 +2074,15 @@ onUnmounted(() => {
   margin-right: 6px;
 }
 /* Guided simulation progress */
-.simulation-guide { padding: 16px 24px; border-bottom: 1px solid #e5e7eb; background: #f8fafc; }
+.simulation-guide { padding: 16px 24px; border-bottom: 1px solid #e5e7eb; background: #f8fafc; flex-shrink: 0; }
 .simulation-guide h1 { font-size: 22px; margin: 0 0 8px; text-wrap: balance; }
 .simulation-guide p { font: 14px/1.5 system-ui, sans-serif; margin: 6px 0; color: #475569; }
 .run-summary strong { color: #172b42; }
-.control-bar { height: auto; flex-wrap: wrap; gap: 16px; }
+.control-bar { height: auto; flex-wrap: wrap; gap: 16px; flex-shrink: 0; }
 .status-group, .action-controls { flex-wrap: wrap; min-width: 0; }
-.next-help, .start-error { padding: 10px 24px; margin: 0; font: 14px/1.5 system-ui, sans-serif; color: #475569; }
+.next-help, .start-error { padding: 10px 24px; margin: 0; font: 14px/1.5 system-ui, sans-serif; color: #475569; flex-shrink: 0; }
 .start-error { background: #fff4ed; color: #873e1c; }
-.run-settings { padding: 8px 24px; border-bottom: 1px solid #e5e7eb; }
+.run-settings { padding: 8px 24px; border-bottom: 1px solid #e5e7eb; flex-shrink: 0; }
 .run-settings summary { cursor: pointer; min-height: 40px; line-height: 40px; font-weight: 600; }
 .run-settings .effective-settings { margin: 0; }
 .action-btn, .diagnostics-export-btn { min-height: 44px; }

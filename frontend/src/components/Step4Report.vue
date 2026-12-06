@@ -18,12 +18,14 @@
             <div v-if="isComplete && reportId" class="report-export-actions">
               <a class="report-download"
                  :href="`${reportApiBase}/api/report/${encodeURIComponent(reportId)}/download`"
+                 :download="`${reportId}.md`"
                  @click="handleDownloadReport">
                 Download report (.md)
               </a>
               <a v-if="!staticDemoMode"
                  class="report-download report-download-brief"
-                 :href="`${reportApiBase}/api/report/${encodeURIComponent(reportId)}/export/web-brief`">
+                 :href="`${reportApiBase}/api/report/${encodeURIComponent(reportId)}/export/web-brief`"
+                 :download="`${reportId}-web-brief.html`">
                 Export Interactive Web Brief (.html)
               </a>
             </div>
@@ -41,7 +43,7 @@
             <div v-if="graphFocusSummary" class="forensic-graph-banner" role="status">
               <span>
                 <strong>Graph focus:</strong> {{ graphFocusSummary.label }}
-                · {{ graphFocusSummary.totalMatches }} matching claim(s)
+                · <template v-if="graphFocusSummary.totalMatches > 0">{{ graphFocusSummary.totalMatches }} matching claim(s)</template><template v-else>{{ graphFocusSummary.matchingSectionIndices?.length || 0 }} matching section(s)</template>
               </span>
               <button type="button" class="forensic-banner-clear" @click="emit('clear-graph-focus')">Clear</button>
             </div>
@@ -150,12 +152,14 @@
               :class="{ 
                 'is-active': currentSectionIndex === idx + 1,
                 'is-completed': isSectionCompleted(idx + 1),
-                'is-pending': !isSectionCompleted(idx + 1) && currentSectionIndex !== idx + 1
+                'is-pending': !isSectionCompleted(idx + 1) && currentSectionIndex !== idx + 1,
+                'is-graph-matched': graphMatchedSectionSet.has(idx)
               }"
             >
               <div class="section-header-row" @click="toggleSectionCollapse(idx)" :class="{ 'clickable': isSectionCompleted(idx + 1) }">
                 <span class="section-number">{{ String(idx + 1).padStart(2, '0') }}</span>
                 <h3 class="section-title">{{ section.title }}</h3>
+                <span v-if="graphMatchedSectionSet.has(idx)" class="section-graph-match-tag">Matched in graph</span>
                 <span v-if="section.evidence_cards?.length" class="evidence-count mono">{{ section.evidence_cards.length }} evidence</span>
                 <div v-if="isSectionCompleted(idx + 1)" class="section-actions">
                   <button
@@ -232,7 +236,9 @@
                 <SafeMarkdown
                   v-if="generatedSections[idx + 1]"
                   class="generated-content"
+                  :class="{ 'is-graph-interactive': graphInteractive }"
                   :content="generatedSections[idx + 1]"
+                  @click="handleSectionMarkdownClick($event, section, idx)"
                 />
                 
                 <!-- Loading State -->
@@ -636,12 +642,20 @@
     </div>
 
     <!-- Bottom Console Logs -->
-    <div class="console-logs">
+    <div class="console-logs" :class="{ 'is-collapsed': consoleCollapsed }">
       <div class="log-header">
-        <span class="log-title">CONSOLE OUTPUT</span>
+        <button
+          type="button"
+          class="log-toggle-btn"
+          :aria-expanded="!consoleCollapsed"
+          @click="toggleConsoleLogs"
+        >
+          <span class="log-title">CONSOLE OUTPUT</span>
+          <span class="log-toggle-meta">{{ consoleCollapsed ? 'Show' : 'Hide' }} ({{ consoleLogs.length }})</span>
+        </button>
         <span class="log-id">{{ reportId || 'NO_REPORT' }}</span>
       </div>
-      <div class="log-content" ref="logContent" tabindex="0" role="region" aria-label="System log">
+      <div v-show="!consoleCollapsed" class="log-content" ref="logContent" tabindex="0" role="region" aria-label="System log">
         <div class="log-line" v-for="(log, idx) in consoleLogs" :key="idx">
           <span class="log-msg" :class="getLogLevelClass(log)">{{ log }}</span>
         </div>
@@ -714,12 +728,44 @@ const graphFocusSummary = computed(() => {
 })
 
 const graphMatchedClaimSet = computed(() => new Set(graphFocusSummary.value?.matchingClaimIds || []))
+const graphMatchedSectionSet = computed(() => new Set(graphFocusSummary.value?.matchingSectionIndices || []))
+
+const clearActivePassageHighlight = () => {
+  if (!leftPanel.value) return
+  leftPanel.value.querySelectorAll('.generated-content .is-claim-active').forEach(el => {
+    el.classList.remove('is-claim-active')
+  })
+}
 
 const handleFocusClaim = (claimPayload) => {
+  clearActivePassageHighlight()
   emit('focus-claim', claimPayload)
 }
 
+const handleSectionMarkdownClick = (event, section, sectionIdx) => {
+  if (!props.graphInteractive) return
+  const target = event?.target
+  if (!target || target.closest?.('a, button, input, textarea, select, summary')) return
+  const container = event.currentTarget
+  const block = target.closest?.('p, li, blockquote')
+  if (!block || !container?.contains?.(block)) return
+  const claimText = (block.textContent || '').replace(/\s+/g, ' ').trim()
+  if (!claimText) return
+  const blocks = Array.from(container.querySelectorAll('p, li, blockquote'))
+  const blockIdx = blocks.indexOf(block)
+  if (blockIdx < 0) return
+  clearActivePassageHighlight()
+  block.classList.add('is-claim-active')
+  emit('focus-claim', {
+    claimId: `section:${sectionIdx}:b:${blockIdx}`,
+    claimText,
+    outcome: 'section_passage',
+    sources: Array.isArray(section?.evidence_cards) ? section.evidence_cards : []
+  })
+}
+
 const handleFocusLedgerClaim = (claim, section, sectionIdx, claimIdx) => {
+  clearActivePassageHighlight()
   const linkedSources = (section?.evidence_cards || []).filter(s => claim?.citation_ids?.includes(s.evidence_id))
   emit('focus-claim', {
     claimId: String(claim?.claim_id || `ledger:${sectionIdx}:${claimIdx}`),
@@ -748,6 +794,29 @@ const expandedContent = ref(new Set())
 const expandedLogs = ref(new Set())
 const collapsedSections = ref(new Set())
 const isComplete = ref(false)
+const consoleCollapsed = ref(false)
+const consoleUserToggled = ref(false)
+const toggleConsoleLogs = () => {
+  consoleUserToggled.value = true
+  consoleCollapsed.value = !consoleCollapsed.value
+}
+watch(isComplete, (done) => {
+  if (done && !consoleUserToggled.value) {
+    consoleCollapsed.value = true
+  }
+})
+watch(() => props.activeClaimId, (newClaimId) => {
+  if (!newClaimId) clearActivePassageHighlight()
+})
+watch(graphFocusSummary, (summary) => {
+  if (!summary?.matchingSectionIndices?.length) return
+  let changed = false
+  const next = new Set(collapsedSections.value)
+  for (const idx of summary.matchingSectionIndices) {
+    if (next.delete(idx)) changed = true
+  }
+  if (changed) collapsedSections.value = next
+})
 const reportStatus = ref('pending')
 const reportQuality = ref(null)
 const reportProgress = ref(null)
@@ -2359,8 +2428,9 @@ const resumeFailedReport = async (options = {}) => {
     addLog(`Resuming report from failed section: ${JSON.stringify(options)}`)
     const res = await resumeReport(props.reportId, options)
     if (res.success) {
+      isComplete.value = false
       reportStatus.value = 'generating'
-      emit('update-status', 'generating')
+      emit('update-status', 'processing')
       await refreshReportState()
       startPolling()
     }
@@ -2585,11 +2655,14 @@ const fetchReportSnapshot = async () => {
     ])
 
     if (token !== reportGeneration) return
+    let resolvedStatus = reportStatus.value
     if (reportRes.status === 'fulfilled' && reportRes.value?.success && reportRes.value.data) {
       const report = reportRes.value.data
       reportRevision.value = report.revision || {}
       currentReview.value = report.current_review || null
-      reportStatus.value = report.status || reportStatus.value
+      if (report.status) {
+        resolvedStatus = report.status
+      }
       reportQuality.value = report.quality_score || null
       reportTiming.value = report.timing || reportTiming.value
       evidenceOnlyReport.value = report.evidence_only === true
@@ -2623,15 +2696,6 @@ const fetchReportSnapshot = async () => {
           ...savedSections
         }
       }
-      if (['completed', 'needs_review'].includes(report.status)) {
-        isComplete.value = true
-        currentSectionIndex.value = null
-        emit('update-status', report.status === 'needs_review' || currentReview.value?.requires_review ? 'needs-review' : 'completed')
-      } else if (['failed', 'interrupted'].includes(report.status)) {
-        isComplete.value = false
-        currentSectionIndex.value = null
-        emit('update-status', 'error')
-      }
     }
 
     if (progressRes.status === 'fulfilled' && progressRes.value?.success && progressRes.value.data) {
@@ -2640,20 +2704,37 @@ const fetchReportSnapshot = async () => {
         reportTiming.value = reportProgress.value.timing
       }
       if (reportProgress.value.effective_status) {
-        reportStatus.value = reportProgress.value.effective_status
-      }
-      if (reportProgress.value.is_stale) {
-        emit('update-status', 'stale')
+        resolvedStatus = reportProgress.value.effective_status
       }
     }
-    if (currentReview.value?.requires_review && ['completed', 'needs_review'].includes(reportStatus.value)) {
-      reportStatus.value = 'needs_review'
-      emit('update-status', 'needs-review')
+    if (currentReview.value?.requires_review && ['completed', 'needs_review'].includes(resolvedStatus)) {
+      resolvedStatus = 'needs_review'
     }
-    if (reportProgress.value?.terminal || ['completed', 'needs_review', 'failed', 'interrupted', 'cancelled'].includes(reportStatus.value)) {
+    reportStatus.value = resolvedStatus
+
+    if (['completed', 'needs_review'].includes(resolvedStatus)) {
+      isComplete.value = true
+      currentSectionIndex.value = null
+    } else if (['failed', 'interrupted', 'cancelled', 'generating', 'queued', 'pending'].includes(resolvedStatus)) {
+      isComplete.value = false
+      if (['failed', 'interrupted', 'cancelled'].includes(resolvedStatus)) {
+        currentSectionIndex.value = null
+      }
+    }
+
+    if (reportProgress.value?.is_stale) {
+      emit('update-status', 'stale')
+    } else if (['completed', 'needs_review'].includes(resolvedStatus)) {
+      emit('update-status', resolvedStatus === 'needs_review' || currentReview.value?.requires_review ? 'needs-review' : 'completed')
+    } else if (['generating', 'queued', 'pending'].includes(resolvedStatus)) {
+      emit('update-status', 'processing')
+    } else if (['failed', 'interrupted', 'cancelled'].includes(resolvedStatus)) {
+      emit('update-status', resolvedStatus)
+    }
+
+    if (reportProgress.value?.terminal || ['completed', 'needs_review', 'failed', 'interrupted', 'cancelled'].includes(resolvedStatus)) {
       currentSectionIndex.value = null
       stopPolling()
-      if (['failed', 'interrupted', 'cancelled'].includes(reportStatus.value)) emit('update-status', reportStatus.value)
     }
   } catch (err) {
     console.warn('Failed to fetch report snapshot:', err)
@@ -2787,6 +2868,8 @@ watch(() => props.reportId, (newId) => {
     expandedLogs.value = new Set()
     collapsedSections.value = new Set()
     isComplete.value = false
+    consoleCollapsed.value = false
+    consoleUserToggled.value = false
     reportStatus.value = 'pending'
     reportQuality.value = null
     forecastData.value = null
@@ -2820,11 +2903,13 @@ watch(() => props.reportId, (newId) => {
   background: #F8F9FA;
   font-family: 'Inter', 'Noto Sans SC', system-ui, sans-serif;
   overflow: hidden;
+  container-type: inline-size;
 }
 
 /* Main Split Layout */
 .main-split-layout {
   flex: 1;
+  min-height: 0;
   display: flex;
   overflow: hidden;
 }
@@ -6109,20 +6194,55 @@ watch(() => props.reportId, (newId) => {
 .console-logs {
   background: #000;
   color: #DDD;
-  padding: 16px;
+  padding: 12px 16px;
   font-family: 'JetBrains Mono', monospace;
   border-top: 1px solid #222;
   flex-shrink: 0;
 }
 
+.console-logs.is-collapsed {
+  padding: 8px 16px;
+}
+
 .log-header {
   display: flex;
   justify-content: space-between;
+  align-items: center;
   border-bottom: 1px solid #333;
   padding-bottom: 8px;
   margin-bottom: 8px;
   font-size: 10px;
   color: #666;
+}
+
+.console-logs.is-collapsed .log-header {
+  border-bottom: none;
+  padding-bottom: 0;
+  margin-bottom: 0;
+}
+
+.console-logs .log-toggle-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 28px;
+  padding: 2px 6px;
+  border: 1px solid #333;
+  border-radius: 4px;
+  background: #111;
+  color: #DDD;
+  font-family: inherit;
+  font-size: 10px;
+  cursor: pointer;
+}
+
+.console-logs .log-toggle-btn:hover {
+  border-color: #555;
+  color: #FFF;
+}
+
+.log-toggle-meta {
+  color: #9CA3AF;
 }
 
 .log-title {
@@ -6164,6 +6284,11 @@ watch(() => props.reportId, (newId) => {
 .main-title { text-wrap: balance; }
 .report-panel button { min-height: 44px; }
 .report-panel :is(button, a, summary):focus-visible { outline: 2px solid #c73500; outline-offset: 3px; }
+@container (max-width: 960px) {
+  .main-split-layout { flex-direction: column; overflow-y: auto; }
+  .left-panel.report-style { flex: none; width: 100%; min-width: 0; box-sizing: border-box; overflow: visible; padding: 24px; border-right: none; border-bottom: 1px solid #E5E7EB; }
+  .right-panel { flex: none; overflow: visible; min-width: 0; }
+}
 @media (max-width: 1100px) {
   .main-split-layout { flex-direction: column; overflow-y: auto; }
   .left-panel.report-style { flex: none; width: 100%; min-width: 0; box-sizing: border-box; overflow: visible; padding: 24px; }
@@ -6189,4 +6314,13 @@ watch(() => props.reportId, (newId) => {
 .ledger-graph-btn { margin: 6px 0; padding: 4px 10px; min-height: 32px; border: 1px solid #d1d5db; border-radius: 4px; background: #ffffff; color: #171717; font-size: 0.76rem; font-weight: 600; cursor: pointer; }
 .ledger-graph-btn:hover { border-color: #ff4500; background: #fff5ef; color: #c2410c; }
 .ledger-claim-matched { border-left: 3px solid #ff4500; padding-left: 10px; background: #fff9f5; }
+.report-section-item.is-graph-matched { border-left: 3px solid #ff4500; padding-left: 14px; background: #fffaf7; border-radius: 0 6px 6px 0; }
+.section-graph-match-tag { display: inline-block; padding: 2px 8px; border-radius: 999px; background: #fff5ef; border: 1px solid #fdba74; color: #c2410c; font-size: 11px; font-weight: 700; align-self: center; }
+:deep(.generated-content.is-graph-interactive p),
+:deep(.generated-content.is-graph-interactive li),
+:deep(.generated-content.is-graph-interactive blockquote) { cursor: pointer; border-radius: 4px; transition: background-color 0.15s ease, border-color 0.15s ease; }
+:deep(.generated-content.is-graph-interactive p:hover),
+:deep(.generated-content.is-graph-interactive li:hover),
+:deep(.generated-content.is-graph-interactive blockquote:hover) { background: #fff9f5; }
+:deep(.generated-content .is-claim-active) { border-left: 3px solid #ff4500; padding-left: 10px; background: #fff5ef; border-radius: 0 4px 4px 0; }
 </style>

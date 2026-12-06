@@ -365,9 +365,13 @@ onMounted(() => {
   background: #CCC;
 }
 
-.status-indicator.processing .dot { background: #FF9800; animation: pulse 1s infinite; }
+.status-indicator.processing .dot,
+.status-indicator.generating .dot { background: #FF9800; animation: pulse 1s infinite; }
 .status-indicator.completed .dot { background: #4CAF50; }
-.status-indicator.error .dot { background: #F44336; }
+.status-indicator.error .dot,
+.status-indicator.failed .dot,
+.status-indicator.interrupted .dot,
+.status-indicator.cancelled .dot { background: #F44336; }
 .status-indicator.stale .dot { background: #DC2626; animation: pulse 1s infinite; }
 .status-indicator.needs-review .dot { background: #F59E0B; }
 

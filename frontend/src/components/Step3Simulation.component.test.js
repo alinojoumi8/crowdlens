@@ -3,9 +3,10 @@ import { mount, flushPromises } from '@vue/test-utils'
 import { afterEach, expect, it, vi } from 'vitest'
 import Step3Simulation from './Step3Simulation.vue'
 import SimulationRunView from '../views/SimulationRunView.vue'
-import { runEnsemble, startSimulation, stopSimulation, getRunStatus, getSimulationConfig, getRunStatusDetail } from '../api/simulation'
+import { runEnsemble, startSimulation, stopSimulation, getRunStatus, getSimulationConfig, getRunStatusDetail, getRunDiagnostics, getDiagnosticsExportUrl } from '../api/simulation'
 
-vi.mock('vue-router', () => ({ useRoute:()=>({params:{simulationId:'sim_test'},query:{}}),useRouter: () => ({ push: vi.fn() }) }))
+const mockPush = vi.fn()
+vi.mock('vue-router', () => ({ useRoute:()=>({params:{simulationId:'sim_test'},query:{}}),useRouter: () => ({ push: mockPush }) }))
 vi.mock('../api/graph',()=>({getProject:vi.fn(),getGraphData:vi.fn()}))
 vi.mock('../api/report', () => ({ generateReport: vi.fn() }))
 vi.mock('../api/simulation', () => ({
@@ -211,4 +212,85 @@ it('labels deterministic smoke activation as a test schedule', async () => {
   await flushPromises()
   expect(wrapper.text()).toContain('This tests execution, not realistic activity')
   expect(wrapper.get('.run-summary').text()).not.toContain('run ended')
+})
+
+it('routes to BranchCompare with fork drawer open from Fork & Inject Event button', async () => {
+  getRunStatus.mockResolvedValueOnce({ success: true, data: { runner_status: 'completed' } })
+  wrapper = mount(Step3Simulation, { props: { simulationId: 'sim_test' } })
+  await flushPromises()
+  const forkBtn = wrapper.findAll('button').find(b => b.text().includes('Fork & Inject Event'))
+  expect(forkBtn).toBeDefined()
+  await forkBtn.trigger('click')
+  expect(mockPush).toHaveBeenCalledWith({
+    name: 'BranchCompare',
+    query: { baseline: 'sim_test', fork: '1' }
+  })
+})
+
+it('flushes final run actions when polling transitions to completed', async () => {
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+  getRunStatus.mockResolvedValueOnce({ success: true, data: { runner_status: 'running' } })
+    .mockResolvedValueOnce({ success: true, data: { runner_status: 'completed' } })
+  getRunStatusDetail.mockResolvedValueOnce({ success: true, data: { all_actions: [] } })
+    .mockResolvedValueOnce({
+      success: true,
+      data: {
+        all_actions: [{
+          id: 'act_final',
+          platform: 'twitter',
+          round_num: 2,
+          agent_id: 3,
+          agent_name: 'Commuter Alliance',
+          action_type: 'CREATE_POST',
+          origin: 'model_action',
+          action_args: { content: 'Final round commuter statement.' },
+          timestamp: '2026-12-06T14:06:26Z'
+        }]
+      }
+    })
+  wrapper = mount(Step3Simulation, { props: { simulationId: 'sim_test' } })
+  await flushPromises()
+  await vi.advanceTimersByTimeAsync(2000)
+  await flushPromises()
+  expect(getRunStatusDetail).toHaveBeenCalledTimes(2)
+  expect(wrapper.text()).toContain('Final round commuter statement.')
+})
+
+it('downloads diagnostics JSON via fetch Blob without calling window.open and surfaces HTTP errors', async () => {
+  getRunStatus.mockResolvedValueOnce({ success: true, data: { runner_status: 'completed' } })
+  getRunDiagnostics.mockResolvedValueOnce({
+    success: true,
+    data: { summary: { actions_count: 4, useful_actions_count: 3 }, high_impact_agents: [], off_track_agents: [] }
+  })
+  getDiagnosticsExportUrl.mockReturnValue('/api/simulation/sim_test/diagnostics/export')
+
+  const openSpy = vi.spyOn(window, 'open').mockImplementation(() => null)
+  const createObjectURLSpy = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:mock-url')
+  const revokeObjectURLSpy = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
+  const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
+  const fetchSpy = vi.spyOn(globalThis, 'fetch')
+    .mockResolvedValueOnce({ ok: true, blob: async () => new Blob(['{"ok":true}'], { type: 'application/json' }) })
+    .mockResolvedValueOnce({ ok: false, status: 500, json: async () => ({ error: 'disk_error' }) })
+
+  try {
+    wrapper = mount(Step3Simulation, { props: { simulationId: 'sim_test' } })
+    await flushPromises()
+
+    await wrapper.get('.diagnostics-export-btn').trigger('click')
+    await flushPromises()
+    expect(fetchSpy).toHaveBeenCalledWith('/api/simulation/sim_test/diagnostics/export', { credentials: 'same-origin' })
+    expect(openSpy).not.toHaveBeenCalled()
+    expect(createObjectURLSpy).toHaveBeenCalledTimes(1)
+    expect(clickSpy).toHaveBeenCalledTimes(1)
+
+    await wrapper.get('.diagnostics-export-btn').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('[role="alert"]').text()).toContain('Export failed: disk_error')
+  } finally {
+    openSpy.mockRestore()
+    createObjectURLSpy.mockRestore()
+    revokeObjectURLSpy.mockRestore()
+    clickSpy.mockRestore()
+    fetchSpy.mockRestore()
+  }
 })

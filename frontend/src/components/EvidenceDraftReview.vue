@@ -9,13 +9,37 @@
     <p v-if="!proposal" class="draft-intro">Create a separate proposal for this section using its sources. Your original report is preserved.</p>
     <details v-if="!proposal" class="focused-form summary-selection" :open="summarySelectionRequired">
       <summary>Choose the summary passage for this section</summary>
-      <p>If the summary paraphrases this section, copy its exact passage below (up to 2,000 characters). Only that passage may change; its replacement is limited to 600 characters and must pass source review. Leave blank to use an exact section match when available.</p>
+      <p v-if="summarySelectionRequired">The summary paraphrases this section, so select the exact passage to update below (up to 2,000 characters) before drafting. Only that passage may change; its replacement is limited to 600 characters and must pass source review.</p>
+      <p v-else>If the summary paraphrases this section, copy its exact passage below (up to 2,000 characters). Only that passage may change; its replacement is limited to 600 characters and must pass source review. Leave blank to use an exact section match when available.</p>
       <p v-if="summaryText"><strong>Current summary:</strong> {{ summaryText }}</p>
+      <div v-if="canUseFullSummary || summaryPassageChips.length" class="summary-quick-picks" aria-label="Quick summary passage selection">
+        <button
+          v-if="canUseFullSummary"
+          type="button"
+          class="secondary summary-chip"
+          data-test="use-full-summary"
+          :disabled="busy || !!requestPayload"
+          @click="selectSummaryPassage(summaryText.trim())"
+        >
+          Use full summary
+        </button>
+        <button
+          v-for="(passage, pIdx) in summaryPassageChips"
+          :key="pIdx"
+          type="button"
+          class="secondary summary-chip"
+          data-test="summary-sentence-chip"
+          :disabled="busy || !!requestPayload"
+          @click="selectSummaryPassage(passage)"
+        >
+          {{ passage.length > 90 ? `${passage.slice(0, 87)}…` : passage }}
+        </button>
+      </div>
       <label :for="`${saveHelpId}-summary`">Summary passage to update</label>
       <textarea :id="`${saveHelpId}-summary`" v-model="summarySelection" :disabled="busy || !!requestPayload" maxlength="2000" rows="3" />
-      <p v-if="summarySelectionRequired && !summarySelection">Choose the passage to review before starting this full-section proposal.</p>
+      <p v-if="summarySelectionHint" class="summary-hint" :class="{ 'summary-hint-error': isSummarySelectionInvalid }" role="status">{{ summarySelectionHint }}</p>
     </details>
-    <button v-if="!proposal" data-test="create-proposal" :disabled="busy || (summarySelectionRequired && !summarySelection && !requestPayload)" @click="create">
+    <button v-if="!proposal" data-test="create-proposal" :disabled="!canStartFullDraft" @click="create">
       {{ busy ? 'Starting draft…' : error ? 'Retry request' : 'Draft with sources' }}
     </button>
     <details v-if="!proposal" class="focused-form">
@@ -192,6 +216,57 @@ const summarySelectionRequired = computed(() => {
   const start = props.summaryText.indexOf(props.sectionText)
   return !props.sectionText || start < 0 || props.summaryText.indexOf(props.sectionText, start + 1) >= 0
 })
+const trimmedSummarySelection = computed(() => summarySelection.value.trim())
+const canUseFullSummary = computed(() => {
+  const clean = (props.summaryText || '').trim()
+  return Boolean(clean && clean.length <= 2000)
+})
+const summaryPassageChips = computed(() => {
+  const text = props.summaryText || ''
+  if (!text.trim()) return []
+  const parts = text.split(/(?<=[.!?])\s+|\n+/).map(part => part.trim()).filter(Boolean)
+  const uniqueParts = []
+  const seen = new Set()
+  for (const part of parts) {
+    if (part.length > 2000 || seen.has(part)) continue
+    const first = text.indexOf(part)
+    if (first >= 0 && text.indexOf(part, first + 1) < 0) {
+      seen.add(part)
+      uniqueParts.push(part)
+    }
+  }
+  if (uniqueParts.length <= 1 && canUseFullSummary.value) return []
+  return uniqueParts.slice(0, 8)
+})
+const summarySelectionState = computed(() => {
+  const value = trimmedSummarySelection.value
+  if (!value) return summarySelectionRequired.value ? 'required' : 'optional'
+  if (value.length > 2000) return 'too_long'
+  if (!props.summaryText) return 'valid'
+  const first = props.summaryText.indexOf(value)
+  if (first < 0) return 'not_found'
+  if (props.summaryText.indexOf(value, first + 1) >= 0) return 'ambiguous'
+  return 'valid'
+})
+const isSummarySelectionInvalid = computed(() => ['not_found', 'ambiguous', 'too_long'].includes(summarySelectionState.value))
+const summarySelectionHint = computed(() => {
+  if (summarySelectionState.value === 'required') return 'Choose the passage to review before starting this full-section proposal.'
+  if (summarySelectionState.value === 'not_found') return 'This passage does not appear verbatim in the current summary.'
+  if (summarySelectionState.value === 'ambiguous') return 'This passage appears more than once in the current summary. Include more surrounding text so it matches uniquely.'
+  if (summarySelectionState.value === 'too_long') return 'Selected summary passage must be 2,000 characters or fewer.'
+  if (summarySelectionState.value === 'valid' && props.summaryText) return 'Exact unique summary passage matched.'
+  return ''
+})
+const canStartFullDraft = computed(() => {
+  if (busy.value) return false
+  if (requestPayload.value) return true
+  return summarySelectionState.value === 'optional' || summarySelectionState.value === 'valid'
+})
+const selectSummaryPassage = (passage) => {
+  if (busy.value || requestPayload.value) return
+  summarySelection.value = passage
+  error.value = ''
+}
 let auditRetryRequest = null
 let generation = 0, timer = null, requestKey = null
 const active = computed(() => ['queued', 'running'].includes(proposal.value?.state))
@@ -220,7 +295,7 @@ const remember = () => { try { sessionStorage.setItem(cacheKey(), JSON.stringify
 const stop = () => { clearTimeout(timer); timer = null }
 const message = err => {
   const code = err.response?.data?.error || err.message || 'Request failed'
-  return ({ summary_selection_required: 'Choose the exact summary passage for this section before starting a new proposal.', missing_or_ambiguous_summary_target: 'The selected passage must appear exactly once in the current summary.', audit_checkpoint_changed: 'The saved audit changed. Refresh its status before retrying.', audit_not_recoverable: 'This audit cannot be resumed safely. Start a new proposal.', report_busy: 'Another operation is using this report. Retry when it finishes.', capacity: 'Two drafts are already running. Retry when one finishes.', stale_parent: 'The original report changed. Start a new proposal.', stale_sources: 'The source documents changed. Start a new proposal.', revision_deleted: 'The saved revision was deleted and cannot be restored by retrying.', source_revalidation_unavailable: 'Sources are unavailable. Your proposal is saved; retry saving when the source service is available.' })[code] || words(code)
+  return ({ invalid_summary_selection: 'Select an exact summary passage up to 2,000 characters.', summary_selection_required: 'Choose the exact summary passage for this section before starting a new proposal.', missing_or_ambiguous_summary_target: 'The selected passage must appear exactly once in the current summary.', audit_checkpoint_changed: 'The saved audit changed. Refresh its status before retrying.', audit_not_recoverable: 'This audit cannot be resumed safely. Start a new proposal.', report_busy: 'Another operation is using this report. Retry when it finishes.', capacity: 'Two drafts are already running. Retry when one finishes.', stale_parent: 'The original report changed. Start a new proposal.', stale_sources: 'The source documents changed. Start a new proposal.', revision_deleted: 'The saved revision was deleted and cannot be restored by retrying.', source_revalidation_unavailable: 'Sources are unavailable. Your proposal is saved; retry saving when the source service is available.' })[code] || words(code)
 }
 function schedule(token) {
   stop()
@@ -237,17 +312,29 @@ async function refresh(token = generation) {
 }
 async function create(focused = false) {
   if (busy.value) return
+  if (focused !== true && !canStartFullDraft.value) return
   const token = generation
+  const selectedSummary = trimmedSummarySelection.value
   requestKey ||= crypto.randomUUID()
   requestPayload.value ||= { section_index: props.sectionIndex, request_key: requestKey,
-    ...(focused !== true && summarySelection.value ? { summary_selection: summarySelection.value } : {}),
+    ...(focused !== true && selectedSummary ? { summary_selection: selectedSummary } : {}),
     ...(focused === true ? { focused_correction: { ...correction.value, ...(correctionKind.value === 'wording' ? { kind: 'wording' } : {}) } } : {}) }
   remember(); busy.value = true; error.value = ''
   try {
     const result = await createEvidenceProposal(props.reportId, requestPayload.value)
     if (token !== generation) return
     proposal.value = result.data; remember(); schedule(token); loadSaved(token)
-  } catch (err) { if (token === generation) error.value = message(err) }
+  } catch (err) {
+    if (token === generation) {
+      error.value = message(err)
+      const code = err.response?.data?.error
+      if ((!err.response?.status || err.response.status === 400) && ['invalid_summary_selection', 'missing_or_ambiguous_summary_target', 'summary_selection_required'].includes(code)) {
+        requestPayload.value = null
+        requestKey = null
+        remember()
+      }
+    }
+  }
   finally { if (token === generation) busy.value = false }
 }
 async function accept() {
@@ -350,6 +437,10 @@ button { min-height: 44px; border: 1px solid #254b73; border-radius: 5px; backgr
 button:disabled { opacity: .5; cursor: not-allowed; }
 button:focus-visible, summary:focus-visible, a:focus-visible { outline: 3px solid #d89522; outline-offset: 3px; }
 .secondary { background: white; color: #254b73; }
+.summary-quick-picks { display: flex; flex-wrap: wrap; gap: .45rem; margin: .5rem 0 .7rem; }
+.summary-chip { min-height: 34px; padding: .3rem .65rem; font-size: 12px; line-height: 1.35; text-align: left; }
+.summary-hint { margin: 0 0 .7rem; font-size: 13px; color: #276449; }
+.summary-hint-error { color: #873e1c; }
 .focused-form label { display: block; margin-top: .7rem; }
 .focused-form input, .focused-form textarea { display: block; width: 100%; box-sizing: border-box; font: inherit; padding: .6rem; margin-bottom: .7rem; }
 .review-panel { border: 1px solid #cad6e2; border-radius: 8px; padding: 1.2rem; background: #f6f9fc; }

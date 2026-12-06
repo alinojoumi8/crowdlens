@@ -32,3 +32,16 @@ test('Step5Interaction allows action bar wrapping and prevents horizontal flex o
   assert.doesNotMatch(css, /\.agent-pill\s*\{[^}]*\bwidth:\s*200px/i)
   assert.match(css, /@media\s*\(max-width:\s*1100px\)\s*\{[\s\S]*?\.main-split-layout\s*\{[^}]*flex-direction:\s*column/i)
 })
+
+test('Step4Report stacks split layout via container query and keeps flex height bounded', () => {
+  const css = extractStyle('components/Step4Report.vue')
+  assert.match(css, /\.report-panel\s*\{[^}]*container-type:\s*inline-size/i)
+  assert.match(css, /\.main-split-layout\s*\{[^}]*min-height:\s*0/i)
+  assert.match(css, /@container\s*\(max-width:\s*960px\)\s*\{[\s\S]*?\.main-split-layout\s*\{[^}]*flex-direction:\s*column/i)
+})
+
+test('Step3Simulation keeps the activity feed visible when diagnostics mount after Rounds ended', () => {
+  const css = extractStyle('components/Step3Simulation.vue')
+  assert.match(css, /\.simulation-panel\s*\{[^}]*overflow-y:\s*auto/i)
+  assert.match(css, /\.main-content-area\s*\{[^}]*min-height:\s*360px/i)
+})
