@@ -254,4 +254,85 @@ describe('ArenaView', () => {
     expect(wrapper.text()).toContain('SWITCH')
     wrapper.unmount()
   })
+
+  it('switches to Negotiation & Settlement Arena, submits reservation constraints, and renders convergence chart', async () => {
+    runSimulationArena.mockResolvedValue({
+      success: true,
+      data: {
+        arena_run_id: 'arena_neg_01',
+        simulation_id: 'sim_arena_01',
+        arena_type: 'negotiation_arena',
+        created_at: '2026-12-06T04:40:00Z',
+        issue: 'Evaluate the 18% peak-hour fare hike in 2027.',
+        negotiation_inputs: {
+          claimant_opening_cents: 50000000,
+          claimant_reservation_cents: 30000000,
+          respondent_opening_cents: 15000000,
+          respondent_reservation_cents: 36000000,
+          rounds: 6,
+          deadlock_patience: 2,
+          currency: 'USD',
+        },
+        parties: {
+          claimant: { entity_uuid: 'u1', name: 'City Budget Office', entity_type: 'Organization', stance: 'supportive' },
+          respondent: { entity_uuid: 'u2', name: 'Commuter Union', entity_type: 'Group', stance: 'opposing' },
+          mediator: { entity_uuid: 'u3', name: 'Regional Auditor', entity_type: 'Organization', stance: 'neutral' },
+        },
+        zopa: { exists: true, low_cents: 30000000, high_cents: 36000000, width_cents: 6000000 },
+        outcome: 'settled',
+        settlement_amount_cents: 33000000,
+        final_gap_cents: 0,
+        rounds_completed: 3,
+        deadlock_reason: '',
+        summary: {
+          outcome: 'settled',
+          settlement_amount_cents: 33000000,
+          final_gap_cents: 0,
+          rounds_completed: 3,
+          zopa_exists: true,
+          zopa_width_cents: 6000000,
+          currency: 'USD',
+        },
+        timeline: [
+          { round: 1, claimant_offer_cents: 50000000, respondent_offer_cents: 15000000, gap_cents: 35000000, status: 'negotiating' },
+          { round: 2, claimant_offer_cents: 40000000, respondent_offer_cents: 26000000, gap_cents: 14000000, status: 'negotiating' },
+          { round: 3, claimant_offer_cents: 33000000, respondent_offer_cents: 33000000, gap_cents: 0, status: 'settled' },
+        ],
+        turns: [
+          { turn_id: 'neg_01', round: 1, side: 'claimant', speaker_name: 'City Budget Office', action: 'opening_demand', offer_cents: 50000000, rationale: 'Opens at $500,000.00.', evidence_citations: [] },
+          { turn_id: 'neg_02', round: 3, side: 'mediator', speaker_name: 'Regional Auditor', action: 'accept', offer_cents: 33000000, rationale: 'Parties settle at $330,000.00.', evidence_citations: [] },
+        ],
+        honest_note: 'Deterministic Negotiation & Settlement Arena.',
+      },
+    })
+
+    const wrapper = mount(ArenaView, { props: { simulationId: 'sim_arena_01' } })
+    await flushPromises()
+
+    const tabs = wrapper.findAll('[role="tab"]')
+    expect(tabs).toHaveLength(3)
+    await tabs[2].trigger('click')
+    expect(wrapper.text()).toContain('ZOPA exists')
+
+    await wrapper.get('.run-negotiation-btn').trigger('click')
+    await flushPromises()
+
+    expect(runSimulationArena).toHaveBeenCalledWith('sim_arena_01', {
+      arena_type: 'negotiation_arena',
+      params: {
+        issue: 'Evaluate the 18% peak-hour fare hike in 2027.',
+        claimant_opening_cents: 50000000,
+        claimant_reservation_cents: 30000000,
+        respondent_opening_cents: 15000000,
+        respondent_reservation_cents: 36000000,
+        rounds: 6,
+        deadlock_patience: 2,
+        currency: 'USD',
+      },
+    })
+    expect(wrapper.text()).toContain('SETTLED')
+    expect(wrapper.text()).toContain('$330,000.00')
+    expect(wrapper.findAll('svg.negotiation-svg polyline')).toHaveLength(2)
+    wrapper.unmount()
+  })
 })
