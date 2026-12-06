@@ -261,6 +261,13 @@
               >
                 Compare Branches
               </button>
+              <button
+                type="button"
+                class="modal-branch-btn modal-arena-btn"
+                @click="goToArenas"
+              >
+                Domain Arenas
+              </button>
               <a
                 v-if="selectedProject.project_id"
                 class="modal-bundle-export"
@@ -580,6 +587,12 @@ const goToBranchCompare = () => {
     ? { baseline: meta.parent_simulation_id, branch: selectedProject.value.simulation_id }
     : { baseline: selectedProject.value.simulation_id }
   router.push({ name: 'BranchCompare', query })
+  closeModal()
+}
+
+const goToArenas = () => {
+  if (!selectedProject.value?.simulation_id) return
+  router.push({ name: 'SimulationArena', params: { simulationId: selectedProject.value.simulation_id } })
   closeModal()
 }
 

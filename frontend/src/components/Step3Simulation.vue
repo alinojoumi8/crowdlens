@@ -153,6 +153,14 @@
           <span v-else>Run {{ ensembleRuns }}-seed ensemble</span>
         </button>
         <button
+          v-if="simulationId"
+          type="button"
+          class="action-btn arena-nav"
+          @click="openDomainArenas"
+        >
+          Domain Arenas
+        </button>
+        <button
           class="action-btn primary"
           aria-describedby="simulation-next-help"
           :disabled="phase !== 2 || isGeneratingReport"
@@ -520,6 +528,11 @@ const props = defineProps({
 const emit = defineEmits(['go-back', 'next-step', 'add-log', 'update-status'])
 
 const router = useRouter()
+
+const openDomainArenas = () => {
+  if (!props.simulationId) return
+  router.push({ name: 'SimulationArena', params: { simulationId: props.simulationId } })
+}
 
 // State
 const isGeneratingReport = ref(false)

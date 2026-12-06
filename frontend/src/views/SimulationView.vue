@@ -55,6 +55,7 @@
           :systemLogs="systemLogs"
           @go-back="handleGoBack"
           @next-step="handleNextStep"
+          @open-arenas="handleOpenArenas"
           @add-log="addLog"
           @update-status="updateStatus"
         />
@@ -144,6 +145,11 @@ const handleGoBack = () => {
   } else {
     router.push('/')
   }
+}
+
+const handleOpenArenas = () => {
+  if (!currentSimulationId.value) return
+  router.push({ name: 'SimulationArena', params: { simulationId: currentSimulationId.value } })
 }
 
 const handleNextStep = (params = {}) => {

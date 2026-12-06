@@ -279,3 +279,40 @@ export const compareSimulations = (baselineId, branchId) => {
     params: { baseline_id: baselineId, branch_id: branchId }
   })
 }
+
+/**
+ * List saved Domain-Native Arena runs for a simulation.
+ * @param {string} simulationId
+ */
+export const listSimulationArenas = (simulationId) => {
+  return service.get(`/api/simulation/${encodeURIComponent(simulationId)}/arenas`)
+}
+
+/**
+ * Run a Domain-Native Arena (red_team_war_room or pricing_adoption_lab).
+ * @param {string} simulationId
+ * @param {Object} data - { arena_type, params }
+ */
+export const runSimulationArena = (simulationId, data) => {
+  return service.post(`/api/simulation/${encodeURIComponent(simulationId)}/arenas/run`, data)
+}
+
+/**
+ * Fetch a single saved Domain-Native Arena run.
+ * @param {string} simulationId
+ * @param {string} arenaRunId
+ */
+export const getSimulationArena = (simulationId, arenaRunId) => {
+  return service.get(
+    `/api/simulation/${encodeURIComponent(simulationId)}/arenas/${encodeURIComponent(arenaRunId)}`
+  )
+}
+
+/**
+ * Run a live source-citation check for a claim against the simulation's knowledge graph.
+ * @param {string} simulationId
+ * @param {Object} data - { statement }
+ */
+export const auditArenaClaim = (simulationId, data) => {
+  return service.post(`/api/simulation/${encodeURIComponent(simulationId)}/arenas/audit-claim`, data)
+}

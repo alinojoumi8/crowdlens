@@ -757,6 +757,14 @@
               ← Return graph construction
             </button>
             <button
+              v-if="simulationId"
+              type="button"
+              class="action-btn secondary"
+              @click="$emit('open-arenas')"
+            >
+              Domain Arenas
+            </button>
+            <button
               class="action-btn primary"
               :disabled="phase < 4 || !!economySettingsError"
               @click="handleStartSimulation"
@@ -896,7 +904,7 @@ const props = defineProps({
   systemLogs: Array
 })
 
-const emit = defineEmits(['go-back', 'next-step', 'add-log', 'update-status'])
+const emit = defineEmits(['go-back', 'next-step', 'open-arenas', 'add-log', 'update-status'])
 
 // State
 const phase = ref(0) // 0: Initialization, 1: Generate Personas, 2: Generate Configuration, 3: Complete
