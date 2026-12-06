@@ -78,6 +78,20 @@ export function getGraphQuality(graphId) {
 }
 
 /**
+ * Get pre-run Missing Evidence Radar structural blind spots for a graph
+ * @param {String} graphId - Graph ID
+ * @param {Object} params - { project_id?, requirement? }
+ * @returns {Promise}
+ */
+export function getGraphEvidenceRadar(graphId, params = {}) {
+  return service({
+    url: `/api/graph/${encodeURIComponent(graphId)}/evidence-radar`,
+    method: 'get',
+    params
+  })
+}
+
+/**
  * Benchmark embedding providers against this graph
  * @param {String} graphId - Graph ID
  * @param {Object} data - { providers?, queries?, limit? }

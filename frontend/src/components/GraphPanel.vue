@@ -18,6 +18,18 @@
       <!-- Graph Visualization -->
       <div v-if="graphData" class="graph-view">
         <svg ref="graphSvg" class="graph-svg"></svg>
+
+        <!-- Forensic Claim -> Graph Highlight Banner -->
+        <div v-if="forensicHighlight" class="forensic-focus-banner" role="status">
+          <div class="forensic-focus-text">
+            <span class="forensic-focus-tag">Claim Provenance</span>
+            <span class="forensic-focus-claim">{{ truncateFocus(forensicHighlight.claimText) }}</span>
+            <span class="forensic-focus-counts">
+              {{ forensicHighlight.nodeIds?.length || 0 }} nodes · {{ forensicHighlight.edgeIds?.length || 0 }} edges
+            </span>
+          </div>
+          <button type="button" class="forensic-clear-btn" @click="$emit('clear-highlight')">Clear</button>
+        </div>
         
         <!-- Building/Simulating Hint -->
         <div v-if="currentPhase === 1 || isSimulating" class="graph-building-hint">
@@ -243,10 +255,16 @@ const props = defineProps({
   graphData: Object,
   loading: Boolean,
   currentPhase: Number,
-  isSimulating: Boolean
+  isSimulating: Boolean,
+  forensicHighlight: { type: Object, default: null }
 })
 
-const emit = defineEmits(['refresh', 'toggle-maximize'])
+const emit = defineEmits(['refresh', 'toggle-maximize', 'select-node', 'select-edge', 'clear-highlight'])
+
+const truncateFocus = (text) => {
+  const s = String(text || '').trim()
+  return s.length > 96 ? `${s.slice(0, 93)}...` : s
+}
 
 const graphContainer = ref(null)
 const graphSvg = ref(null)
@@ -319,11 +337,88 @@ const formatDateTime = (dateStr) => {
 const closeDetailPanel = () => {
   selectedItem.value = null
   expandedSelfLoops.value = new Set() // Reset expand state
+  emit('select-node', null)
 }
 
 let currentSimulation = null
 let linkLabelsRef = null
 let linkLabelBgRef = null
+let nodeSelectionRef = null
+let nodeLabelsRef = null
+let linkSelectionRef = null
+let resizeObserver = null
+
+const emitEdgeSelection = (rawData) => {
+  const episodes = Array.isArray(rawData?.episode_ids)
+    ? rawData.episode_ids
+    : Array.isArray(rawData?.episodes)
+      ? rawData.episodes
+      : []
+  emit('select-edge', {
+    type: 'edge',
+    uuid: rawData?.uuid || '',
+    name: rawData?.name || rawData?.fact_type || '',
+    fact: rawData?.fact || '',
+    sourceName: rawData?.source_name || rawData?.source_node_name || '',
+    targetName: rawData?.target_name || rawData?.target_node_name || '',
+    episodeIds: episodes
+  })
+}
+
+const applyForensicHighlight = () => {
+  if (!nodeSelectionRef || !linkSelectionRef) return
+  const hl = props.forensicHighlight
+  if (!hl) {
+    nodeSelectionRef
+      .attr('opacity', 1)
+      .attr('r', 10)
+      .attr('stroke', '#fff')
+      .attr('stroke-width', 2.5)
+    if (nodeLabelsRef) nodeLabelsRef.attr('opacity', 1).attr('font-weight', '500')
+    linkSelectionRef
+      .attr('opacity', 1)
+      .attr('stroke', '#C0C0C0')
+      .attr('stroke-width', 1.5)
+    if (linkLabelsRef) linkLabelsRef.attr('opacity', 1)
+    if (linkLabelBgRef) linkLabelBgRef.attr('opacity', 1)
+    return
+  }
+
+  const nodeSet = new Set(hl.nodeIds || [])
+  const edgeSet = new Set(hl.edgeIds || [])
+  const hasAny = nodeSet.size > 0 || edgeSet.size > 0
+
+  nodeSelectionRef
+    .attr('opacity', d => (!hasAny || nodeSet.has(d.id) ? 1 : 0.18))
+    .attr('r', d => (nodeSet.has(d.id) ? 14 : 9))
+    .attr('stroke', d => (nodeSet.has(d.id) ? '#FF4500' : '#fff'))
+    .attr('stroke-width', d => (nodeSet.has(d.id) ? 4.5 : 2))
+
+  if (nodeLabelsRef) {
+    nodeLabelsRef
+      .attr('opacity', d => (!hasAny || nodeSet.has(d.id) ? 1 : 0.2))
+      .attr('font-weight', d => (nodeSet.has(d.id) ? '700' : '500'))
+  }
+
+  const isEdgeHighlighted = (d) => {
+    const rawUuid = d?.rawData?.uuid
+    if (rawUuid && edgeSet.has(rawUuid)) return true
+    if (d?.rawData?.selfLoopEdges?.some(e => edgeSet.has(e.uuid))) return true
+    return false
+  }
+
+  linkSelectionRef
+    .attr('opacity', d => (!hasAny || isEdgeHighlighted(d) ? 1 : 0.15))
+    .attr('stroke', d => (isEdgeHighlighted(d) ? '#FF4500' : '#C0C0C0'))
+    .attr('stroke-width', d => (isEdgeHighlighted(d) ? 3.2 : 1.5))
+
+  if (linkLabelsRef) {
+    linkLabelsRef.attr('opacity', d => (!hasAny || isEdgeHighlighted(d) ? 1 : 0.15))
+  }
+  if (linkLabelBgRef) {
+    linkLabelBgRef.attr('opacity', d => (!hasAny || isEdgeHighlighted(d) ? 1 : 0.15))
+  }
+}
 
 const renderGraph = () => {
   if (!graphSvg.value || !props.graphData) return
@@ -588,6 +683,7 @@ const renderGraph = () => {
         type: 'edge',
         data: d.rawData
       }
+      emitEdgeSelection(d.rawData)
     })
 
   // Link labels background (white background for clearer text)
@@ -613,6 +709,7 @@ const renderGraph = () => {
         type: 'edge',
         data: d.rawData
       }
+      emitEdgeSelection(d.rawData)
     })
 
   // Link labels
@@ -641,6 +738,7 @@ const renderGraph = () => {
         type: 'edge',
         data: d.rawData
       }
+      emitEdgeSelection(d.rawData)
     })
 
   // Save references for external control of visibility
@@ -713,6 +811,13 @@ const renderGraph = () => {
         entityType: d.type,
         color: getColor(d.type)
       }
+      emit('select-node', {
+        type: 'node',
+        uuid: d.rawData?.uuid || d.id,
+        name: d.rawData?.name || d.name,
+        entityType: d.type,
+        summary: d.rawData?.summary || ''
+      })
     })
     .on('mouseenter', (event, d) => {
       if (!selectedItem.value || selectedItem.value.data?.uuid !== d.rawData.uuid) {
@@ -773,18 +878,39 @@ const renderGraph = () => {
       .attr('y', d => d.y)
   })
 
+  // Save D3 references for live forensic highlighting
+  nodeSelectionRef = node
+  nodeLabelsRef = nodeLabels
+  linkSelectionRef = link
+  applyForensicHighlight()
+
   // Click on blank area to close detail panel
   svg.on('click', () => {
     selectedItem.value = null
-    node.attr('stroke', '#fff').attr('stroke-width', 2.5)
-    linkGroup.selectAll('path').attr('stroke', '#C0C0C0').attr('stroke-width', 1.5)
-    linkLabelBg.attr('fill', 'rgba(255,255,255,0.95)')
-    linkLabels.attr('fill', '#666')
+    emit('select-node', null)
+    if (props.forensicHighlight) {
+      applyForensicHighlight()
+    } else {
+      node.attr('stroke', '#fff').attr('stroke-width', 2.5)
+      linkGroup.selectAll('path').attr('stroke', '#C0C0C0').attr('stroke-width', 1.5)
+      linkLabelBg.attr('fill', 'rgba(255,255,255,0.95)')
+      linkLabels.attr('fill', '#666')
+    }
   })
 }
 
 watch(() => props.graphData, () => {
   nextTick(renderGraph)
+}, { deep: true })
+
+watch(() => props.forensicHighlight, () => {
+  nextTick(() => {
+    if (!nodeSelectionRef && props.graphData?.nodes?.length && graphContainer.value?.clientWidth > 0) {
+      renderGraph()
+    } else {
+      applyForensicHighlight()
+    }
+  })
 }, { deep: true })
 
 // Watch edge label show/hide toggle
@@ -803,10 +929,25 @@ const handleResize = () => {
 
 onMounted(() => {
   window.addEventListener('resize', handleResize)
+  if (typeof ResizeObserver !== 'undefined' && graphContainer.value) {
+    let lastW = graphContainer.value.clientWidth
+    resizeObserver = new ResizeObserver((entries) => {
+      const w = entries[0]?.contentRect?.width || 0
+      if (w > 20 && Math.abs(w - lastW) > 40) {
+        lastW = w
+        nextTick(renderGraph)
+      }
+    })
+    resizeObserver.observe(graphContainer.value)
+  }
 })
 
 onUnmounted(() => {
   window.removeEventListener('resize', handleResize)
+  if (resizeObserver) {
+    resizeObserver.disconnect()
+    resizeObserver = null
+  }
   if (currentSimulation) {
     currentSimulation.stop()
   }
@@ -1419,5 +1560,65 @@ input:checked + .slider:before {
 .episode-tag.small {
   padding: 3px 6px;
   font-size: 9px;
+}
+
+.forensic-focus-banner {
+  position: absolute;
+  top: 56px;
+  left: 16px;
+  right: 16px;
+  z-index: 12;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 12px;
+  border-radius: 8px;
+  background: rgba(255, 245, 239, 0.96);
+  border: 1px solid #FDBA74;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.08);
+}
+
+.forensic-focus-text {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 12px;
+  color: #171717;
+}
+
+.forensic-focus-tag {
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: #FF4500;
+  color: #FFFFFF;
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 10px;
+  font-weight: 700;
+  text-transform: uppercase;
+}
+
+.forensic-focus-claim {
+  font-weight: 600;
+}
+
+.forensic-focus-counts {
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 11px;
+  color: #9A3412;
+}
+
+.forensic-clear-btn {
+  padding: 4px 10px;
+  border: 1px solid #D1D5DB;
+  border-radius: 5px;
+  background: #FFFFFF;
+  color: #171717;
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  flex-shrink: 0;
 }
 </style>
