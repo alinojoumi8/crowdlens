@@ -1017,11 +1017,15 @@ class Neo4jStorage(GraphStorage):
                 if metadata.get(key):
                     require(kind, metadata[key])
             episode_id = str(uuid.uuid4())
+            episode_origin = metadata.get("origin")
+            if episode_origin is None and metadata.get("document_id"):
+                episode_origin = "source_document"
             episode_rows.append({
                 "uuid": episode_id,
                 "graph_id": graph_id,
                 "data": chunk,
                 "created_at": now,
+                "origin": episode_origin,
                 "case_id": metadata.get("case_id"),
                 "case_version_id": metadata.get("version_id") or metadata.get("case_version_id"),
                 "document_id": metadata.get("document_id"),
@@ -1123,6 +1127,7 @@ class Neo4jStorage(GraphStorage):
                             graph_id: row.graph_id,
                             data: row.data,
                             processed: true,
+                            origin: row.origin,
                             created_at: row.created_at,
                             case_id: row.case_id,
                             case_version_id: row.case_version_id,
@@ -1518,9 +1523,12 @@ class Neo4jStorage(GraphStorage):
                     if not episode or not isinstance(episode.get("data"), str):
                         continue
                     excerpt = episode["data"]
+                    ep_origin = episode.get("origin")
+                    if ep_origin is None:
+                        ep_origin = "source_document" if episode.get("document_id") else "unknown"
                     sources.append({
                         "evidence_id": f"episode:{eid}", "episode_id": eid,
-                        "origin": episode.get("origin", "source_document" if episode.get("document_id") else "unknown"),
+                        "origin": ep_origin,
                         "excerpt": excerpt, "source_hash": hashlib.sha256(excerpt.encode()).hexdigest(),
                         "graph_id": graph_id, "case_id": episode.get("case_id"),
                         "case_version_id": episode.get("case_version_id"),

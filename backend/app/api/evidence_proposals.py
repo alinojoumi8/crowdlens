@@ -52,7 +52,10 @@ def body(keys, optional=()):
 
 
 def default_embedder():
-    if Config.EMBEDDING_PROVIDER != 'ollama':
+    provider = (Config.EMBEDDING_PROVIDER or '').strip().lower()
+    if provider == 'none':
+        return None
+    if provider != 'ollama':
         from types import SimpleNamespace
         return SimpleNamespace(provider=Config.EMBEDDING_PROVIDER)
     from ..storage.embedding_service import EmbeddingService

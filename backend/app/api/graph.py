@@ -824,7 +824,8 @@ def build_graph():
 
         # Get configuration
         graph_name = data.get('graph_name', project.name or 'CrowdLens Graph')
-        request_settings = {**(project.graph_build_settings or {}), **data}
+        previous_build_settings = dict(project.graph_build_settings or {})
+        request_settings = {**previous_build_settings, **data}
         build_settings = GraphBuilderService.resolve_build_settings(request_settings)
         chunk_size = build_settings["chunk_size"]
         chunk_overlap = build_settings["chunk_overlap"]
@@ -863,13 +864,26 @@ def build_graph():
         # Get storage in request context (background thread cannot access current_app)
         storage = _get_storage()
         use_existing_graph = bool(incremental_mode and project.graph_id and not force)
-        built_hashes = set(build_settings.get("built_document_hashes") or [])
+        built_hashes = set(previous_build_settings.get("built_document_hashes") or []) if use_existing_graph else set()
         documents_for_build = document_texts
         if use_existing_graph and document_texts:
             documents_for_build = [
                 document for document in document_texts
                 if document.get("hash") not in built_hashes
             ]
+
+        existing_per_document = []
+        if use_existing_graph:
+            if project.case_id and project.case_version_id:
+                existing_version = CaseManager.get_version(project.case_id, project.case_version_id)
+                if existing_version and isinstance(existing_version.build_profile, dict):
+                    raw_existing = existing_version.build_profile.get("per_document")
+                    if isinstance(raw_existing, list):
+                        existing_per_document = [dict(item) for item in raw_existing if isinstance(item, dict)]
+            if not existing_per_document:
+                raw_last = (previous_build_settings.get("last_build_profile") or {}).get("per_document")
+                if isinstance(raw_last, list):
+                    existing_per_document = [dict(item) for item in raw_last if isinstance(item, dict)]
 
         # Create async task
         task_manager = TaskManager()
@@ -946,12 +960,35 @@ def build_graph():
                                 ),
                                 "cache_status": "new" if document.get("hash") not in built_hashes else "reused",
                             })
+                    elif use_existing_graph and document_texts:
+                        chunks = []
                     else:
                         chunks = TextProcessor.split_text(
                             text,
                             chunk_size=chunk_size,
                             overlap=chunk_overlap
                         )
+                if use_existing_graph and existing_per_document:
+                    merged_by_id = {}
+                    merged_order = []
+                    unnamed_entries = []
+                    for item in existing_per_document:
+                        doc_id = item.get("document_id")
+                        if doc_id:
+                            merged_by_id[doc_id] = dict(item)
+                            if doc_id not in merged_order:
+                                merged_order.append(doc_id)
+                        else:
+                            unnamed_entries.append(dict(item))
+                    for item in per_document_profile:
+                        doc_id = item.get("document_id")
+                        if doc_id:
+                            if doc_id not in merged_by_id:
+                                merged_order.append(doc_id)
+                            merged_by_id[doc_id] = dict(item)
+                        else:
+                            unnamed_entries.append(dict(item))
+                    per_document_profile = [merged_by_id[doc_id] for doc_id in merged_order] + unnamed_entries
                 build_profile["chunking_seconds"] = timing.snapshot()["phase_totals"].get("chunking", 0.0)
                 build_profile["per_document"] = per_document_profile
                 total_chunks = len(chunks)

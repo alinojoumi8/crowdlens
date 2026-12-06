@@ -30,7 +30,7 @@ def build_grounding(episodes, graph_id, case_id, case_version_id):
     total_chars = 0
     incomplete = False
     for episode in episodes:
-        if (episode.get('origin', 'source_document') != 'source_document'
+        if (('source_document' if episode.get('origin') is None else episode.get('origin')) != 'source_document'
                 or not case_id or not case_version_id or episode.get('graph_id') != graph_id
                 or episode.get('case_id') != case_id or episode.get('case_version_id') != case_version_id
                 or not episode.get('document_id') or episode.get('page') != 1):

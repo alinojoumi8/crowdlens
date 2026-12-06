@@ -930,12 +930,15 @@ class SqliteGraphStorage(GraphStorage):
                 if metadata.get(key):
                     require(kind, metadata[key])
             episode_id = str(uuid.uuid4())
+            episode_origin = metadata.get("origin")
+            if episode_origin is None and metadata.get("document_id"):
+                episode_origin = "source_document"
             episode_rows.append({
                 "uuid": episode_id,
                 "graph_id": graph_id,
                 "data": chunk,
                 "created_at": now,
-                "origin": metadata.get("origin"),
+                "origin": episode_origin,
                 "case_id": metadata.get("case_id"),
                 "case_version_id": metadata.get("version_id") or metadata.get("case_version_id"),
                 "document_id": metadata.get("document_id"),
@@ -1352,7 +1355,7 @@ class SqliteGraphStorage(GraphStorage):
                 SELECT * FROM episodes
                 WHERE graph_id = ? AND case_id = ? AND case_version_id = ?
                   AND document_id IS NOT NULL
-                ORDER BY document_id, page, chunk_index, uuid
+                ORDER BY document_id, page IS NULL, page, chunk_index, uuid
                 LIMIT 2001
                 """,
                 (graph_id, case_id, case_version_id),
@@ -1478,10 +1481,13 @@ class SqliteGraphStorage(GraphStorage):
                         if not episode or not isinstance(episode.get("data"), str):
                             continue
                         excerpt = episode["data"]
+                        ep_origin = episode.get("origin")
+                        if ep_origin is None:
+                            ep_origin = "source_document" if episode.get("document_id") else "unknown"
                         sources.append({
                             "evidence_id": f"episode:{eid}",
                             "episode_id": eid,
-                            "origin": episode.get("origin") or ("source_document" if episode.get("document_id") else "unknown"),
+                            "origin": ep_origin,
                             "excerpt": excerpt,
                             "source_hash": hashlib.sha256(excerpt.encode()).hexdigest(),
                             "graph_id": graph_id,
@@ -1905,6 +1911,9 @@ class SqliteGraphStorage(GraphStorage):
                 new_ep_id = str(uuid.uuid4())
                 if old_ep_id:
                     episode_uuid_map[old_ep_id] = new_ep_id
+                ep_origin = ep.get("origin")
+                if ep_origin is None and ep.get("document_id"):
+                    ep_origin = "source_document"
                 conn.execute(
                     """
                     INSERT INTO episodes (
@@ -1918,7 +1927,7 @@ class SqliteGraphStorage(GraphStorage):
                         graph_id,
                         str(ep.get("data") or ""),
                         1 if ep.get("processed", True) else 0,
-                        ep.get("origin"),
+                        ep_origin,
                         ep.get("case_id"),
                         ep.get("case_version_id"),
                         ep.get("document_id"),
@@ -2048,12 +2057,15 @@ class SqliteGraphStorage(GraphStorage):
 
     @staticmethod
     def _row_to_episode_dict(row: sqlite3.Row) -> Dict[str, Any]:
+        origin = row["origin"]
+        if origin is None and row["document_id"]:
+            origin = "source_document"
         return {
             "uuid": row["uuid"],
             "graph_id": row["graph_id"],
             "data": row["data"],
             "processed": bool(row["processed"]),
-            "origin": row["origin"],
+            "origin": origin,
             "case_id": row["case_id"],
             "case_version_id": row["case_version_id"],
             "document_id": row["document_id"],
