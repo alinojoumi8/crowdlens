@@ -216,6 +216,11 @@ class OasisProfileGenerator:
         "mediaoutlet", "company", "institution", "group", "community"
     ]
     
+    # Compact persona word target and batching limits
+    MAX_PERSONA_WORDS = 180
+    DEFAULT_BATCH_SIZE = 8
+    MAX_BATCH_SIZE = 10
+
     def __init__(
         self,
         api_key: Optional[str] = None,
@@ -273,14 +278,15 @@ class OasisProfileGenerator:
         stance_directive = self._build_stance_directive(name, role, stance_info)
 
         if use_llm:
-            # Use LLM to generate detailed persona
+            # Use LLM to generate concise grounded persona
             profile_data = self._generate_profile_with_llm(
                 entity_name=name,
                 entity_type=entity_type,
                 entity_summary=entity.summary,
                 entity_attributes=entity.attributes,
                 context=context,
-                stance_directive=stance_directive
+                stance_directive=stance_directive,
+                apply_forecast=False,
             )
         else:
             # Use rules to generate basic persona
@@ -291,12 +297,26 @@ class OasisProfileGenerator:
                 entity_attributes=entity.attributes
             )
 
-        # Overwrite the generic forecast fields with stance- and role-aware text so
-        # the agent's system prompt clearly states who it is and where it stands.
+        # Apply stance first so the prepended forecast clause reflects grounded stance,
+        # then attach/prepend forecast fields so CAMEL prompt truncation never drops them.
         profile_data = self._apply_stance_fields(
             profile_data, name, entity_type, entity.summary, stance_info, role
         )
+        profile_data = self._apply_forecast_profile_fields(
+            profile_data, name, entity_type, entity.summary
+        )
 
+        return self._build_agent_profile(entity, user_id, user_name, profile_data)
+
+    def _build_agent_profile(
+        self,
+        entity: EntityNode,
+        user_id: int,
+        user_name: str,
+        profile_data: Dict[str, Any],
+    ) -> OasisAgentProfile:
+        entity_type = entity.get_entity_type() or "Entity"
+        name = entity.name
         return OasisAgentProfile(
             user_id=user_id,
             user_name=user_name,
@@ -507,10 +527,11 @@ class OasisProfileGenerator:
         entity_summary: str,
         entity_attributes: Dict[str, Any],
         context: str,
-        stance_directive: str = ""
+        stance_directive: str = "",
+        apply_forecast: bool = True,
     ) -> Dict[str, Any]:
         """
-        Use LLM to generate very detailed persona
+        Use LLM to generate concise grounded persona
 
         Based on entity type:
         - Individual entities: generate specific character profiles
@@ -548,7 +569,7 @@ class OasisProfileGenerator:
                     ],
                     response_format={"type": "json_object"},
                     temperature=0.7 - (attempt * 0.1),
-                    max_tokens=8192,
+                    max_tokens=2048,
                 )
 
                 # Try to parse JSON
@@ -561,7 +582,9 @@ class OasisProfileGenerator:
                     if "persona" not in result or not result["persona"]:
                         result["persona"] = entity_summary or f"{entity_name} is a {entity_type}."
 
-                    return self._apply_forecast_profile_fields(result, entity_name, entity_type, entity_summary)
+                    if apply_forecast:
+                        return self._apply_forecast_profile_fields(result, entity_name, entity_type, entity_summary)
+                    return result
 
                 except json.JSONDecodeError as je:
                     logger.warning(f"JSON parsing failed (attempt {attempt+1}): {str(je)[:80]}")
@@ -570,11 +593,13 @@ class OasisProfileGenerator:
                     result = self._try_fix_json(content, entity_name, entity_type, entity_summary)
                     if result.get("_fixed"):
                         del result["_fixed"]
-                        return self._apply_forecast_profile_fields(result, entity_name, entity_type, entity_summary)
+                        if apply_forecast:
+                            return self._apply_forecast_profile_fields(result, entity_name, entity_type, entity_summary)
+                        return result
 
                     last_error = je
 
-            except OwnershipLost:
+            except (OwnershipLost, WorkflowHalt):
                 # The run was stopped or hit its limit; retrying or a fallback persona is wrong.
                 raise
             except Exception as e:
@@ -584,9 +609,12 @@ class OasisProfileGenerator:
                 time.sleep(1 * (attempt + 1))  # Exponential backoff
 
         logger.warning(f"LLM persona generation failed ({max_attempts} attempts): {last_error}, using rule-based generation")
-        return self._apply_forecast_profile_fields(self._generate_profile_rule_based(
+        fallback = self._generate_profile_rule_based(
             entity_name, entity_type, entity_summary, entity_attributes
-        ), entity_name, entity_type, entity_summary)
+        )
+        if apply_forecast:
+            return self._apply_forecast_profile_fields(fallback, entity_name, entity_type, entity_summary)
+        return fallback
     
     def _fix_truncated_json(self, content: str) -> str:
         """Fix truncated JSON (output truncated by max_tokens limit)"""
@@ -680,8 +708,8 @@ class OasisProfileGenerator:
     def _get_system_prompt(self, is_individual: bool) -> str:
         """Get system prompt"""
         base_prompt = (
-            "You are an expert in generating simulation personas for probabilistic forecasting. "
-            "Generate detailed, realistic personas that maximize restoration of existing reality and support forecast reasoning. "
+            "You are an expert in generating concise, grounded simulation personas for probabilistic forecasting. "
+            "Keep each persona tightly focused (120-180 words) on real stance, incentives, constraints, and speaking style. "
             "Must return valid JSON format with all string values containing no unescaped newlines. Use English."
         )
         return base_prompt
@@ -804,6 +832,20 @@ The persona must not generate generic welcome posts. All public actions should r
             profile_data["persona"] = f"{public_line} {persona}"
         return profile_data
 
+    @classmethod
+    def _truncate_words(cls, text: str, max_words: int = 180) -> str:
+        """Normalize whitespace and cap generated persona prose to max_words."""
+        cleaned = " ".join(str(text or "").split())
+        if not cleaned or max_words <= 0:
+            return cleaned
+        words = cleaned.split(" ")
+        if len(words) <= max_words:
+            return cleaned
+        truncated = " ".join(words[:max_words]).rstrip(" ,;:-")
+        if truncated and truncated[-1] not in ".!?":
+            truncated += "."
+        return truncated
+
     def _apply_forecast_profile_fields(
         self,
         profile_data: Dict[str, Any],
@@ -825,16 +867,17 @@ The persona must not generate generic welcome posts. All public actions should r
         profile_data.setdefault("risk_tolerance", "medium")
 
         forecast_clause = (
-            f" Forecast role: {profile_data['forecast_role']}. "
+            f"Forecast role: {profile_data['forecast_role']}. "
             f"Private beliefs: {profile_data['private_beliefs']} "
             f"Public position: {profile_data['public_position']} "
             f"Goals: {profile_data['goals']} Constraints: {profile_data['constraints']} "
             f"Decision rules: {profile_data['decision_rules']} "
             "Never produce generic greetings; every action should add forecast signal."
         )
-        persona = profile_data.get("persona") or entity_summary or f"{entity_name} is a {entity_type}."
+        persona = (profile_data.get("persona") or entity_summary or f"{entity_name} is a {entity_type}.").strip()
         if "Forecast role:" not in persona:
-            profile_data["persona"] = f"{persona} {forecast_clause}"
+            compact_persona = self._truncate_words(persona, self.MAX_PERSONA_WORDS)
+            profile_data["persona"] = f"{forecast_clause} {compact_persona}".strip()
         return profile_data
     
     def _build_individual_persona_prompt(
@@ -846,12 +889,12 @@ The persona must not generate generic welcome posts. All public actions should r
         context: str,
         stance_directive: str = ""
     ) -> str:
-        """Build detailed persona prompt for individual entities"""
+        """Build concise grounded persona prompt for individual entities"""
 
         attrs_str = json.dumps(entity_attributes, ensure_ascii=False) if entity_attributes else "None"
-        context_str = context[:3000] if context else "No additional context"
+        context_str = context[:2000] if context else "No additional context"
 
-        return f"""Generate a detailed social media user persona for the entity, maximizing restoration of existing reality.
+        return f"""Generate a concise, grounded social media user persona for the entity based strictly on the provided evidence.
 
 Entity Name: {entity_name}
 Entity Type: {entity_type}
@@ -865,27 +908,23 @@ Context Information:
 
 Please generate JSON containing the following fields:
 
-1. bio: Social media bio, 200 characters
-2. persona: Detailed persona description (2000 words of pure text), must include:
-   - Basic information (age, profession, educational background, location)
-   - Personal background (important experiences, event associations, social relationships)
-   - Personality traits (MBTI type, core personality, emotional expression)
-   - Social media behavior (posting frequency, content preferences, interaction style, language characteristics)
-   - Positions and views (attitudes toward topics, content that may provoke/touch emotions)
-   - Unique features (catchphrases, special experiences, personal interests)
-   - Personal memories (important part of persona, introduce this individual's association with events and their existing actions/reactions in events)
-3. age: Age as number (must be integer)
-4. gender: Gender, must be in English: "male" or "female"
+1. bio: Social media bio, up to 180 characters
+2. persona: Concise grounded persona description (120-180 words of pure text; never exceed 180 words), covering:
+   - Role & grounded stance on the forecast question
+   - Core incentives, priorities, and practical constraints
+   - Speaking style, tone, and social media interaction habits
+   - Key source-backed facts or past actions tied to this entity
+3. age: Age as integer
+4. gender: Gender in English: "male" or "female"
 5. mbti: MBTI type (e.g., INTJ, ENFP)
 6. country: Country (use English, e.g., "US")
 7. profession: Profession
-8. interested_topics: Array of interested topics
+8. interested_topics: Array of 3-5 interested topics
 
 Important:
-- All field values must be strings or numbers, do not use newlines
-- persona must be a coherent text description
-- Use English
-- Content must be consistent with entity information
+- All field values must be strings, numbers, or arrays without unescaped newlines
+- persona MUST be concise (120-180 words) and coherent
+- Use English and stay consistent with entity information
 - age must be a valid integer, gender must be "male" or "female"
 """
 
@@ -898,12 +937,12 @@ Important:
         context: str,
         stance_directive: str = ""
     ) -> str:
-        """Build detailed persona prompt for group/institutional entities"""
+        """Build concise grounded persona prompt for group/institutional entities"""
 
         attrs_str = json.dumps(entity_attributes, ensure_ascii=False) if entity_attributes else "None"
-        context_str = context[:3000] if context else "No additional context"
+        context_str = context[:2000] if context else "No additional context"
 
-        return f"""Generate detailed social media account profile for institutional/group entity, maximizing restoration of existing reality.
+        return f"""Generate a concise, grounded social media account profile for the institutional/group entity based strictly on the provided evidence.
 
 Entity Name: {entity_name}
 Entity Type: {entity_type}
@@ -917,25 +956,22 @@ Context Information:
 
 Please generate JSON containing the following fields:
 
-1. bio: Official account bio, 200 characters, professional and appropriate
-2. persona: Detailed account profile description (2000 words of pure text), must include:
-   - Basic institutional information (official name, organizational nature, founding background, main functions)
-   - Account positioning (account type, target audience, core functions)
-   - Speaking style (language characteristics, common expressions, taboo topics)
-   - Content publishing characteristics (content types, publishing frequency, active time periods)
-   - Position and attitude (official stance on core topics, handling of controversies)
-   - Special notes (group profiles represented, operational habits)
-   - Institutional memories (important part of institutional persona, introduce this institution's association with events and their existing actions/reactions in events)
+1. bio: Official account bio, up to 180 characters, professional and grounded
+2. persona: Concise grounded institutional persona (120-180 words of pure text; never exceed 180 words), covering:
+   - Institutional mandate, constituency, and grounded stance
+   - Core incentives, policy/commercial priorities, and operational or regulatory constraints
+   - Public speaking style, messaging habits, and response triggers
+   - Key source-backed facts or prior positions tied to this institution
 3. age: Fixed at 30 (virtual age of institutional account)
 4. gender: Fixed at "other" (institutional account uses other to denote non-individual)
-5. mbti: MBTI type used to describe account style, e.g., ISTJ represents rigorous conservative
+5. mbti: MBTI type used to describe account style, e.g., ISTJ
 6. country: Country (use English, e.g., "US")
 7. profession: Institutional function description
-8. interested_topics: Array of focus areas
+8. interested_topics: Array of 3-5 focus areas
 
 Important:
-- All field values must be strings or numbers, no null values allowed
-- persona must be a coherent text description, do not use newlines
+- All field values must be strings, numbers, or arrays; no null values and no unescaped newlines
+- persona MUST be concise (120-180 words) and coherent
 - Use English
 - age must be integer 30, gender must be string "other"
 - Institutional account speech must match its identity positioning"""
@@ -1017,6 +1053,286 @@ Important:
         """Set knowledge graph ID for knowledge graph search"""
         self.graph_id = graph_id
     
+    @workflow_stage('profiles')
+    def _generate_profiles_chunk_with_llm(
+        self,
+        chunk_specs: List[Dict[str, Any]],
+    ) -> Dict[int, Dict[str, Any]]:
+        """Generate a batch of 1-10 concise grounded personas in one chat_json call."""
+        if self.client is None:
+            if not self.api_key:
+                raise ValueError("LLM_API_KEY not configured")
+            self.client = LLMClient(
+                api_key=self.api_key, base_url=self.base_url, model=self.model_name
+            )
+
+        compact_entities = []
+        for spec in chunk_specs:
+            compact_entities.append({
+                "entity_index": spec["entity_index"],
+                "name": spec["name"],
+                "entity_type": spec["entity_type"],
+                "is_group": not spec["is_individual"],
+                "role": spec["role"],
+                "stance": spec["stance_info"].get("stance", "neutral"),
+                "stance_rationale": spec["stance_info"].get("rationale", ""),
+                "summary": (spec["summary"] or "")[:300],
+                "context": (spec["context"] or "")[:600],
+            })
+
+        system_prompt = (
+            "You are an expert in generating concise, grounded simulation personas for probabilistic forecasting. "
+            "Return ONLY valid JSON with key 'profiles' containing one entry per input entity_index. "
+            "Each persona must be 120-180 words of grounded prose covering stance, incentives, constraints, and speaking style. "
+            "Do not use unescaped newlines inside string values. Use English."
+        )
+        user_prompt = (
+            f"Forecast Controls:\n{domain_guidance_for_forecast(self.forecast_settings)}\n\n"
+            f"Generate concise personas (120-180 words each; never exceed 180 words) for ALL {len(compact_entities)} entities below.\n"
+            "For any entity with stance != 'neutral', its bio, persona, private_beliefs, public_position, and goals MUST reflect that stance.\n"
+            "For institutional/group entities (is_group=true), use age=30 and gender='other'.\n"
+            "For individual entities (is_group=false), use an integer age and gender 'male' or 'female'.\n\n"
+            "Return JSON in this exact structure:\n"
+            '{"profiles": [{"entity_index": 0, "name": "...", "bio": "<=180 chars", '
+            '"persona": "120-180 words of concise grounded prose", "age": 35, "gender": "male|female|other", '
+            '"mbti": "INTJ", "country": "US", "profession": "...", "interested_topics": ["..."], '
+            '"forecast_role": "...", "private_beliefs": "...", "public_position": "...", '
+            '"goals": "...", "constraints": "...", "known_facts": "...", "unknowns": "...", '
+            '"decision_rules": "...", "risk_tolerance": "low|medium|high"}]}\n\n'
+            f"ENTITIES:\n{json.dumps(compact_entities, ensure_ascii=False)}"
+        )
+
+        payload = self.client.chat_json(
+            messages=[
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": user_prompt},
+            ],
+            temperature=0.5,
+            max_tokens=6144,
+        )
+        raw_profiles = payload.get("profiles") if isinstance(payload, dict) else None
+        if not isinstance(raw_profiles, list):
+            raise ValueError("Batch profile response missing 'profiles' list")
+
+        by_index: Dict[int, Dict[str, Any]] = {}
+        name_to_index = {spec["name"].strip().lower(): spec["entity_index"] for spec in chunk_specs}
+        valid_indices = {spec["entity_index"] for spec in chunk_specs}
+
+        for pos, item in enumerate(raw_profiles):
+            if not isinstance(item, dict):
+                continue
+            matched_idx = None
+            raw_idx = item.get("entity_index", item.get("index"))
+            if raw_idx is not None:
+                try:
+                    candidate = int(raw_idx)
+                    if candidate in valid_indices:
+                        matched_idx = candidate
+                except (TypeError, ValueError):
+                    matched_idx = None
+            if matched_idx is None:
+                item_name = str(item.get("name") or "").strip().lower()
+                if item_name and item_name in name_to_index:
+                    matched_idx = name_to_index[item_name]
+            if matched_idx is None and pos < len(chunk_specs):
+                fallback_idx = chunk_specs[pos]["entity_index"]
+                if fallback_idx not in by_index:
+                    matched_idx = fallback_idx
+            if matched_idx is not None and matched_idx not in by_index:
+                by_index[matched_idx] = dict(item)
+
+        return by_index
+
+    def generate_profiles_batch(
+        self,
+        entities: List[EntityNode],
+        start_user_id: int = 0,
+        use_llm: bool = True,
+        batch_size: int = DEFAULT_BATCH_SIZE,
+        progress_callback: Optional[callable] = None,
+        graph_id: Optional[str] = None,
+        parallel_count: int = 3,
+        realtime_output_path: Optional[str] = None,
+        output_platform: str = "reddit",
+    ) -> List[OasisAgentProfile]:
+        """
+        Generate agent profiles in batches (up to 8-10 entities per chat_json call),
+        with safe per-entity fallback if batch JSON fails or misses any entity.
+        """
+        import concurrent.futures
+        from threading import Lock
+
+        if graph_id:
+            self.graph_id = graph_id
+
+        total = len(entities)
+        if total == 0:
+            return []
+
+        profiles: List[Optional[OasisAgentProfile]] = [None] * total
+        completed_count = [0]
+        lock = Lock()
+
+        @fenced
+        def save_profiles_realtime():
+            if not realtime_output_path:
+                return
+            with lock:
+                existing_profiles = [p for p in profiles if p is not None]
+                if not existing_profiles:
+                    return
+                try:
+                    if output_platform == "reddit":
+                        profiles_data = [p.to_reddit_format() for p in existing_profiles]
+                        with open(realtime_output_path, 'w', encoding='utf-8') as f:
+                            json.dump(profiles_data, f, ensure_ascii=False, indent=2)
+                    else:
+                        import csv
+                        profiles_data = [p.to_twitter_format() for p in existing_profiles]
+                        if profiles_data:
+                            fieldnames = list(profiles_data[0].keys())
+                            with open(realtime_output_path, 'w', encoding='utf-8', newline='') as f:
+                                writer = csv.DictWriter(f, fieldnames=fieldnames)
+                                writer.writeheader()
+                                writer.writerows(profiles_data)
+                except Exception as e:
+                    logger.warning(f"Real-time profile save failed: {e}")
+
+        if not use_llm:
+            for idx, entity in enumerate(entities):
+                profile = self.generate_profile_from_entity(
+                    entity=entity,
+                    user_id=start_user_id + idx,
+                    use_llm=False,
+                )
+                profiles[idx] = profile
+                completed_count[0] = idx + 1
+                if progress_callback:
+                    entity_type = entity.get_entity_type() or "Entity"
+                    progress_callback(
+                        completed_count[0],
+                        total,
+                        f"Completed {completed_count[0]}/{total}: {entity.name} ({entity_type})",
+                    )
+            save_profiles_realtime()
+            return profiles
+
+        effective_batch = max(1, min(int(batch_size or self.DEFAULT_BATCH_SIZE), self.MAX_BATCH_SIZE))
+        chunks: List[List[tuple]] = [
+            [(idx, entities[idx]) for idx in range(start, min(start + effective_batch, total))]
+            for start in range(0, total, effective_batch)
+        ]
+
+        def process_chunk(chunk_items: List[tuple]) -> List[tuple]:
+            specs = []
+            for idx, entity in chunk_items:
+                entity_type = entity.get_entity_type() or "Entity"
+                stance_info = infer_stance(entity, self.forecast_settings.get("prediction_target"))
+                role = entity_role(entity)
+                specs.append({
+                    "entity_index": idx,
+                    "entity": entity,
+                    "name": entity.name,
+                    "entity_type": entity_type,
+                    "is_individual": self._is_individual_entity(entity_type),
+                    "summary": entity.summary or "",
+                    "context": self._build_entity_context(entity),
+                    "stance_info": stance_info,
+                    "role": role,
+                })
+
+            batch_map: Dict[int, Dict[str, Any]] = {}
+            try:
+                batch_map = self._generate_profiles_chunk_with_llm(specs)
+            except (OwnershipLost, WorkflowHalt):
+                raise
+            except Exception as exc:
+                logger.warning(
+                    "Batched LLM profile generation failed for %s entities (%s); falling back per entity",
+                    len(specs),
+                    str(exc)[:120],
+                )
+                batch_map = {}
+
+            chunk_results: List[tuple] = []
+            for spec in specs:
+                idx = spec["entity_index"]
+                entity = spec["entity"]
+                entity_type = spec["entity_type"]
+                raw = batch_map.get(idx)
+                if isinstance(raw, dict) and (raw.get("persona") or raw.get("bio")):
+                    profile_data = dict(raw)
+                    if not profile_data.get("bio"):
+                        profile_data["bio"] = (
+                            entity.summary[:180] if entity.summary else f"{entity_type}: {entity.name}"
+                        )
+                    if not profile_data.get("persona"):
+                        profile_data["persona"] = entity.summary or f"{entity.name} is a {entity_type}."
+                    profile_data = self._apply_stance_fields(
+                        profile_data,
+                        entity.name,
+                        entity_type,
+                        entity.summary,
+                        spec["stance_info"],
+                        spec["role"],
+                    )
+                    profile_data = self._apply_forecast_profile_fields(
+                        profile_data,
+                        entity.name,
+                        entity_type,
+                        entity.summary,
+                    )
+                    profile = self._build_agent_profile(
+                        entity=entity,
+                        user_id=start_user_id + idx,
+                        user_name=self._generate_username(entity.name),
+                        profile_data=profile_data,
+                    )
+                else:
+                    # Missing or invalid item in batch JSON: safe per-entity fallback
+                    profile = self.generate_profile_from_entity(
+                        entity=entity,
+                        user_id=start_user_id + idx,
+                        use_llm=True,
+                    )
+                chunk_results.append((idx, entity, profile))
+            return chunk_results
+
+        workers = max(1, min(int(parallel_count or 1), len(chunks)))
+        executor = concurrent.futures.ThreadPoolExecutor(max_workers=workers)
+        halted = False
+        try:
+            futures = [
+                executor.submit(copy_context().run, process_chunk, chunk_items)
+                for chunk_items in chunks
+            ]
+            for future in concurrent.futures.as_completed(futures):
+                try:
+                    chunk_results = future.result()
+                except (OwnershipLost, WorkflowHalt):
+                    halted = True
+                    raise
+                for idx, entity, profile in chunk_results:
+                    profiles[idx] = profile
+                    with lock:
+                        completed_count[0] += 1
+                        current = completed_count[0]
+                    save_profiles_realtime()
+                    if progress_callback:
+                        entity_type = entity.get_entity_type() or "Entity"
+                        progress_callback(
+                            current,
+                            total,
+                            f"Completed {current}/{total}: {entity.name} ({entity_type})",
+                        )
+        except (OwnershipLost, WorkflowHalt):
+            halted = True
+            raise
+        finally:
+            executor.shutdown(wait=not halted, cancel_futures=halted)
+
+        return profiles
+
     def generate_profiles_from_entities(
         self,
         entities: List[EntityNode],
@@ -1025,10 +1341,11 @@ Important:
         graph_id: Optional[str] = None,
         parallel_count: int = 5,
         realtime_output_path: Optional[str] = None,
-        output_platform: str = "reddit"
+        output_platform: str = "reddit",
+        batch_size: Optional[int] = None,
     ) -> List[OasisAgentProfile]:
         """
-        Generate Agent Profiles in batch from entities (supports parallel generation)
+        Generate Agent Profiles in batch from entities (supports batched and parallel generation)
 
         Args:
             entities: Entity list
@@ -1038,10 +1355,41 @@ Important:
             parallel_count: Number of parallel generations, default 5
             realtime_output_path: Real-time output file path (if provided, write after each generation)
             output_platform: Output platform format ("reddit" or "twitter")
+            batch_size: Optional batch size (1 disables batching; default batches 8 entities per chat_json call)
 
         Returns:
             List of Agent Profiles
         """
+        if graph_id:
+            self.graph_id = graph_id
+
+        if not use_llm:
+            return self.generate_profiles_batch(
+                entities=entities,
+                use_llm=False,
+                progress_callback=progress_callback,
+                graph_id=graph_id,
+                realtime_output_path=realtime_output_path,
+                output_platform=output_platform,
+            )
+
+        client_supports_batch = self.client is None or hasattr(self.client, "chat_json")
+        use_batch = (
+            (batch_size is not None and batch_size > 1)
+            or (batch_size is None and len(entities) > 1 and client_supports_batch)
+        )
+        if use_batch and client_supports_batch:
+            return self.generate_profiles_batch(
+                entities=entities,
+                use_llm=True,
+                batch_size=batch_size or self.DEFAULT_BATCH_SIZE,
+                progress_callback=progress_callback,
+                graph_id=graph_id,
+                parallel_count=parallel_count,
+                realtime_output_path=realtime_output_path,
+                output_platform=output_platform,
+            )
+
         import concurrent.futures
         from threading import Lock
         
@@ -1312,7 +1660,7 @@ Important:
                 if profile.persona and profile.persona != profile.bio:
                     user_char = f"{profile.bio} {profile.persona}"
                 forecast_char = (
-                    f" Forecast role: {profile.forecast_role}. "
+                    f"Forecast role: {profile.forecast_role}. "
                     f"Private beliefs: {profile.private_beliefs}. "
                     f"Public position: {profile.public_position}. "
                     f"Goals: {profile.goals}. Constraints: {profile.constraints}. "
@@ -1320,7 +1668,7 @@ Important:
                     f"Decision rules: {profile.decision_rules}. Risk tolerance: {profile.risk_tolerance}."
                 )
                 if "Forecast role:" not in user_char:
-                    user_char = f"{user_char} {forecast_char}"
+                    user_char = f"{forecast_char} {user_char}"
                 # Handle newlines (replace with space in CSV)
                 user_char = user_char.replace('\n', ' ').replace('\r', ' ')
 

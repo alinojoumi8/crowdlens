@@ -288,11 +288,41 @@ class SimulationRunner:
     # In-memory run state
     _run_states: Dict[str, SimulationRunState] = {}
     _processes: Dict[str, subprocess.Popen] = {}
+    _fast_stop_events: Dict[str, threading.Event] = {}
     _action_queues: Dict[str, Queue] = {}
     _monitor_threads: Dict[str, threading.Thread] = {}
     _stdout_files: Dict[str, Any] = {}  # Store stdout file handles
     _stderr_files: Dict[str, Any] = {}  # Store stderr file handles
     _repository = None
+
+    @staticmethod
+    def _resolve_runtime_mode(config: Dict[str, Any]) -> str:
+        pred = config.get("prediction_settings") or {}
+        return str(config.get("runtime_mode") or pred.get("runtime_mode") or "").strip().lower()
+
+    @staticmethod
+    def _resolve_report_depth(config: Dict[str, Any]) -> str:
+        pred = config.get("prediction_settings") or {}
+        return str(config.get("report_depth") or pred.get("report_depth") or "").strip().lower()
+
+    @classmethod
+    def _should_use_no_wait(cls, config: Dict[str, Any]) -> bool:
+        return (
+            cls._resolve_runtime_mode(config) == "fast"
+            or cls._resolve_report_depth(config) == "fast"
+            or bool(config.get("disable_interviews"))
+        )
+
+    @classmethod
+    def _should_use_fast_runner(cls, config: Dict[str, Any], platform: str) -> bool:
+        agent_count = len(config.get("agent_configs") or [])
+        economy_enabled = bool((config.get("economy") or {}).get("enabled", False))
+        return (
+            cls._resolve_runtime_mode(config) == "fast"
+            and platform == "twitter"
+            and 0 < agent_count <= 15
+            and not economy_enabled
+        )
 
     @classmethod
     def configure_repository(cls, repository) -> None:
@@ -621,6 +651,24 @@ class SimulationRunner:
             else:
                 cls._graph_memory_enabled[simulation_id] = False
         
+        # Fast in-process runner path for fast-mode Twitter runs with <= 15 agents
+        if cls._should_use_fast_runner(config, platform):
+            try:
+                return cls._start_fast_simulation(
+                    simulation_id=simulation_id,
+                    sim_dir=sim_dir,
+                    config=config,
+                    state=state,
+                    total_rounds=total_rounds,
+                    startup_timing=startup_timing,
+                )
+            except Exception as fast_exc:
+                logger.warning(
+                    "Fast in-process runner initialization failed for %s (%s); falling back to OASIS subprocess",
+                    simulation_id,
+                    fast_exc,
+                )
+
         # Determine which script to run (scripts located in backend/scripts/ directory)
         with startup_timing.time("select_script", label="Select simulation script"):
             # The shared worker emits the structured action/round events consumed
@@ -662,6 +710,9 @@ class SimulationRunner:
             # If max_rounds specified, add to command-line arguments
             if total_rounds > 0:
                 cmd.extend(["--max-rounds", str(total_rounds)])
+
+            if cls._should_use_no_wait(config):
+                cmd.append("--no-wait")
             
             # Create main log file to avoid stdout/stderr pipe buffer overflow
             main_log_path = os.path.join(sim_dir, "simulation.log")
@@ -737,7 +788,12 @@ class SimulationRunner:
                     with owner.runtime.watch_child(owner, process):
                         monitor()
                     tasks = TaskManager()
-                    if state.runner_status == RunnerStatus.COMPLETED:
+                    persisted = cls.get_run_state(simulation_id)
+                    completed = (
+                        state.runner_status == RunnerStatus.COMPLETED
+                        or (persisted is not None and persisted.runner_status == RunnerStatus.COMPLETED)
+                    )
+                    if completed:
                         tasks.complete_task(owner.task_id, {'simulation_id': simulation_id})
                     else:
                         tasks.fail_task(owner.task_id, state.error or state.runner_status.value)
@@ -766,6 +822,106 @@ class SimulationRunner:
             cls._save_run_state(state)
             raise
         
+        return state
+
+    @classmethod
+    def _start_fast_simulation(
+        cls,
+        simulation_id: str,
+        sim_dir: str,
+        config: Dict[str, Any],
+        state: SimulationRunState,
+        total_rounds: int,
+        startup_timing: PhaseTimer,
+    ) -> SimulationRunState:
+        """Run a lightweight in-process Twitter simulation in a background thread."""
+        from .fast_sim_runner import run_fast_twitter_simulation
+
+        stop_event = threading.Event()
+        cls._fast_stop_events[simulation_id] = stop_event
+        cls._action_queues[simulation_id] = Queue()
+
+        state.twitter_running = True
+        state.reddit_running = False
+        state.runner_status = RunnerStatus.RUNNING
+        state.execution = {**(state.execution or {}), "runner_engine": "fast_in_process"}
+        state.timing = {
+            **(state.timing or {}),
+            "startup": startup_timing.complete(metadata={"runner_engine": "fast_in_process"}),
+        }
+        cls._save_run_state(state)
+
+        graph_updater = (
+            GraphMemoryManager.get_updater(simulation_id)
+            if cls._graph_memory_enabled.get(simulation_id, False)
+            else None
+        )
+        owner = current_attempt()
+        context = copy_context()
+
+        def run_in_process():
+            from ..models.task import TaskManager
+            try:
+                run_fast_twitter_simulation(
+                    simulation_dir=sim_dir,
+                    config=config,
+                    max_rounds=total_rounds,
+                    state=state,
+                    save_state=cls._save_run_state,
+                    graph_updater=graph_updater,
+                    stop_event=stop_event,
+                )
+                with TaskManager().runtime.gate():
+                    if stop_event.is_set() and state.runner_status != RunnerStatus.COMPLETED:
+                        state.runner_status = RunnerStatus.STOPPED
+                        state.twitter_running = False
+                        state.completed_at = state.completed_at or datetime.now().isoformat()
+                        cls._save_run_state(state)
+            except WorkflowHalt as exc:
+                from .quota_io import remediation
+                with without_execution_scope(), remediation():
+                    if state.runner_status != RunnerStatus.COMPLETED:
+                        state.runner_status = RunnerStatus.FAILED
+                        state.error = exc.reason
+                        state.twitter_running = False
+                    cls._save_run_state(state)
+            except OwnershipLost:
+                return
+            except Exception as exc:
+                logger.error(f"Fast in-process simulation failed: {simulation_id}, error={exc}")
+                with TaskManager().runtime.gate():
+                    if state.runner_status != RunnerStatus.COMPLETED:
+                        state.runner_status = RunnerStatus.FAILED
+                        state.error = str(exc)
+                        state.twitter_running = False
+                        cls._save_run_state(state)
+            finally:
+                if cls._graph_memory_enabled.get(simulation_id, False):
+                    try:
+                        GraphMemoryManager.stop_updater(
+                            simulation_id, drain=state.runner_status == RunnerStatus.COMPLETED
+                        )
+                    except Exception as exc:
+                        logger.error(f"Failed to stop graph memory updater: {exc}")
+                    cls._graph_memory_enabled.pop(simulation_id, None)
+                cls._fast_stop_events.pop(simulation_id, None)
+                cls._action_queues.pop(simulation_id, None)
+
+        if owner and owner.runtime.get(owner.task_id)['task_type'] == 'simulation_run':
+            def owned_fast_run():
+                from ..models.task import TaskManager
+                run_in_process()
+                tasks = TaskManager()
+                if state.runner_status == RunnerStatus.COMPLETED:
+                    tasks.complete_task(owner.task_id, {'simulation_id': simulation_id})
+                else:
+                    tasks.fail_task(owner.task_id, state.error or state.runner_status.value)
+            worker_thread = owner.runtime.start(owner, owned_fast_run, name='fast-simulation-runner')
+        else:
+            worker_thread = threading.Thread(target=lambda: context.run(run_in_process), daemon=True)
+            worker_thread.start()
+        cls._monitor_threads[simulation_id] = worker_thread
+        logger.info(f"Fast in-process Twitter simulation started: {simulation_id}, rounds={total_rounds}")
         return state
     
     @classmethod
@@ -800,6 +956,16 @@ class SimulationRunner:
                         with TaskManager().runtime.gate(), without_execution_scope():
                             if cls._processes.get(simulation_id) is not process:
                                 return
+                            # Drain any already-written completion events before halting so a
+                            # completed simulation waiting in idle mode is never marked failed.
+                            if os.path.exists(twitter_actions_log):
+                                twitter_position = cls._read_action_log(
+                                    twitter_actions_log, twitter_position, state, "twitter"
+                                )
+                            if os.path.exists(reddit_actions_log):
+                                reddit_position = cls._read_action_log(
+                                    reddit_actions_log, reddit_position, state, "reddit"
+                                )
                             if state.runner_status in {RunnerStatus.STARTING, RunnerStatus.RUNNING, RunnerStatus.PAUSED}:
                                 cls.stop_simulation(simulation_id)
                                 state.error = exc.reason
@@ -1171,7 +1337,8 @@ class SimulationRunner:
             raise ValueError(f"Simulation does not exist: {simulation_id}")
         
         if (state.runner_status not in [RunnerStatus.STARTING, RunnerStatus.RUNNING, RunnerStatus.PAUSED, RunnerStatus.COMPLETED, RunnerStatus.FAILED, RunnerStatus.STOPPED]
-                and simulation_id not in cls._processes):
+                and simulation_id not in cls._processes
+                and simulation_id not in cls._fast_stop_events):
             raise ValueError(f"Simulation not running: {simulation_id}, status={state.runner_status}")
         
         terminal = state.runner_status in {RunnerStatus.COMPLETED, RunnerStatus.FAILED, RunnerStatus.STOPPED}
@@ -1179,6 +1346,10 @@ class SimulationRunner:
             state.runner_status = RunnerStatus.STOPPING
             cls._save_run_state(state)
         
+        fast_stop = cls._fast_stop_events.get(simulation_id)
+        if fast_stop is not None:
+            fast_stop.set()
+
         # Terminate process
         process = cls._processes.get(simulation_id)
         if process and process.poll() is None:
