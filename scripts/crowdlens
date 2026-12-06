@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+BACKEND_DIR="$REPO_ROOT/backend"
+
+export PYTHONPATH="$BACKEND_DIR${PYTHONPATH:+:$PYTHONPATH}"
+
+if [ -x "$BACKEND_DIR/.venv/bin/python" ]; then
+  exec "$BACKEND_DIR/.venv/bin/python" -m app.cli "$@"
+fi
+
+exec uv run --project "$BACKEND_DIR" python -m app.cli "$@"
