@@ -327,6 +327,26 @@ def test_configuration_explains_secondary_provider_blocker(controlled, monkeypat
     assert client.post('/api/execution/authorize', json=terms()).status_code == 201
 
 
+def test_configuration_allows_none_embeddings_and_blocks_remote_embeddings(controlled, monkeypatch):
+    client, ledger, runtime, calls = controlled
+    for name in ('JEV_INTERVIEW_MODE', 'JEV_RERANK_MODE', 'JEV_EVIDENCE_MODE'):
+        monkeypatch.setattr(Config, name, 'off')
+
+    monkeypatch.setattr(Config, 'EMBEDDING_PROVIDER', 'none')
+    monkeypatch.setattr(Config, 'EMBEDDING_BASE_URL', 'https://example.invalid')
+    config_none = client.get('/api/execution/configuration').json['data']
+    assert config_none['authorization_blocker'] is None
+    assert client.post('/api/execution/authorize', json=terms('none-emb')).status_code == 201
+
+    monkeypatch.setattr(Config, 'EMBEDDING_PROVIDER', 'gemini')
+    config_remote = client.get('/api/execution/configuration').json['data']
+    assert config_remote['authorization_blocker'] == 'remote_embedding_allowance_unsupported'
+    blocked = client.post('/api/execution/authorize', json=terms('remote-emb'))
+    assert blocked.status_code == 400
+    assert blocked.json['error'] == 'remote_embedding_allowance_unsupported'
+    assert calls == []
+
+
 def test_http_spend_terms_and_renewal_are_explicit_and_persisted(controlled):
     client, ledger, runtime, calls = controlled
     data = terms('usd')

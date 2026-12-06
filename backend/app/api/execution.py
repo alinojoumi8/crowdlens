@@ -93,8 +93,12 @@ def install_workflow_controls(app):
             return record
 
     def authorization_blocker():
+        embedding_provider = (Config.EMBEDDING_PROVIDER or '').strip().lower()
         embedding_host = urlparse(Config.EMBEDDING_BASE_URL).hostname
-        if Config.EMBEDDING_PROVIDER != 'ollama' or embedding_host not in {'127.0.0.1', 'localhost', '::1', 'host.docker.internal', 'ollama'}:
+        if embedding_provider != 'none' and (
+            embedding_provider != 'ollama'
+            or embedding_host not in {'127.0.0.1', 'localhost', '::1', 'host.docker.internal', 'ollama'}
+        ):
             return 'remote_embedding_allowance_unsupported'
         if any(getattr(Config, name, 'off') != 'off' for name in
                ('JEV_INTERVIEW_MODE', 'JEV_RERANK_MODE', 'JEV_EVIDENCE_MODE')):
