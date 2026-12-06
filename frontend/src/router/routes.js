@@ -20,6 +20,11 @@ export const routes = [
     props: true,
   },
   {
+    path: '/simulation/compare',
+    name: 'BranchCompare',
+    component: () => import('../views/BranchCompareView.vue'),
+  },
+  {
     path: '/simulation/:simulationId',
     name: 'Simulation',
     component: () => import('../views/SimulationView.vue'),

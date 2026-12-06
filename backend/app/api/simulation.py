@@ -19,6 +19,12 @@ from ..services.simulation_runner import SimulationRunner, RunnerStatus
 from ..services.report_agent import ReportManager
 from ..services.forecasting import normalize_forecast_settings
 from ..services.economy import EconomyStore
+from ..services.counterfactual_service import (
+    CounterfactualError,
+    compare_simulations,
+    fork_simulation,
+    list_simulation_branches,
+)
 from ..models.case import normalize_prediction_settings
 from ..utils.logger import get_logger
 from ..models.project import ProjectManager
@@ -36,9 +42,10 @@ def _reject_path_values():
     """simulation_id and platform become file path parts, so refuse path syntax."""
     body = request.get_json(silent=True)
     for source in (request.view_args or {}, request.args, body if isinstance(body, dict) else {}):
-        simulation_id = source.get('simulation_id')
-        if simulation_id is not None and _unsafe_path_part(simulation_id):
-            return jsonify({"success": False, "error": "Invalid simulation id"}), 400
+        for key in ('simulation_id', 'baseline_id', 'branch_id'):
+            candidate = source.get(key)
+            if candidate is not None and _unsafe_path_part(candidate):
+                return jsonify({"success": False, "error": "Invalid simulation id"}), 400
         platform = source.get('platform')
         if platform and platform not in ('twitter', 'reddit', 'parallel'):
             return jsonify({"success": False, "error": "Invalid platform"}), 400
@@ -1001,6 +1008,65 @@ def get_simulation(simulation_id: str):
             "error": str(e),
             "traceback": traceback.format_exc()
         }), 500
+
+
+@simulation_bp.route('/<simulation_id>/fork', methods=['POST'])
+def fork_simulation_branch(simulation_id: str):
+    """Fork a baseline simulation with a counterfactual event injection."""
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict):
+        return jsonify({"success": False, "error": "JSON body is required"}), 400
+    try:
+        result = fork_simulation(
+            simulation_id,
+            branch_label=payload.get('branch_label', ''),
+            injected_event=payload.get('injected_event', ''),
+            trigger_round=payload.get('trigger_round', 0),
+            narrative_override=payload.get('narrative_override'),
+            assumption_overrides=payload.get('assumption_overrides'),
+            poster_agent_id=payload.get('poster_agent_id'),
+        )
+    except CounterfactualError as exc:
+        status_code = 404 if 'does not exist' in str(exc).lower() else 400
+        return jsonify({"success": False, "error": str(exc)}), status_code
+    return jsonify({"success": True, "data": result}), 201
+
+
+@simulation_bp.route('/<simulation_id>/branches', methods=['GET'])
+def get_simulation_branches(simulation_id: str):
+    """List counterfactual lineage branches and project-sibling simulations."""
+    try:
+        result = list_simulation_branches(simulation_id)
+    except CounterfactualError as exc:
+        status_code = 404 if 'does not exist' in str(exc).lower() else 400
+        return jsonify({"success": False, "error": str(exc)}), status_code
+    return jsonify({"success": True, "data": result}), 200
+
+
+@simulation_bp.route('/compare', methods=['GET', 'POST'])
+def compare_simulation_branches():
+    """Compare Branch A (baseline) vs. Branch B (counterfactual) side by side."""
+    if request.method == 'POST':
+        payload = request.get_json(silent=True) or {}
+        baseline_id = payload.get('baseline_id') or payload.get('from_simulation_id')
+        branch_id = payload.get('branch_id') or payload.get('to_simulation_id')
+    else:
+        baseline_id = request.args.get('baseline_id') or request.args.get('from')
+        branch_id = request.args.get('branch_id') or request.args.get('to')
+
+    if not baseline_id or not branch_id:
+        return jsonify({
+            "success": False,
+            "error": "Both baseline_id and branch_id are required",
+        }), 400
+
+    try:
+        storage = current_app.extensions.get('neo4j_storage')
+        result = compare_simulations(baseline_id, branch_id, storage=storage)
+    except CounterfactualError as exc:
+        status_code = 404 if 'does not exist' in str(exc).lower() else 400
+        return jsonify({"success": False, "error": str(exc)}), status_code
+    return jsonify({"success": True, "data": result}), 200
 
 
 @simulation_bp.route('/list', methods=['GET'])
