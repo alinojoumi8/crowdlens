@@ -36,7 +36,14 @@
       >
         <!-- Card header: simulation_id and feature availability status -->
         <div class="card-header">
-          <span class="card-id">{{ formatSimulationId(project.simulation_id) }}</span>
+          <div class="card-id-group">
+            <span class="card-id">{{ formatSimulationId(project.simulation_id) }}</span>
+            <span
+              v-if="project.branch_metadata?.is_counterfactual"
+              class="card-fork-badge"
+              :title="project.branch_metadata?.branch_label || 'Counterfactual fork'"
+            >FORK</span>
+          </div>
           <div class="card-status-icons">
             <span
               class="status-icon"
@@ -238,14 +245,79 @@
                 <span class="btn-text">Analysis Report</span>
               </button>
             </div>
-            <!-- Portable project bundle export -->
-            <div v-if="!staticDemoMode && selectedProject.project_id" class="modal-bundle-row">
+            <!-- Counterfactual branching & portable bundle actions -->
+            <div v-if="!staticDemoMode && selectedProject.simulation_id" class="modal-bundle-row">
+              <button
+                type="button"
+                class="modal-branch-btn modal-fork-btn"
+                @click="toggleModalFork"
+              >
+                {{ showModalFork ? 'Cancel Fork' : 'Fork & Inject Event' }}
+              </button>
+              <button
+                type="button"
+                class="modal-branch-btn"
+                @click="goToBranchCompare"
+              >
+                Compare Branches
+              </button>
               <a
+                v-if="selectedProject.project_id"
                 class="modal-bundle-export"
                 :href="getProjectBundleExportUrl(selectedProject.project_id, apiBase)"
               >
                 Export .crowdlens bundle (.zip)
               </a>
+            </div>
+            <!-- Inline Fork & Inject Event form -->
+            <div v-if="!staticDemoMode && showModalFork && selectedProject.simulation_id" class="modal-fork-panel">
+              <div class="modal-fork-fields">
+                <label class="modal-fork-field">
+                  <span>Branch label</span>
+                  <input
+                    v-model="modalForkLabel"
+                    type="text"
+                    maxlength="120"
+                    placeholder="e.g., Exempt morning deliveries"
+                  />
+                </label>
+                <label class="modal-fork-field modal-fork-round">
+                  <span>Round</span>
+                  <input
+                    v-model.number="modalForkRound"
+                    type="number"
+                    min="0"
+                    max="1000"
+                  />
+                </label>
+              </div>
+              <label class="modal-fork-field">
+                <span>Counterfactual policy change / injected event</span>
+                <textarea
+                  v-model="modalForkEvent"
+                  rows="2"
+                  maxlength="2000"
+                  placeholder="Describe the assumption change or shock to inject into this branch…"
+                ></textarea>
+              </label>
+              <div class="modal-fork-actions">
+                <button
+                  type="button"
+                  class="modal-fork-submit"
+                  :disabled="modalForking || !modalForkLabel.trim() || !modalForkEvent.trim()"
+                  @click="submitModalFork"
+                >
+                  {{ modalForking ? 'Creating fork…' : 'Create Branch' }}
+                </button>
+                <span v-if="modalForkError" class="modal-fork-err" role="alert">{{ modalForkError }}</span>
+              </div>
+              <div v-if="modalCreatedFork" class="modal-fork-ok" role="status">
+                <span>Created <strong>{{ modalCreatedFork.branch_metadata?.branch_label }}</strong> ({{ modalCreatedFork.simulation_id }}).</span>
+                <div class="modal-fork-ok-links">
+                  <button type="button" class="bundle-open-link" @click="openCreatedForkRun">Run Fork (Step 3)</button>
+                  <button type="button" class="bundle-open-link" @click="openCreatedForkCompare">Compare vs. Baseline</button>
+                </div>
+              </div>
             </div>
             <!-- Playback unavailable notice -->
             <div class="modal-playback-hint">
@@ -261,7 +333,7 @@
 <script setup>
 import { ref, computed, onMounted, onUnmounted, onActivated, watch, nextTick } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
-import { getSimulationHistory } from '../api/simulation'
+import { forkSimulation, getSimulationHistory } from '../api/simulation'
 import { getProjectBundleExportUrl, importProjectBundle } from '../api/graph'
 import { resolveApiBaseUrl } from '../api/baseUrl'
 import { isDemoMode } from '../demo/demoConfig'
@@ -285,6 +357,13 @@ const bundleFileInput = ref(null)
 const importingBundle = ref(false)
 const bundleStatus = ref(null)
 const bundleError = ref('')
+const showModalFork = ref(false)
+const modalForkLabel = ref('')
+const modalForkEvent = ref('')
+const modalForkRound = ref(0)
+const modalForking = ref(false)
+const modalForkError = ref('')
+const modalCreatedFork = ref(null)
 let dialogTrigger = null
 let observer = null
 let isAnimating = false  // Animation lock to prevent flickering
@@ -482,7 +561,71 @@ const navigateToProject = (simulation) => {
 // Close modal
 const closeModal = () => {
   selectedProject.value = null
+  showModalFork.value = false
+  modalForkError.value = ''
+  modalCreatedFork.value = null
   nextTick(() => dialogTrigger?.focus())
+}
+
+const toggleModalFork = () => {
+  showModalFork.value = !showModalFork.value
+  modalForkError.value = ''
+  modalCreatedFork.value = null
+}
+
+const goToBranchCompare = () => {
+  if (!selectedProject.value?.simulation_id) return
+  const meta = selectedProject.value.branch_metadata || {}
+  const query = meta.parent_simulation_id
+    ? { baseline: meta.parent_simulation_id, branch: selectedProject.value.simulation_id }
+    : { baseline: selectedProject.value.simulation_id }
+  router.push({ name: 'BranchCompare', query })
+  closeModal()
+}
+
+const submitModalFork = async () => {
+  if (!selectedProject.value?.simulation_id || !modalForkLabel.value.trim() || !modalForkEvent.value.trim()) return
+  modalForking.value = true
+  modalForkError.value = ''
+  modalCreatedFork.value = null
+  try {
+    const res = await forkSimulation(selectedProject.value.simulation_id, {
+      branch_label: modalForkLabel.value.trim(),
+      injected_event: modalForkEvent.value.trim(),
+      trigger_round: Number.isFinite(modalForkRound.value) ? Math.max(0, Math.floor(modalForkRound.value)) : 0
+    })
+    if (!res?.success || !res.data) {
+      modalForkError.value = res?.error || 'Could not fork simulation.'
+      return
+    }
+    modalCreatedFork.value = res.data
+    modalForkLabel.value = ''
+    modalForkEvent.value = ''
+    modalForkRound.value = 0
+    await loadHistory()
+  } catch (err) {
+    modalForkError.value = err?.response?.data?.error || err?.message || 'Could not fork simulation.'
+  } finally {
+    modalForking.value = false
+  }
+}
+
+const openCreatedForkRun = () => {
+  if (!modalCreatedFork.value?.simulation_id) return
+  router.push({ name: 'SimulationRun', params: { simulationId: modalCreatedFork.value.simulation_id } })
+  closeModal()
+}
+
+const openCreatedForkCompare = () => {
+  if (!modalCreatedFork.value?.simulation_id) return
+  router.push({
+    name: 'BranchCompare',
+    query: {
+      baseline: modalCreatedFork.value.parent_simulation_id || selectedProject.value?.simulation_id || '',
+      branch: modalCreatedFork.value.simulation_id
+    }
+  })
+  closeModal()
 }
 
 const handleDialogKey = (event) => {
@@ -1655,9 +1798,152 @@ onUnmounted(() => {
 
 .modal-bundle-row {
   display: flex;
+  flex-wrap: wrap;
   justify-content: center;
+  gap: 8px;
   padding: 0 32px 14px;
   background: #FFFFFF;
+}
+
+.card-id-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.card-fork-badge {
+  padding: 2px 5px;
+  border-radius: 4px;
+  background: #FFF5EF;
+  border: 1px solid #FDBA74;
+  color: #C2410C;
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 0.58rem;
+  font-weight: 700;
+  letter-spacing: 0.4px;
+}
+
+.modal-branch-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 12px;
+  border: 1px solid #D1D5DB;
+  border-radius: 6px;
+  background: #FFFFFF;
+  color: #171717;
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 0.72rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: border-color 0.2s ease, background-color 0.2s ease;
+}
+
+.modal-branch-btn:hover {
+  border-color: #171717;
+  background: #F3F4F6;
+}
+
+.modal-fork-btn {
+  border-color: #FF4500;
+  background: #FFF5EF;
+  color: #C2410C;
+}
+
+.modal-fork-btn:hover {
+  border-color: #FF4500;
+  background: #FF4500;
+  color: #FFFFFF;
+}
+
+.modal-fork-panel {
+  margin: 0 32px 14px;
+  padding: 14px;
+  border: 1px solid #FDBA74;
+  border-radius: 8px;
+  background: #FFFBF7;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.modal-fork-fields {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 90px;
+  gap: 10px;
+}
+
+.modal-fork-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 0.68rem;
+  font-weight: 600;
+  color: #374151;
+}
+
+.modal-fork-field input,
+.modal-fork-field textarea {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 7px 9px;
+  border: 1px solid #D1D5DB;
+  border-radius: 6px;
+  background: #FFFFFF;
+  color: #171717;
+  font-family: inherit;
+  font-size: 0.78rem;
+}
+
+.modal-fork-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.modal-fork-submit {
+  padding: 7px 14px;
+  border: 1px solid #171717;
+  border-radius: 6px;
+  background: #171717;
+  color: #FFFFFF;
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 0.72rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.modal-fork-submit:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.modal-fork-err {
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 0.7rem;
+  color: #B91C1C;
+}
+
+.modal-fork-ok {
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: #ECFDF5;
+  border: 1px solid #A7F3D0;
+  color: #065F46;
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 0.7rem;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.modal-fork-ok-links {
+  display: flex;
+  gap: 10px;
 }
 
 .modal-bundle-export {

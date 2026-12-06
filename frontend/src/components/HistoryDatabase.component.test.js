@@ -1,9 +1,9 @@
 import { mount, flushPromises } from '@vue/test-utils'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import HistoryDatabase from './HistoryDatabase.vue'
-import { getSimulationHistory } from '../api/simulation'
+import { forkSimulation, getSimulationHistory } from '../api/simulation'
 import { importProjectBundle } from '../api/graph'
-vi.mock('../api/simulation', () => ({ getSimulationHistory: vi.fn() }))
+vi.mock('../api/simulation', () => ({ getSimulationHistory: vi.fn(), forkSimulation: vi.fn() }))
 vi.mock('../api/graph', async (importOriginal) => {
   const actual = await importOriginal()
   return { ...actual, importProjectBundle: vi.fn() }
@@ -79,6 +79,60 @@ describe('history states', () => {
     const exportLink = document.body.querySelector('a.modal-bundle-export')
     expect(exportLink).not.toBeNull()
     expect(exportLink.getAttribute('href')).toContain('/api/graph/project/proj_xyz789/export-bundle')
+    wrapper.unmount()
+  })
+  it('renders FORK badge and submits a counterfactual fork from the details modal', async () => {
+    getSimulationHistory.mockResolvedValue({
+      success: true,
+      data: [{
+        simulation_id: 'sim_fork_card',
+        project_id: 'proj_xyz789',
+        graph_id: 'graph_001',
+        report_id: 'report_001',
+        simulation_requirement: 'Exempt morning deliveries',
+        files: [{ filename: 'proposal.md' }],
+        created_at: '2026-12-05T12:00:00Z',
+        current_round: 4,
+        total_rounds: 4,
+        branch_metadata: {
+          is_counterfactual: true,
+          parent_simulation_id: 'sim_base_card',
+          branch_label: 'Exempt deliveries'
+        }
+      }]
+    })
+    forkSimulation.mockResolvedValue({
+      success: true,
+      data: {
+        simulation_id: 'sim_fork_child',
+        parent_simulation_id: 'sim_fork_card',
+        branch_metadata: { branch_label: 'Add commuter rebate', is_counterfactual: true }
+      }
+    })
+    const wrapper = mount(HistoryDatabase, { attachTo: document.body })
+    await flushPromises()
+    expect(wrapper.find('.card-fork-badge').text()).toBe('FORK')
+    await wrapper.get('.project-card').trigger('click')
+    await flushPromises()
+    const forkBtn = document.body.querySelector('button.modal-fork-btn')
+    expect(forkBtn).not.toBeNull()
+    forkBtn.click()
+    await flushPromises()
+    const labelInput = document.body.querySelector('.modal-fork-panel input[type="text"]')
+    const eventInput = document.body.querySelector('.modal-fork-panel textarea')
+    labelInput.value = 'Add commuter rebate'
+    labelInput.dispatchEvent(new Event('input'))
+    eventInput.value = 'City adds a 30% commuter rebate.'
+    eventInput.dispatchEvent(new Event('input'))
+    await flushPromises()
+    document.body.querySelector('button.modal-fork-submit').click()
+    await flushPromises()
+    expect(forkSimulation).toHaveBeenCalledWith('sim_fork_card', {
+      branch_label: 'Add commuter rebate',
+      injected_event: 'City adds a 30% commuter rebate.',
+      trigger_round: 0
+    })
+    expect(document.body.textContent).toContain('sim_fork_child')
     wrapper.unmount()
   })
 })

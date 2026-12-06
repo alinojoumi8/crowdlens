@@ -251,3 +251,31 @@ export const runEnsemble = (data) => {
 export const getEnsembleStatus = (data) => {
   return service.post('/api/simulation/run-ensemble/status', data)
 }
+
+/**
+ * Fork a baseline simulation into a counterfactual branch with an injected event.
+ * @param {string} simulationId
+ * @param {Object} data - { branch_label, injected_event, trigger_round?, narrative_override?, assumption_overrides?, poster_agent_id? }
+ */
+export const forkSimulation = (simulationId, data) => {
+  return service.post(`/api/simulation/${encodeURIComponent(simulationId)}/fork`, data)
+}
+
+/**
+ * List lineage branches and sibling simulations available to compare against simulationId.
+ * @param {string} simulationId
+ */
+export const getSimulationBranches = (simulationId) => {
+  return service.get(`/api/simulation/${encodeURIComponent(simulationId)}/branches`)
+}
+
+/**
+ * Compare Branch A (baseline) vs. Branch B (counterfactual) side by side.
+ * @param {string} baselineId
+ * @param {string} branchId
+ */
+export const compareSimulations = (baselineId, branchId) => {
+  return service.get('/api/simulation/compare', {
+    params: { baseline_id: baselineId, branch_id: branchId }
+  })
+}

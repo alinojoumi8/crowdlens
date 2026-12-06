@@ -94,6 +94,7 @@ class SimulationState:
     report_mode: str = "litigation_case"
     report_depth: str = "standard"
     timings: Dict[str, Any] = field(default_factory=dict)
+    branch_metadata: Dict[str, Any] = field(default_factory=dict)
     
     def to_dict(self) -> Dict[str, Any]:
         """Complete status dict (internal use)"""
@@ -126,6 +127,7 @@ class SimulationState:
             "report_mode": self.report_mode,
             "report_depth": self.report_depth,
             "timings": self.timings,
+            "branch_metadata": self.branch_metadata,
         }
     
     def to_simple_dict(self) -> Dict[str, Any]:
@@ -151,6 +153,7 @@ class SimulationState:
             "report_mode": self.report_mode,
             "report_depth": self.report_depth,
             "timings": self.timings,
+            "branch_metadata": self.branch_metadata,
         }
 
 
@@ -243,6 +246,7 @@ class SimulationManager:
             report_mode=data.get("report_mode", "litigation_case"),
             report_depth=data.get("report_depth", "standard"),
             timings=data.get("timings", {}),
+            branch_metadata=data.get("branch_metadata") if isinstance(data.get("branch_metadata"), dict) else {},
         )
         
         self._simulations[simulation_id] = state
