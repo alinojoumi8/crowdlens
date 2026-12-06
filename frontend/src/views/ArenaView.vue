@@ -64,6 +64,18 @@
             <span class="tab-label">Pricing &amp; Adoption Lab</span>
             <span class="tab-desc">EconomyStore wallets, switching costs &amp; retention curves</span>
           </button>
+          <button
+            type="button"
+            role="tab"
+            class="arena-tab"
+            :class="{ active: activeTab === 'negotiation_arena' }"
+            :aria-selected="activeTab === 'negotiation_arena'"
+            @click="switchTab('negotiation_arena')"
+          >
+            <span class="tab-kicker mono">ARENA 03</span>
+            <span class="tab-label">Negotiation &amp; Settlement</span>
+            <span class="tab-desc">Offer / counteroffer / walk-away rounds &amp; ZOPA deadlock guard</span>
+          </button>
         </div>
       </section>
 
@@ -79,7 +91,7 @@
             :class="{ active: activeRun?.arena_run_id === item.arena_run_id }"
             @click="openSavedRun(item.arena_run_id)"
           >
-            <span class="chip-type mono">{{ item.arena_type === 'red_team_war_room' ? 'WAR ROOM' : 'PRICING LAB' }}</span>
+            <span class="chip-type mono">{{ formatArenaChipLabel(item.arena_type) }}</span>
             <span class="chip-id mono">{{ item.arena_run_id }}</span>
           </button>
         </div>
@@ -490,6 +502,215 @@
           <p class="honest-note">{{ activePricingLab.honest_note }}</p>
         </div>
       </section>
+
+      <!-- NEGOTIATION & SETTLEMENT ARENA PANEL -->
+      <section v-if="activeTab === 'negotiation_arena'" class="arena-workspace" aria-label="Negotiation and Settlement Arena">
+        <div class="config-card">
+          <div class="card-head">
+            <h2>Configure Bargaining &amp; Reservation Constraints</h2>
+            <span class="mono-badge">STRICT BATNA / DEADLOCK TRIGGERS</span>
+          </div>
+
+          <label class="field">
+            <span class="field-label">Dispute / Commercial issue</span>
+            <textarea
+              v-model="negIssue"
+              rows="2"
+              maxlength="1000"
+              placeholder="Describe the commercial contract, licensing fee, or legal settlement issue…"
+            ></textarea>
+          </label>
+
+          <div class="pricing-grid">
+            <label class="field">
+              <span class="field-label">Claimant opening demand ({{ negCurrency }})</span>
+              <input v-model.number="claimantOpeningDollars" type="number" min="0" step="1000" />
+            </label>
+            <label class="field">
+              <span class="field-label">Claimant walk-away floor ({{ negCurrency }})</span>
+              <input v-model.number="claimantReservationDollars" type="number" min="0" step="1000" />
+            </label>
+            <label class="field">
+              <span class="field-label">Respondent opening offer ({{ negCurrency }})</span>
+              <input v-model.number="respondentOpeningDollars" type="number" min="0" step="1000" />
+            </label>
+            <label class="field">
+              <span class="field-label">Respondent walk-away ceiling ({{ negCurrency }})</span>
+              <input v-model.number="respondentReservationDollars" type="number" min="0" step="1000" />
+            </label>
+            <label class="field">
+              <span class="field-label">Max bargaining rounds (1–12)</span>
+              <input v-model.number="negRounds" type="number" min="1" max="12" />
+            </label>
+            <label class="field">
+              <span class="field-label">Deadlock patience (stalled rounds)</span>
+              <input v-model.number="negPatience" type="number" min="1" max="6" />
+            </label>
+          </div>
+
+          <div class="actions-bar">
+            <button
+              type="button"
+              class="btn-primary run-negotiation-btn"
+              :disabled="running || !activeSimId"
+              @click="handleRunNegotiation"
+            >
+              {{ running ? 'Running Negotiation…' : 'Run Negotiation Arena' }}
+            </button>
+            <span class="zopa-preview mono" :class="previewZopa.exists ? 'zopa-ok' : 'zopa-none'">
+              <template v-if="previewZopa.exists">
+                ZOPA exists: {{ formatMoney(previewZopa.lowCents, negCurrency) }} – {{ formatMoney(previewZopa.highCents, negCurrency) }}
+              </template>
+              <template v-else>
+                Negative ZOPA ({{ formatMoney(previewZopa.gapCents, negCurrency) }} gap) — walk-away deadlock risk
+              </template>
+            </span>
+            <span v-if="runError" class="error-inline" role="alert">{{ runError }}</span>
+          </div>
+        </div>
+
+        <div v-if="activeNegotiation" class="results-stack">
+          <div class="kpi-strip">
+            <div class="kpi-card">
+              <span class="kpi-label mono">OUTCOME</span>
+              <span class="kpi-value mono" :class="activeNegotiation.outcome === 'settled' ? 'ok' : 'danger'">
+                {{ activeNegotiation.outcome === 'settled' ? 'SETTLED' : activeNegotiation.outcome === 'walk_away_deadlock' ? 'WALK-AWAY' : 'TIMEOUT' }}
+              </span>
+            </div>
+            <div class="kpi-card">
+              <span class="kpi-label mono">{{ activeNegotiation.outcome === 'settled' ? 'SETTLEMENT AMOUNT' : 'FINAL GAP' }}</span>
+              <span class="kpi-value mono">
+                {{
+                  activeNegotiation.outcome === 'settled'
+                    ? formatMoney(activeNegotiation.settlement_amount_cents, activeNegotiation.summary.currency)
+                    : formatMoney(activeNegotiation.final_gap_cents, activeNegotiation.summary.currency)
+                }}
+              </span>
+            </div>
+            <div class="kpi-card">
+              <span class="kpi-label mono">ZOPA BAND</span>
+              <span class="kpi-value mono" :class="activeNegotiation.zopa.exists ? 'ok' : 'danger'">
+                {{ activeNegotiation.zopa.exists ? formatMoney(activeNegotiation.zopa.width_cents, activeNegotiation.summary.currency) : 'NONE' }}
+              </span>
+              <span v-if="activeNegotiation.zopa.exists" class="kpi-sub mono">
+                {{ formatMoney(activeNegotiation.zopa.low_cents, activeNegotiation.summary.currency) }} – {{ formatMoney(activeNegotiation.zopa.high_cents, activeNegotiation.summary.currency) }}
+              </span>
+            </div>
+            <div class="kpi-card">
+              <span class="kpi-label mono">ROUNDS COMPLETED</span>
+              <span class="kpi-value mono">{{ activeNegotiation.rounds_completed }} / {{ activeNegotiation.negotiation_inputs.rounds }}</span>
+            </div>
+          </div>
+
+          <div class="roster-bar">
+            <div class="roster-group">
+              <span class="roster-tag blue mono">CLAIMANT</span>
+              <span class="roster-member">{{ activeNegotiation.parties.claimant.name }}</span>
+            </div>
+            <div class="roster-group">
+              <span class="roster-tag red mono">RESPONDENT</span>
+              <span class="roster-member">{{ activeNegotiation.parties.respondent.name }}</span>
+            </div>
+            <div class="roster-group">
+              <span class="roster-tag arbiter mono">MEDIATOR</span>
+              <span class="roster-member">{{ activeNegotiation.parties.mediator.name }}</span>
+            </div>
+          </div>
+
+          <div class="chart-card">
+            <div class="card-head">
+              <h3>Offer / Counteroffer Convergence</h3>
+              <span class="mono-muted">Blue: Claimant demand · Orange: Respondent offer · Shaded: ZOPA</span>
+            </div>
+            <svg class="negotiation-svg" viewBox="0 0 540 200" role="img" aria-label="Negotiation offer convergence chart">
+              <rect
+                v-if="negotiationChart.zopaRect"
+                x="56"
+                :y="negotiationChart.zopaRect.y"
+                width="452"
+                :height="negotiationChart.zopaRect.height"
+                fill="rgba(22, 163, 74, 0.12)"
+              />
+              <line x1="56" y1="20" x2="508" y2="20" class="grid-line" />
+              <line x1="56" y1="90" x2="508" y2="90" class="grid-line" />
+              <line x1="56" y1="160" x2="508" y2="160" class="grid-line" />
+              <text x="6" y="24" class="axis-label">{{ negotiationChart.maxLabel }}</text>
+              <text x="6" y="94" class="axis-label">{{ negotiationChart.midLabel }}</text>
+              <text x="6" y="164" class="axis-label">{{ negotiationChart.minLabel }}</text>
+              <polyline
+                v-if="negotiationChart.claimantPoints"
+                :points="negotiationChart.claimantPoints"
+                fill="none"
+                stroke="#2563EB"
+                stroke-width="2.5"
+              />
+              <polyline
+                v-if="negotiationChart.respondentPoints"
+                :points="negotiationChart.respondentPoints"
+                fill="none"
+                stroke="#FF4500"
+                stroke-width="2.5"
+              />
+              <g v-for="pt in negotiationChart.nodes" :key="pt.round">
+                <circle :cx="pt.x" :cy="pt.cy" r="4" fill="#2563EB" stroke="#FFFFFF" stroke-width="1.5" />
+                <circle :cx="pt.x" :cy="pt.ry" r="4" fill="#FF4500" stroke="#FFFFFF" stroke-width="1.5" />
+                <text :x="pt.x" y="182" text-anchor="middle" class="axis-label">R{{ pt.round }}</text>
+              </g>
+            </svg>
+          </div>
+
+          <div class="transcript-card">
+            <div class="card-head">
+              <h3>Bargaining Round Log</h3>
+              <span class="mono-muted">{{ activeNegotiation.arena_run_id }}</span>
+            </div>
+            <div class="turns-list">
+              <article
+                v-for="turn in activeNegotiation.turns"
+                :key="turn.turn_id"
+                class="turn-item"
+                :class="[
+                  turn.side === 'claimant' ? 'team-blue' : turn.side === 'respondent' ? 'team-red' : 'team-arbiter',
+                  { 'turn-unsupported': turn.action === 'walk_away' }
+                ]"
+              >
+                <div class="turn-top">
+                  <div class="turn-speaker">
+                    <span class="round-chip mono">R{{ turn.round }}</span>
+                    <span
+                      class="team-pill mono"
+                      :class="turn.side === 'claimant' ? 'team-blue' : turn.side === 'respondent' ? 'team-red' : 'team-arbiter'"
+                    >
+                      {{ turn.side.toUpperCase() }}
+                    </span>
+                    <strong>{{ turn.speaker_name }}</strong>
+                    <span v-if="turn.offer_cents !== null && turn.offer_cents !== undefined" class="mono-tag">
+                      {{ formatMoney(turn.offer_cents, activeNegotiation.summary.currency) }}
+                    </span>
+                  </div>
+                  <span
+                    class="status-pill mono"
+                    :class="turn.action === 'accept' ? 'pill-supported' : turn.action === 'walk_away' ? 'pill-unsupported' : 'pill-partial'"
+                  >
+                    {{ turn.action.replaceAll('_', ' ').toUpperCase() }}
+                  </span>
+                </div>
+                <p class="turn-text">{{ turn.rationale }}</p>
+                <details v-if="turn.evidence_citations?.length" class="turn-citations">
+                  <summary class="mono">Grounded leverage ({{ turn.evidence_citations.length }} graph fact{{ turn.evidence_citations.length === 1 ? '' : 's' }})</summary>
+                  <ul class="citation-list">
+                    <li v-for="cit in turn.evidence_citations" :key="cit.edge_uuid">
+                      <span class="mono-rel">{{ cit.relation }}</span> — {{ cit.fact }}
+                    </li>
+                  </ul>
+                </details>
+              </article>
+            </div>
+          </div>
+
+          <p class="honest-note">{{ activeNegotiation.honest_note }}</p>
+        </div>
+      </section>
     </main>
   </div>
 </template>
@@ -516,7 +737,11 @@ const router = useRouter()
 const ACTION_ORDER = ['upgrade', 'keep', 'downgrade', 'switch', 'churn']
 
 const activeSimId = computed(() => String(props.simulationId || route.params.simulationId || '').trim())
-const activeTab = ref(route.query.arena === 'pricing_adoption_lab' ? 'pricing_adoption_lab' : 'red_team_war_room')
+const activeTab = ref(
+  ['pricing_adoption_lab', 'negotiation_arena'].includes(route.query.arena)
+    ? route.query.arena
+    : 'red_team_war_room'
+)
 
 const savedRuns = ref([])
 const activeRun = ref(null)
@@ -543,12 +768,96 @@ const initialBudgetDollars = ref(1000)
 const pricingRounds = ref(6)
 const pricingCurrency = ref('USD')
 
+// Negotiation & Settlement inputs (UI in dollars, converted to integer cents on submit)
+const negIssue = ref('')
+const claimantOpeningDollars = ref(500000)
+const claimantReservationDollars = ref(300000)
+const respondentOpeningDollars = ref(150000)
+const respondentReservationDollars = ref(360000)
+const negRounds = ref(6)
+const negPatience = ref(2)
+const negCurrency = ref('USD')
+
 const activeWarRoom = computed(() =>
   activeRun.value?.arena_type === 'red_team_war_room' ? activeRun.value : null
 )
 const activePricingLab = computed(() =>
   activeRun.value?.arena_type === 'pricing_adoption_lab' ? activeRun.value : null
 )
+const activeNegotiation = computed(() =>
+  activeRun.value?.arena_type === 'negotiation_arena' ? activeRun.value : null
+)
+
+const formatArenaChipLabel = (kind) => {
+  if (kind === 'red_team_war_room') return 'WAR ROOM'
+  if (kind === 'pricing_adoption_lab') return 'PRICING LAB'
+  if (kind === 'negotiation_arena') return 'NEGOTIATION'
+  return String(kind || 'ARENA').toUpperCase()
+}
+
+const previewZopa = computed(() => {
+  const lowCents = Math.round((Number(claimantReservationDollars.value) || 0) * 100)
+  const highCents = Math.round((Number(respondentReservationDollars.value) || 0) * 100)
+  return {
+    exists: highCents >= lowCents,
+    lowCents,
+    highCents,
+    gapCents: Math.max(0, lowCents - highCents),
+  }
+})
+
+const formatCompactMoney = (cents, currency = 'USD') => {
+  const amt = Number(cents || 0) / 100
+  const prefix = currency === 'USD' ? '$' : ''
+  if (Math.abs(amt) >= 1_000_000) return `${prefix}${(amt / 1_000_000).toFixed(1)}M`
+  if (Math.abs(amt) >= 1_000) return `${prefix}${Math.round(amt / 1_000)}k`
+  return `${prefix}${Math.round(amt)}`
+}
+
+const negotiationChart = computed(() => {
+  const run = activeNegotiation.value
+  const timeline = run?.timeline || []
+  if (!timeline.length) {
+    return { nodes: [], claimantPoints: '', respondentPoints: '', zopaRect: null, maxLabel: '', midLabel: '', minLabel: '' }
+  }
+  const currency = run.summary?.currency || 'USD'
+  const allVals = []
+  for (const row of timeline) {
+    allVals.push(Number(row.claimant_offer_cents || 0), Number(row.respondent_offer_cents || 0))
+  }
+  if (run.zopa?.exists) {
+    allVals.push(Number(run.zopa.low_cents || 0), Number(run.zopa.high_cents || 0))
+  }
+  const minVal = Math.min(...allVals)
+  const maxVal = Math.max(...allVals, minVal + 100)
+  const span = Math.max(1, maxVal - minVal)
+  const toY = (val) => Math.round(160 - ((val - minVal) / span) * 140)
+  const count = timeline.length
+  const nodes = timeline.map((row, idx) => {
+    const x = count === 1 ? 282 : Math.round(72 + (idx * 420) / (count - 1))
+    return {
+      round: row.round,
+      x,
+      cy: toY(Number(row.claimant_offer_cents || 0)),
+      ry: toY(Number(row.respondent_offer_cents || 0)),
+    }
+  })
+  let zopaRect = null
+  if (run.zopa?.exists) {
+    const yTop = toY(Number(run.zopa.high_cents || 0))
+    const yBot = toY(Number(run.zopa.low_cents || 0))
+    zopaRect = { y: Math.min(yTop, yBot), height: Math.max(4, Math.abs(yBot - yTop)) }
+  }
+  return {
+    nodes,
+    claimantPoints: nodes.map((n) => `${n.x},${n.cy}`).join(' '),
+    respondentPoints: nodes.map((n) => `${n.x},${n.ry}`).join(' '),
+    zopaRect,
+    maxLabel: formatCompactMoney(maxVal, currency),
+    midLabel: formatCompactMoney((maxVal + minVal) / 2, currency),
+    minLabel: formatCompactMoney(minVal, currency),
+  }
+})
 
 const previewPriceDelta = computed(() => {
   const base = Number(basePriceDollars.value) || 0
@@ -601,6 +910,9 @@ const loadInitialData = async () => {
     const req = cfgRes?.data?.simulation_requirement
     if (req && !warMotion.value) {
       warMotion.value = req
+    }
+    if (req && !negIssue.value) {
+      negIssue.value = req
     }
     if (!warMotion.value) {
       const simRes = await getSimulation(activeSimId.value).catch(() => null)
@@ -732,6 +1044,46 @@ const handleRunPricingLab = async () => {
   }
 }
 
+const handleRunNegotiation = async () => {
+  if (!activeSimId.value) return
+  running.value = true
+  runError.value = ''
+  try {
+    const res = await runSimulationArena(activeSimId.value, {
+      arena_type: 'negotiation_arena',
+      params: {
+        issue: negIssue.value.trim(),
+        claimant_opening_cents: Math.round((Number(claimantOpeningDollars.value) || 0) * 100),
+        claimant_reservation_cents: Math.round((Number(claimantReservationDollars.value) || 0) * 100),
+        respondent_opening_cents: Math.round((Number(respondentOpeningDollars.value) || 0) * 100),
+        respondent_reservation_cents: Math.round((Number(respondentReservationDollars.value) || 0) * 100),
+        rounds: Number(negRounds.value) || 6,
+        deadlock_patience: Number(negPatience.value) || 2,
+        currency: negCurrency.value,
+      },
+    })
+    if (res?.success && res.data) {
+      activeRun.value = res.data
+      savedRuns.value = [
+        {
+          arena_run_id: res.data.arena_run_id,
+          simulation_id: res.data.simulation_id,
+          arena_type: res.data.arena_type,
+          created_at: res.data.created_at,
+          summary: res.data.summary,
+        },
+        ...savedRuns.value.filter((r) => r.arena_run_id !== res.data.arena_run_id),
+      ]
+    } else {
+      runError.value = res?.error || 'Negotiation Arena run failed.'
+    }
+  } catch (err) {
+    runError.value = err?.response?.data?.error || err?.message || 'Negotiation Arena run failed.'
+  } finally {
+    running.value = false
+  }
+}
+
 onMounted(loadInitialData)
 </script>
 
@@ -841,7 +1193,7 @@ onMounted(loadInitialData)
 
 .arena-tabs {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 12px;
 }
 
@@ -1412,10 +1764,28 @@ onMounted(loadInitialData)
   color: #6B7280;
 }
 
-.retention-svg {
+.retention-svg,
+.negotiation-svg {
   width: 100%;
   height: auto;
   display: block;
+}
+
+.zopa-preview {
+  font-size: 12px;
+  font-weight: 600;
+  padding: 4px 8px;
+  border-radius: 5px;
+}
+
+.zopa-preview.zopa-ok {
+  background: #DCFCE7;
+  color: #166534;
+}
+
+.zopa-preview.zopa-none {
+  background: #FEE2E2;
+  color: #991B1B;
 }
 
 .grid-line {

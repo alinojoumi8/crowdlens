@@ -347,3 +347,80 @@ def test_arena_validation_and_workspace_isolation(monkeypatch, tmp_path):
 
         with pytest.raises(WorkspaceDenied):
             run_arena(sim_id, arena_type="red_team_war_room", storage=storage)
+
+
+def test_negotiation_arena_settlement_deadlock_and_reservation_constraints(monkeypatch, tmp_path):
+    app, _storage, sim_id, _sim_dir = _setup_arena_env(monkeypatch, tmp_path / "negotiation")
+    client = app.test_client()
+
+    # 1. Positive ZOPA ($300k floor vs $360k ceiling) settles strictly inside ZOPA
+    settled_resp = client.post(
+        f"/api/simulation/{sim_id}/arenas/run",
+        json={
+            "arena_type": "negotiation_arena",
+            "params": {
+                "issue": "Transit contractor delay settlement and revenue share credit",
+                "claimant_opening_cents": 50_000_000,
+                "claimant_reservation_cents": 30_000_000,
+                "respondent_opening_cents": 15_000_000,
+                "respondent_reservation_cents": 36_000_000,
+                "rounds": 6,
+                "deadlock_patience": 2,
+                "currency": "USD",
+            },
+        },
+    )
+    assert settled_resp.status_code == 201
+    settled = settled_resp.get_json()["data"]
+    assert settled["arena_type"] == "negotiation_arena"
+    assert settled["zopa"]["exists"] is True
+    assert settled["zopa"]["width_cents"] == 6_000_000
+    assert settled["outcome"] == "settled"
+    assert 30_000_000 <= settled["settlement_amount_cents"] <= 36_000_000
+    assert settled["final_gap_cents"] == 0
+    assert any(t["action"] == "accept" for t in settled["turns"])
+    # Reservation invariants held across every round
+    for row in settled["timeline"]:
+        assert row["claimant_offer_cents"] >= 30_000_000
+        assert row["respondent_offer_cents"] <= 36_000_000
+
+    # 2. Negative ZOPA ($420k floor vs $280k ceiling) triggers walk-away deadlock without crossing bounds
+    deadlock_resp = client.post(
+        f"/api/simulation/{sim_id}/arenas/run",
+        json={
+            "arena_type": "negotiation_arena",
+            "params": {
+                "issue": "High-gap damages dispute",
+                "claimant_opening_cents": 50_000_000,
+                "claimant_reservation_cents": 42_000_000,
+                "respondent_opening_cents": 20_000_000,
+                "respondent_reservation_cents": 28_000_000,
+                "rounds": 8,
+                "deadlock_patience": 2,
+                "currency": "USD",
+            },
+        },
+    )
+    assert deadlock_resp.status_code == 201
+    deadlock = deadlock_resp.get_json()["data"]
+    assert deadlock["zopa"]["exists"] is False
+    assert deadlock["outcome"] in ("walk_away_deadlock", "deadlock_timeout")
+    assert deadlock["settlement_amount_cents"] is None
+    assert deadlock["final_gap_cents"] >= 14_000_000
+    assert any(t["action"] == "walk_away" for t in deadlock["turns"])
+    for row in deadlock["timeline"]:
+        assert row["claimant_offer_cents"] >= 42_000_000
+        assert row["respondent_offer_cents"] <= 28_000_000
+
+    # 3. Invalid inverted reservation constraints -> 400
+    bad_bounds = client.post(
+        f"/api/simulation/{sim_id}/arenas/run",
+        json={
+            "arena_type": "negotiation_arena",
+            "params": {
+                "claimant_opening_cents": 20_000_000,
+                "claimant_reservation_cents": 30_000_000,
+            },
+        },
+    )
+    assert bad_bounds.status_code == 400

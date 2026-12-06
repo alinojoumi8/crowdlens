@@ -41,7 +41,7 @@ from .stance import infer_stance
 logger = logging.getLogger("crowdlens.arena_engine")
 
 SCHEMA_VERSION = "crowdlens-arena-run-v1"
-SUPPORTED_ARENA_TYPES = ("red_team_war_room", "pricing_adoption_lab")
+SUPPORTED_ARENA_TYPES = ("red_team_war_room", "pricing_adoption_lab", "negotiation_arena")
 UNSUPPORTED_FLAG = "[UNSUPPORTED BY SOURCES]"
 
 _SAFE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$")
@@ -69,6 +69,7 @@ _MAX_CHALLENGES = 5
 _MAX_CHALLENGE_CHARS = 600
 _MAX_WAR_ROOM_ROUNDS = 6
 _MAX_PRICING_ROUNDS = 12
+_MAX_NEGOTIATION_ROUNDS = 12
 
 
 class ArenaError(ValueError):
@@ -1183,6 +1184,386 @@ def _run_pricing_adoption_lab(
     }
 
 
+def _run_negotiation_arena(
+    *,
+    issue: str,
+    participants: List[Dict[str, Any]],
+    params: Dict[str, Any],
+) -> Dict[str, Any]:
+    claimant_opening_cents = _parse_positive_int(
+        params.get("claimant_opening_cents"),
+        "claimant_opening_cents",
+        default=50_000_000,
+        minimum=0,
+        maximum=100_000_000_000,
+    )
+    claimant_reservation_cents = _parse_positive_int(
+        params.get("claimant_reservation_cents"),
+        "claimant_reservation_cents",
+        default=30_000_000,
+        minimum=0,
+        maximum=100_000_000_000,
+    )
+    respondent_opening_cents = _parse_positive_int(
+        params.get("respondent_opening_cents"),
+        "respondent_opening_cents",
+        default=15_000_000,
+        minimum=0,
+        maximum=100_000_000_000,
+    )
+    respondent_reservation_cents = _parse_positive_int(
+        params.get("respondent_reservation_cents"),
+        "respondent_reservation_cents",
+        default=36_000_000,
+        minimum=0,
+        maximum=100_000_000_000,
+    )
+    rounds = _parse_positive_int(
+        params.get("rounds"), "rounds", default=6, minimum=1, maximum=_MAX_NEGOTIATION_ROUNDS
+    )
+    deadlock_patience = _parse_positive_int(
+        params.get("deadlock_patience"), "deadlock_patience", default=2, minimum=1, maximum=6
+    )
+    currency = str(params.get("currency") or "USD").strip().upper()
+    if not 3 <= len(currency) <= 8 or not currency.isalnum():
+        raise ArenaError("currency must be a 3-8 character alphanumeric code")
+
+    if claimant_reservation_cents > claimant_opening_cents:
+        raise ArenaError("claimant_reservation_cents must be less than or equal to claimant_opening_cents")
+    if respondent_reservation_cents < respondent_opening_cents:
+        raise ArenaError("respondent_reservation_cents must be greater than or equal to respondent_opening_cents")
+
+    supportive = [p for p in participants if p["stance"] == "supportive"]
+    opposing = [p for p in participants if p["stance"] == "opposing"]
+    neutral = [p for p in participants if p["stance"] not in {"supportive", "opposing"}]
+
+    claimant = supportive[0] if supportive else participants[0]
+    respondent = opposing[0] if opposing else (participants[1] if len(participants) > 1 else participants[0])
+    mediator = neutral[0] if neutral else {
+        "entity_uuid": "arena:settlement_mediator",
+        "entity_name": "Settlement Mediator",
+        "entity_type": "Mediator",
+        "stance": "neutral",
+        "facts": [],
+    }
+
+    def _citations_for(party: Dict[str, Any]) -> List[Dict[str, Any]]:
+        cits = []
+        for f in (party.get("facts") or [])[:2]:
+            if f.get("fact"):
+                cits.append({
+                    "edge_uuid": f["edge_uuid"],
+                    "relation": f["relation"],
+                    "fact": f["fact"],
+                    "episodes": f["episodes"][:3],
+                })
+        return cits
+
+    claimant_cits = _citations_for(claimant)
+    respondent_cits = _citations_for(respondent)
+    mediator_cits = _citations_for(mediator)
+
+    zopa_exists = respondent_reservation_cents >= claimant_reservation_cents
+    zopa_width_cents = max(0, respondent_reservation_cents - claimant_reservation_cents)
+    zopa_low_cents = claimant_reservation_cents if zopa_exists else None
+    zopa_high_cents = respondent_reservation_cents if zopa_exists else None
+
+    # Grounded bargaining firmness: higher influence_weight concedes slightly slower
+    c_inf = max(0.6, min(1.8, float(claimant.get("influence_weight", 1.0) or 1.0)))
+    r_inf = max(0.6, min(1.8, float(respondent.get("influence_weight", 1.0) or 1.0)))
+    c_base_pace = max(0.22, min(0.50, 0.36 / (c_inf ** 0.4)))
+    r_base_pace = max(0.22, min(0.50, 0.36 / (r_inf ** 0.4)))
+
+    c_offer = claimant_opening_cents
+    r_offer = respondent_opening_cents
+    prior_gap = max(0, c_offer - r_offer)
+    stalled_rounds = 0
+    outcome = "deadlock_timeout"
+    settlement_amount_cents: Optional[int] = None
+    deadlock_reason = ""
+
+    turns: List[Dict[str, Any]] = []
+    timeline: List[Dict[str, Any]] = []
+    turn_seq = 0
+
+    def add_turn(
+        *,
+        round_num: int,
+        side: str,
+        party: Dict[str, Any],
+        action: str,
+        offer_cents: Optional[int],
+        rationale: str,
+        citations: List[Dict[str, Any]],
+    ) -> None:
+        nonlocal turn_seq
+        turn_seq += 1
+        turns.append({
+            "turn_id": f"neg_{turn_seq:02d}",
+            "round": round_num,
+            "side": side,
+            "speaker_name": party["entity_name"],
+            "speaker_uuid": party["entity_uuid"],
+            "speaker_type": party["entity_type"],
+            "action": action,
+            "offer_cents": offer_cents,
+            "rationale": rationale,
+            "evidence_citations": citations,
+        })
+
+    for round_num in range(1, rounds + 1):
+        urgency = 1.0 + 0.65 * ((round_num - 1) / max(1, rounds - 1)) if rounds > 1 else 1.5
+
+        if round_num == 1:
+            add_turn(
+                round_num=1,
+                side="claimant",
+                party=claimant,
+                action="opening_demand",
+                offer_cents=c_offer,
+                rationale=(
+                    f"Opens with a demand of {_format_currency(c_offer, currency)} "
+                    f"(strict walk-away floor held confidentially at {_format_currency(claimant_reservation_cents, currency)})."
+                ),
+                citations=claimant_cits,
+            )
+            add_turn(
+                round_num=1,
+                side="respondent",
+                party=respondent,
+                action="opening_offer",
+                offer_cents=r_offer,
+                rationale=(
+                    f"Counters with an opening offer of {_format_currency(r_offer, currency)} "
+                    f"(strict walk-away ceiling held confidentially at {_format_currency(respondent_reservation_cents, currency)})."
+                ),
+                citations=respondent_cits,
+            )
+        else:
+            # Party A concession respecting claimant_reservation_cents
+            c_headroom = max(0, c_offer - claimant_reservation_cents)
+            c_step = int(round(c_headroom * min(0.85, c_base_pace * urgency)))
+            if c_headroom > 0 and c_step == 0:
+                c_step = min(c_headroom, 100)
+            next_c = max(claimant_reservation_cents, c_offer - c_step)
+
+            # Party B concession respecting respondent_reservation_cents
+            r_headroom = max(0, respondent_reservation_cents - r_offer)
+            r_step = int(round(r_headroom * min(0.85, r_base_pace * urgency)))
+            if r_headroom > 0 and r_step == 0:
+                r_step = min(r_headroom, 100)
+            next_r = min(respondent_reservation_cents, r_offer + r_step)
+
+            # Final-round ZOPA closing push if within reservation bounds
+            if round_num == rounds and zopa_exists and next_r < next_c:
+                midpoint = (claimant_reservation_cents + respondent_reservation_cents) // 2
+                next_c = max(claimant_reservation_cents, min(next_c, midpoint))
+                next_r = min(respondent_reservation_cents, max(next_r, midpoint))
+
+            c_offer = next_c
+            r_offer = next_r
+
+            add_turn(
+                round_num=round_num,
+                side="claimant",
+                party=claimant,
+                action="counteroffer",
+                offer_cents=c_offer,
+                rationale=(
+                    f"Revises demand to {_format_currency(c_offer, currency)} "
+                    f"({max(0, c_offer - claimant_reservation_cents) // 100:,} {currency} above floor)."
+                ),
+                citations=claimant_cits,
+            )
+            add_turn(
+                round_num=round_num,
+                side="respondent",
+                party=respondent,
+                action="counteroffer",
+                offer_cents=r_offer,
+                rationale=(
+                    f"Raises counteroffer to {_format_currency(r_offer, currency)} "
+                    f"({max(0, respondent_reservation_cents - r_offer) // 100:,} {currency} below ceiling)."
+                ),
+                citations=respondent_cits,
+            )
+
+        gap_cents = max(0, c_offer - r_offer)
+        if r_offer >= c_offer:
+            raw_mid = (c_offer + r_offer) // 2
+            settlement_amount_cents = max(
+                claimant_reservation_cents,
+                min(respondent_reservation_cents, raw_mid),
+            )
+            outcome = "settled"
+            add_turn(
+                round_num=round_num,
+                side="mediator",
+                party=mediator,
+                action="accept",
+                offer_cents=settlement_amount_cents,
+                rationale=(
+                    f"Offers converged inside the ZOPA; parties settle at "
+                    f"{_format_currency(settlement_amount_cents, currency)}."
+                ),
+                citations=mediator_cits,
+            )
+            timeline.append({
+                "round": round_num,
+                "claimant_offer_cents": c_offer,
+                "respondent_offer_cents": r_offer,
+                "gap_cents": 0,
+                "status": "settled",
+            })
+            break
+
+        gap_closure_pct = (
+            ((prior_gap - gap_cents) / float(prior_gap)) * 100.0 if prior_gap > 0 else 0.0
+        )
+        prior_gap = gap_cents
+
+        no_headroom_left = (
+            c_offer <= claimant_reservation_cents and r_offer >= respondent_reservation_cents
+        )
+        if round_num > 1 and (gap_closure_pct < 2.0 or no_headroom_left):
+            stalled_rounds += 1
+        else:
+            stalled_rounds = 0
+
+        if stalled_rounds >= deadlock_patience and (not zopa_exists or no_headroom_left):
+            outcome = "walk_away_deadlock"
+            deadlock_reason = (
+                f"Deadlock triggered after {stalled_rounds} stalled round(s): reservation bounds "
+                f"({_format_currency(claimant_reservation_cents, currency)} floor vs. "
+                f"{_format_currency(respondent_reservation_cents, currency)} ceiling) leave no ZOPA."
+                if not zopa_exists
+                else f"Deadlock triggered after {stalled_rounds} stalled round(s) with gap stuck at "
+                f"{_format_currency(gap_cents, currency)}."
+            )
+            walk_party = respondent if r_offer >= respondent_reservation_cents else claimant
+            walk_side = "respondent" if walk_party is respondent else "claimant"
+            add_turn(
+                round_num=round_num,
+                side=walk_side,
+                party=walk_party,
+                action="walk_away",
+                offer_cents=r_offer if walk_side == "respondent" else c_offer,
+                rationale=deadlock_reason,
+                citations=respondent_cits if walk_side == "respondent" else claimant_cits,
+            )
+            timeline.append({
+                "round": round_num,
+                "claimant_offer_cents": c_offer,
+                "respondent_offer_cents": r_offer,
+                "gap_cents": gap_cents,
+                "status": "walk_away_deadlock",
+            })
+            break
+
+        timeline.append({
+            "round": round_num,
+            "claimant_offer_cents": c_offer,
+            "respondent_offer_cents": r_offer,
+            "gap_cents": gap_cents,
+            "status": "negotiating",
+        })
+
+    if outcome == "deadlock_timeout":
+        final_gap = max(0, c_offer - r_offer)
+        deadlock_reason = (
+            f"Negotiation timed out after {rounds} round(s) with an unresolved gap of "
+            f"{_format_currency(final_gap, currency)}."
+        )
+        add_turn(
+            round_num=rounds,
+            side="mediator",
+            party=mediator,
+            action="walk_away",
+            offer_cents=None,
+            rationale=deadlock_reason,
+            citations=mediator_cits,
+        )
+        if timeline:
+            timeline[-1]["status"] = "deadlock_timeout"
+
+    final_gap_cents = 0 if outcome == "settled" else max(0, c_offer - r_offer)
+    claimant_surplus_cents = (
+        max(0, settlement_amount_cents - claimant_reservation_cents)
+        if settlement_amount_cents is not None
+        else 0
+    )
+    respondent_surplus_cents = (
+        max(0, respondent_reservation_cents - settlement_amount_cents)
+        if settlement_amount_cents is not None
+        else 0
+    )
+
+    return {
+        "issue": issue,
+        "negotiation_inputs": {
+            "claimant_opening_cents": claimant_opening_cents,
+            "claimant_reservation_cents": claimant_reservation_cents,
+            "respondent_opening_cents": respondent_opening_cents,
+            "respondent_reservation_cents": respondent_reservation_cents,
+            "rounds": rounds,
+            "deadlock_patience": deadlock_patience,
+            "currency": currency,
+        },
+        "parties": {
+            "claimant": {
+                "entity_uuid": claimant["entity_uuid"],
+                "name": claimant["entity_name"],
+                "entity_type": claimant["entity_type"],
+                "stance": claimant["stance"],
+            },
+            "respondent": {
+                "entity_uuid": respondent["entity_uuid"],
+                "name": respondent["entity_name"],
+                "entity_type": respondent["entity_type"],
+                "stance": respondent["stance"],
+            },
+            "mediator": {
+                "entity_uuid": mediator["entity_uuid"],
+                "name": mediator["entity_name"],
+                "entity_type": mediator["entity_type"],
+                "stance": mediator["stance"],
+            },
+        },
+        "zopa": {
+            "exists": zopa_exists,
+            "low_cents": zopa_low_cents,
+            "high_cents": zopa_high_cents,
+            "width_cents": zopa_width_cents,
+        },
+        "outcome": outcome,
+        "settlement_amount_cents": settlement_amount_cents,
+        "final_gap_cents": final_gap_cents,
+        "rounds_completed": len(timeline),
+        "deadlock_reason": deadlock_reason,
+        "surplus_split": {
+            "claimant_surplus_cents": claimant_surplus_cents,
+            "respondent_surplus_cents": respondent_surplus_cents,
+        },
+        "summary": {
+            "outcome": outcome,
+            "settlement_amount_cents": settlement_amount_cents,
+            "final_gap_cents": final_gap_cents,
+            "rounds_completed": len(timeline),
+            "zopa_exists": zopa_exists,
+            "zopa_width_cents": zopa_width_cents,
+            "currency": currency,
+        },
+        "timeline": timeline,
+        "turns": turns,
+        "honest_note": (
+            "Deterministic Negotiation & Settlement Arena respecting strict confidential "
+            "reservation prices and deadlock triggers. Models bargaining dynamics under your "
+            "chosen BATNA constraints and grounded persona leverage, not binding legal or "
+            "commercial advice."
+        ),
+    }
+
+
 def _arenas_root(sim_dir: str) -> str:
     return os.path.join(sim_dir, "arenas")
 
@@ -1257,6 +1638,21 @@ def run_arena(
             graph_data=graph_data,
             graph_index=graph_index,
             storage=storage,
+        )
+    elif kind == "negotiation_arena":
+        raw_issue = str(
+            clean_params.get("issue")
+            or (config or {}).get("simulation_requirement")
+            or ""
+        ).strip()
+        if not raw_issue:
+            raw_issue = f"Commercial / legal settlement negotiation for simulation {sim_id}"
+        if len(raw_issue) > _MAX_MOTION_CHARS:
+            raise ArenaError(f"issue must be at most {_MAX_MOTION_CHARS} characters")
+        body = _run_negotiation_arena(
+            issue=raw_issue,
+            participants=participants,
+            params=clean_params,
         )
     else:
         body = _run_pricing_adoption_lab(
