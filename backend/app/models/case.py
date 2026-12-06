@@ -402,6 +402,7 @@ class Case:
     versions: List[CaseVersion] = field(default_factory=list)
     graph_ids: List[str] = field(default_factory=list)
     tags: List[str] = field(default_factory=list)
+    outcomes: List[Dict[str, Any]] = field(default_factory=list)
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -413,6 +414,7 @@ class Case:
             "versions": [version.to_dict() for version in self.versions],
             "graph_ids": self.graph_ids,
             "tags": self.tags,
+            "outcomes": list(self.outcomes or []),
             "latest_version": self.versions[-1].to_dict() if self.versions else None,
         }
 
@@ -427,6 +429,7 @@ class Case:
             versions=[CaseVersion.from_dict(item) for item in data.get("versions", [])],
             graph_ids=data.get("graph_ids", []),
             tags=data.get("tags", []),
+            outcomes=[dict(o) for o in (data.get("outcomes") or []) if isinstance(o, dict)],
         )
 
 

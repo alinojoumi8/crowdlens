@@ -22,6 +22,12 @@ from ..services.bundle_service import (
 from ..services.ontology_generator import OntologyGenerator
 from ..services.graph_builder import GraphBuilderService
 from ..services.evidence_radar import analyze_missing_evidence
+from ..services.calibration_ledger import (
+    CalibrationError,
+    get_case_calibration,
+    get_workspace_calibration_ledger,
+    record_case_outcome,
+)
 from ..services.embedding_benchmark import DEFAULT_QUERIES, run_embedding_benchmark
 from ..services.text_processor import TextProcessor
 from ..storage.extraction_cache import ExtractionCache
@@ -281,6 +287,56 @@ def compare_case_versions(case_id: str):
         return jsonify({"success": False, "error": str(e)}), 404
     except Exception as e:
         return jsonify({"success": False, "error": str(e), "traceback": traceback.format_exc()}), 500
+
+
+@graph_bp.route('/case/<case_id>/outcomes', methods=['POST'])
+def create_case_outcome(case_id: str):
+    """Record a real-world outcome (30/60/90d) on a Case and compute Brier + postmortem."""
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify({"success": False, "error": "JSON body is required"}), 400
+    storage = current_app.extensions.get('neo4j_storage')
+    try:
+        result = record_case_outcome(
+            case_id,
+            actual_outcome=data.get("actual_outcome", ""),
+            horizon=data.get("horizon", "30d"),
+            observed_at=data.get("observed_at"),
+            version_id=data.get("version_id"),
+            actual_polarity=data.get("actual_polarity", "auto"),
+            actual_numeric_value=data.get("actual_numeric_value"),
+            observed_summary=data.get("observed_summary", ""),
+            missing_evidence_notes=data.get("missing_evidence_notes", ""),
+            storage=storage,
+        )
+        return jsonify({"success": True, "data": result}), 201
+    except CalibrationError as exc:
+        status_code = 404 if "does not exist" in str(exc).lower() else 400
+        return jsonify({"success": False, "error": str(exc)}), status_code
+
+
+@graph_bp.route('/case/<case_id>/calibration', methods=['GET'])
+def read_case_calibration(case_id: str):
+    """Return recorded outcomes, Brier scores, and postmortems for a single Case."""
+    try:
+        result = get_case_calibration(case_id)
+        return jsonify({"success": True, "data": result}), 200
+    except CalibrationError as exc:
+        status_code = 404 if "does not exist" in str(exc).lower() else 400
+        return jsonify({"success": False, "error": str(exc)}), status_code
+
+
+@graph_bp.route('/calibration/ledger', methods=['GET'])
+def read_workspace_calibration_ledger():
+    """Return workspace-wide Calibration Ledger aggregating Brier scores and reliability bins."""
+    try:
+        limit = request.args.get("limit", 200, type=int) or 200
+        limit = max(1, min(limit, 500))
+        result = get_workspace_calibration_ledger(limit=limit)
+        return jsonify({"success": True, "data": result}), 200
+    except Exception as exc:
+        logger.error(f"Failed to build calibration ledger: {exc}")
+        return jsonify({"success": False, "error": str(exc)}), 500
 
 
 @graph_bp.route('/case/<case_id>/documents', methods=['POST'])
