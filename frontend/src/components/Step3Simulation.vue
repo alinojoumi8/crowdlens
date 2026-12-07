@@ -783,6 +783,7 @@ const doStartSimulation = async () => {
       scenario_id: configResponse.data?.active_scenario_id || 'baseline',
       seed: configResponse.data?.seed ?? selected.seed ?? 42,
       memory_mode: realistic ? (selected.memory_mode || 'practical') : 'off',
+      runtime_mode: props.runtimeMode || undefined,
       economy
     }
 

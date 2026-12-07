@@ -3,7 +3,7 @@
 - Parallel Step 2 profile + config preparation with contextvars propagation
 - Skipped time-config LLM call, bounded initial_posts/scheduled_events, fast rule agent config
 - Peak resolve_simulation_start_hour() & short-run parallel agent activation
-- Pure-Python Twitter recsys_type="twitter" (zero twhin-bert)
+- Pure-Python Twitter recsys_type="random" (zero twhin-bert, zero KeyError: 'post_id')
 - --no-wait flag, COMPLETED preservation, and in-process FastTwitterSimRunner E2E
 - Compact small-doc ontology & single-pass ontology+graph fast path preserving provenance
 """
@@ -431,12 +431,78 @@ def test_oasis_twitter_scripts_use_pure_python_twitter_recsys(tmp_path, monkeypa
     )
 
     assert len(created_platforms) == 1
-    assert created_platforms[0]["recsys_type"] == "twitter"
+    assert created_platforms[0]["recsys_type"] == "random"
     assert isinstance(captured_make_kwargs[0]["platform"], FakePlatform)
 
-    # Standalone run_twitter_simulation.py must also configure recsys_type="twitter"
-    standalone_src = (SCRIPTS_DIR / "run_twitter_simulation.py").read_text()
-    assert 'recsys_type="twitter"' in standalone_src
+    # Standalone run_twitter_simulation.py must also configure Platform(..., recsys_type="random")
+    standalone_tree = ast.parse((SCRIPTS_DIR / "run_twitter_simulation.py").read_text())
+    platform_recsys_values = [
+        kw.value.value
+        for node in ast.walk(standalone_tree)
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Name)
+        and node.func.id == "Platform"
+        for kw in node.keywords
+        if kw.arg == "recsys_type" and isinstance(kw.value, ast.Constant)
+    ]
+    assert platform_recsys_values == ["random"]
+
+
+def test_oasis_platform_random_recsys_update_rec_table_avoids_keyerror_and_torch(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    platform_mod = pytest.importorskip("oasis.social_platform.platform")
+    from oasis.social_platform.channel import Channel
+    import oasis.social_platform.recsys as oasis_recsys
+    from oasis.social_platform.typing import RecsysType
+
+    monkeypatch.setattr(
+        oasis_recsys,
+        "get_recsys_model",
+        lambda *args, **kwargs: (_ for _ in ()).throw(
+            AssertionError("get_recsys_model must not be called for random recsys")
+        ),
+    )
+    monkeypatch.setattr(
+        platform_mod,
+        "rec_sys_personalized_with_trace",
+        lambda *args, **kwargs: (_ for _ in ()).throw(
+            AssertionError("rec_sys_personalized_with_trace must not be called for random recsys")
+        ),
+    )
+
+    db_path = str(tmp_path / "twitter_random_smoke.db")
+    platform = platform_mod.Platform(
+        db_path=db_path,
+        channel=Channel(),
+        recsys_type="random",
+        refresh_rec_post_count=2,
+        max_rec_post_len=2,
+        following_post_count=3,
+    )
+    try:
+        assert platform.recsys_type == RecsysType.RANDOM
+
+        async def _exercise():
+            await platform.sign_up(0, ("riders", "Riders Coalition", "Transit advocates"))
+            await platform.sign_up(1, ("commuters", "Commuter Alliance", "Daily commuters"))
+            await platform.create_post(0, "First post on congestion toll")
+            await platform.create_post(1, "Second post on commuter costs")
+            await platform.create_post(0, "Third post on bus reliability")
+            # Traces in OASIS do not have a post_id column; include an explicit
+            # non-post trace too to prove update_rec_table never hits KeyError('post_id').
+            platform.pl_utils._record_trace(1, "do_nothing", {}, 0)
+            await platform.update_rec_table()
+
+        asyncio.run(_exercise())
+
+        trace_cols = [row[1] for row in platform.db_cursor.execute("PRAGMA table_info(trace)").fetchall()]
+        assert "post_id" not in trace_cols
+        rec_rows = platform.db_cursor.execute("SELECT user_id, post_id FROM rec ORDER BY user_id, post_id").fetchall()
+        assert len(rec_rows) == 4  # 2 users x max_rec_post_len=2
+        assert {post_id for _, post_id in rec_rows}.issubset({1, 2, 3})
+    finally:
+        platform.db_cursor.close()
+        platform.db.close()
 
 
 def test_fast_sim_runner_e2e_writes_valid_actions_sqlite_run_state_and_activity(tmp_path):
@@ -675,6 +741,137 @@ def test_simulation_runner_routes_fast_twitter_passes_no_wait_and_preserves_comp
     assert wait_state.runner_status == RunnerStatus.COMPLETED
     assert wait_state.error is None
     assert terminated == ["sim_wait_completed"]
+
+
+def test_fast_runner_triggers_for_explicit_runtime_mode_or_report_depth_and_start_api(tmp_path, monkeypatch):
+    base_agents = [{"agent_id": i, "entity_name": f"Agent {i}", "active_hours": [9, 10]} for i in range(5)]
+
+    # 1. Direct helper checks
+    standard_cfg = {
+        "report_depth": "standard",
+        "prediction_settings": {"report_depth": "standard", "platform": "twitter"},
+        "agent_configs": base_agents,
+    }
+    depth_fast_cfg = {
+        "report_depth": "fast",
+        "prediction_settings": {"report_depth": "fast", "platform": "twitter"},
+        "agent_configs": base_agents,
+    }
+    nested_depth_fast_cfg = {
+        "prediction_settings": {"report_depth": "fast", "platform": "twitter"},
+        "agent_configs": base_agents,
+    }
+
+    assert SimulationRunner._should_use_fast_runner(standard_cfg, "twitter") is False
+    assert SimulationRunner._should_use_fast_runner(standard_cfg, "twitter", runtime_mode="fast") is True
+    assert SimulationRunner._should_use_no_wait(standard_cfg, runtime_mode="fast") is True
+    assert SimulationRunner._should_use_fast_runner(depth_fast_cfg, "twitter") is True
+    assert SimulationRunner._should_use_fast_runner(depth_fast_cfg, "twitter", runtime_mode="realistic") is True
+    assert SimulationRunner._should_use_fast_runner(nested_depth_fast_cfg, "twitter") is True
+    assert SimulationRunner._should_use_fast_runner(depth_fast_cfg, "parallel", runtime_mode="fast") is False
+    assert SimulationRunner._should_use_fast_runner(
+        {**depth_fast_cfg, "economy": {"enabled": True}}, "twitter", runtime_mode="fast"
+    ) is False
+    assert SimulationRunner._should_use_fast_runner(
+        {**depth_fast_cfg, "agent_configs": [{"agent_id": i} for i in range(16)]},
+        "twitter",
+        runtime_mode="fast",
+    ) is False
+
+    # 2. SimulationRunner.start_simulation routes to fast_sim_runner on explicit runtime_mode="fast"
+    #    OR report_depth="fast" in simulation_config.json (0 OASIS subprocess spawns)
+    monkeypatch.setattr(SimulationRunner, "RUN_STATE_DIR", str(tmp_path))
+    for attr in ("_run_states", "_processes", "_fast_stop_events", "_stdout_files", "_stderr_files", "_graph_memory_enabled", "_monitor_threads"):
+        monkeypatch.setattr(SimulationRunner, attr, {})
+    monkeypatch.setattr(SimulationRunner, "_repository", None)
+
+    fast_calls = []
+    monkeypatch.setattr(
+        "app.services.fast_sim_runner.run_fast_twitter_simulation",
+        lambda **kwargs: fast_calls.append(kwargs) or {"completed_rounds": 1, "total_rounds": 1, "total_actions": 1, "stopped": False},
+    )
+    monkeypatch.setattr(
+        "app.services.simulation_runner.subprocess.Popen",
+        lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError("OASIS subprocess must not spawn in fast mode")),
+    )
+
+    sim_runtime = tmp_path / "sim_runtime_arg"
+    sim_runtime.mkdir()
+    (sim_runtime / "simulation_config.json").write_text(json.dumps({
+        **standard_cfg,
+        "time_config": {"total_simulation_hours": 1, "minutes_per_round": 60},
+    }))
+    state_runtime = SimulationRunner.start_simulation(
+        "sim_runtime_arg", platform="twitter", max_rounds=1, runtime_mode="fast"
+    )
+    SimulationRunner._monitor_threads["sim_runtime_arg"].join(timeout=5)
+    assert state_runtime.execution.get("runner_engine") == "fast_in_process"
+    assert json.loads((sim_runtime / "simulation_config.json").read_text())["runtime_mode"] == "fast"
+
+    sim_depth = tmp_path / "sim_depth_fast"
+    sim_depth.mkdir()
+    (sim_depth / "simulation_config.json").write_text(json.dumps({
+        **nested_depth_fast_cfg,
+        "time_config": {"total_simulation_hours": 1, "minutes_per_round": 60},
+    }))
+    state_depth = SimulationRunner.start_simulation("sim_depth_fast", platform="twitter", max_rounds=1)
+    SimulationRunner._monitor_threads["sim_depth_fast"].join(timeout=5)
+    assert state_depth.execution.get("runner_engine") == "fast_in_process"
+    assert len(fast_calls) == 2
+
+    # 3. POST /api/simulation/start forwards runtime_mode to SimulationRunner.start_simulation
+    from flask import Flask
+    from app.api.simulation import simulation_bp
+
+    api_sim_dir = tmp_path / "sim_api_fast"
+    api_sim_dir.mkdir()
+    (api_sim_dir / "simulation_config.json").write_text(json.dumps({
+        "economy": {"enabled": False},
+    }))
+    monkeypatch.setattr(Config, "OASIS_SIMULATION_DATA_DIR", str(tmp_path))
+
+    fake_state = SimpleNamespace(
+        simulation_id="sim_api_fast",
+        project_id="proj_1",
+        graph_id="graph_1",
+        status=SimulationStatus.READY,
+        prediction_settings={"platform": "twitter", "report_depth": "fast"},
+        memory_mode="off",
+    )
+    monkeypatch.setattr(SimulationManager, "get_simulation", lambda self, sid: fake_state if sid == "sim_api_fast" else None)
+    monkeypatch.setattr(SimulationManager, "_save_simulation_state", lambda self, st: None)
+
+    forwarded = []
+    def _fake_start(**kwargs):
+        forwarded.append(kwargs)
+        return SimulationRunState(
+            simulation_id=kwargs["simulation_id"],
+            runner_status=RunnerStatus.RUNNING,
+            total_rounds=2,
+            twitter_running=True,
+            execution={"runner_engine": "fast_in_process"},
+        )
+
+    monkeypatch.setattr(SimulationRunner, "start_simulation", classmethod(lambda cls, **kwargs: _fake_start(**kwargs)))
+
+    app = Flask(__name__)
+    app.register_blueprint(simulation_bp, url_prefix="/api/simulation")
+    resp = app.test_client().post(
+        "/api/simulation/start",
+        json={
+            "simulation_id": "sim_api_fast",
+            "platform": "twitter",
+            "runtime_mode": "fast",
+            "max_rounds": 2,
+        },
+    )
+    assert resp.status_code == 200, resp.get_json()
+    body = resp.get_json()
+    assert body["success"] is True
+    assert body["data"]["runtime_mode"] == "fast"
+    assert len(forwarded) == 1
+    assert forwarded[0]["runtime_mode"] == "fast"
+    assert forwarded[0]["platform"] == "twitter"
 
 
 def test_small_doc_compact_ontology_and_single_pass_graph_build_preserves_provenance(tmp_path, monkeypatch):

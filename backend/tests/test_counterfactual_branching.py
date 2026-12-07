@@ -388,3 +388,70 @@ def test_counterfactual_validation_and_workspace_isolation(monkeypatch, tmp_path
                 list_simulation_branches(base_id)
     finally:
         configure_workspace(None)
+
+
+def test_fork_simulation_inherits_workflow_binding_only_when_baseline_bound(monkeypatch, tmp_path):
+    app, storage, sims_dir = _setup_env(monkeypatch, tmp_path / "wf_fork")
+    _project, _graph_id, base_id = _seed_baseline_simulation(storage, sims_dir)
+    client = app.test_client()
+    ledger = app.extensions["workflow_ledger"]
+
+    # 1. Unbound baseline -> forked simulation remains unbound (no authorization bypass)
+    assert client.get(f"/api/execution/resolve?resource=simulation:{base_id}").get_json()["data"]["workflow_id"] is None
+    unbound_resp = client.post(
+        f"/api/simulation/{base_id}/fork",
+        json={
+            "branch_label": "Unbound counterfactual",
+            "injected_event": "City pauses toll collection for one month.",
+            "trigger_round": 0,
+        },
+    )
+    assert unbound_resp.status_code == 201, unbound_resp.get_data(as_text=True)
+    unbound_fork_id = unbound_resp.get_json()["data"]["simulation_id"]
+    assert client.get(f"/api/execution/resolve?resource=simulation:{unbound_fork_id}").get_json()["data"]["workflow_id"] is None
+
+    start_unbound = client.post(
+        "/api/simulation/start",
+        json={"simulation_id": unbound_fork_id, "platform": "twitter", "max_rounds": 1},
+    )
+    assert start_unbound.status_code == 428
+    assert start_unbound.get_json()["error"] == "authorization_required"
+
+    # 2. Workflow-bound baseline -> forked simulation (and chained forks) bind to the same workflow_id
+    record = ledger.authorize(
+        provider="openai",
+        model="test-model",
+        base_url="https://provider.invalid/v1",
+        request_key="fork-binding-test",
+        input_description="counterfactual fork binding test",
+        max_requests=10,
+        max_seconds=120,
+        confirmed=True,
+        resources=[f"simulation:{base_id}"],
+    )
+    wid = record["workflow_id"]
+    assert client.get(f"/api/execution/resolve?resource=simulation:{base_id}").get_json()["data"]["workflow_id"] == wid
+
+    bound_resp = client.post(
+        f"/api/simulation/{base_id}/fork",
+        json={
+            "branch_label": "Bound counterfactual",
+            "injected_event": "City grants off-peak commercial toll rebates.",
+            "trigger_round": 0,
+        },
+    )
+    assert bound_resp.status_code == 201, bound_resp.get_data(as_text=True)
+    bound_fork_id = bound_resp.get_json()["data"]["simulation_id"]
+    assert client.get(f"/api/execution/resolve?resource=simulation:{bound_fork_id}").get_json()["data"]["workflow_id"] == wid
+
+    chained_resp = client.post(
+        f"/api/simulation/{bound_fork_id}/fork",
+        json={
+            "branch_label": "Chained bound counterfactual",
+            "injected_event": "Transit agency doubles express bus frequency in round 2.",
+            "trigger_round": 2,
+        },
+    )
+    assert chained_resp.status_code == 201, chained_resp.get_data(as_text=True)
+    chained_fork_id = chained_resp.get_json()["data"]["simulation_id"]
+    assert client.get(f"/api/execution/resolve?resource=simulation:{chained_fork_id}").get_json()["data"]["workflow_id"] == wid

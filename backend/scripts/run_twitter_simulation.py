@@ -558,7 +558,8 @@ class TwitterSimulationRunner:
             os.remove(db_path)
             print(f"Old database deleted: {db_path}")
         
-        # Create environment (pure-Python Twitter recsys avoids twhin-bert download/stall)
+        # Create environment (pure-Python random recsys avoids twhin-bert download/stall
+        # and avoids recsys_type="twitter"'s buggy rec_sys_personalized_with_trace)
         print("Create OASIS environment...")
         twitter_platform = oasis.DefaultPlatformType.TWITTER
         if getattr(oasis, "__file__", None):
@@ -568,7 +569,7 @@ class TwitterSimulationRunner:
                 twitter_platform = Platform(
                     db_path=db_path,
                     channel=Channel(),
-                    recsys_type="twitter",
+                    recsys_type="random",
                     refresh_rec_post_count=2,
                     max_rec_post_len=2,
                     following_post_count=3,

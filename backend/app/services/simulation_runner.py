@@ -306,19 +306,41 @@ class SimulationRunner:
         return str(config.get("report_depth") or pred.get("report_depth") or "").strip().lower()
 
     @classmethod
-    def _should_use_no_wait(cls, config: Dict[str, Any]) -> bool:
+    def _effective_runtime_mode(
+        cls,
+        config: Dict[str, Any],
+        runtime_mode: Optional[str] = None,
+    ) -> str:
+        explicit = str(runtime_mode or "").strip().lower()
+        return explicit or cls._resolve_runtime_mode(config)
+
+    @classmethod
+    def _should_use_no_wait(
+        cls,
+        config: Dict[str, Any],
+        runtime_mode: Optional[str] = None,
+    ) -> bool:
         return (
-            cls._resolve_runtime_mode(config) == "fast"
+            cls._effective_runtime_mode(config, runtime_mode) == "fast"
             or cls._resolve_report_depth(config) == "fast"
             or bool(config.get("disable_interviews"))
         )
 
     @classmethod
-    def _should_use_fast_runner(cls, config: Dict[str, Any], platform: str) -> bool:
+    def _should_use_fast_runner(
+        cls,
+        config: Dict[str, Any],
+        platform: str,
+        runtime_mode: Optional[str] = None,
+    ) -> bool:
         agent_count = len(config.get("agent_configs") or [])
         economy_enabled = bool((config.get("economy") or {}).get("enabled", False))
+        is_fast = (
+            cls._effective_runtime_mode(config, runtime_mode) == "fast"
+            or cls._resolve_report_depth(config) == "fast"
+        )
         return (
-            cls._resolve_runtime_mode(config) == "fast"
+            is_fast
             and platform == "twitter"
             and 0 < agent_count <= 15
             and not economy_enabled
@@ -541,6 +563,7 @@ class SimulationRunner:
         seed: Union[int, str, None] = None,
         memory_mode: str = None,
         economy: Optional[Dict[str, Any]] = None,
+        runtime_mode: Optional[str] = None,
     ) -> SimulationRunState:
         """
         Start simulation
@@ -561,6 +584,7 @@ class SimulationRunner:
             "max_rounds": max_rounds,
             "scenario_id": scenario_id,
             "memory_mode": memory_mode,
+            "runtime_mode": runtime_mode,
             "economy_enabled": bool((economy or {}).get("enabled", False)),
         })
 
@@ -593,6 +617,10 @@ class SimulationRunner:
                 config_changed = True
             if memory_mode:
                 config["memory_mode"] = memory_mode
+                config_changed = True
+            normalized_runtime_mode = str(runtime_mode or "").strip().lower() or None
+            if normalized_runtime_mode:
+                config["runtime_mode"] = normalized_runtime_mode
                 config_changed = True
             config["economy"] = normalize_economy_settings(
                 economy or {"enabled": False},
@@ -652,7 +680,7 @@ class SimulationRunner:
                 cls._graph_memory_enabled[simulation_id] = False
         
         # Fast in-process runner path for fast-mode Twitter runs with <= 15 agents
-        if cls._should_use_fast_runner(config, platform):
+        if cls._should_use_fast_runner(config, platform, runtime_mode=normalized_runtime_mode):
             try:
                 return cls._start_fast_simulation(
                     simulation_id=simulation_id,
@@ -711,7 +739,7 @@ class SimulationRunner:
             if total_rounds > 0:
                 cmd.extend(["--max-rounds", str(total_rounds)])
 
-            if cls._should_use_no_wait(config):
+            if cls._should_use_no_wait(config, runtime_mode=normalized_runtime_mode):
                 cmd.append("--no-wait")
             
             # Create main log file to avoid stdout/stderr pipe buffer overflow

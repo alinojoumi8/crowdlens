@@ -1841,6 +1841,12 @@ def start_simulation():
         scenario_id = data.get('scenario_id')
         seed = data.get('seed')
         memory_mode = data.get('memory_mode')
+        raw_runtime_mode = data.get('runtime_mode')
+        if raw_runtime_mode is None and isinstance(data.get('prediction_settings'), dict):
+            raw_runtime_mode = data['prediction_settings'].get('runtime_mode')
+        runtime_mode = str(raw_runtime_mode).strip().lower() if raw_runtime_mode is not None else None
+        if runtime_mode == "":
+            runtime_mode = None
         economy = data.get('economy')
         if economy is not None and not isinstance(economy, dict):
             return jsonify({
@@ -1879,6 +1885,7 @@ def start_simulation():
                 "error": f"Simulation does not exist: {simulation_id}"
             }), 404
 
+        existing_runtime_mode = str((getattr(state, "prediction_settings", {}) or {}).get("runtime_mode") or "").strip().lower() or None
         prediction_settings = normalize_prediction_settings(
             {
                 **(getattr(state, "prediction_settings", {}) or {}),
@@ -1886,6 +1893,9 @@ def start_simulation():
                 **data,
             }
         )
+        effective_runtime_mode = runtime_mode or existing_runtime_mode
+        if effective_runtime_mode:
+            prediction_settings["runtime_mode"] = effective_runtime_mode
         if max_rounds is None:
             max_rounds = prediction_settings.get("max_rounds")
         if scenario_id is None:
@@ -1983,6 +1993,7 @@ def start_simulation():
             seed=seed,
             memory_mode=memory_mode,
             economy=economy,
+            runtime_mode=runtime_mode,
         )
         
         # Update simulation status
@@ -2003,6 +2014,8 @@ def start_simulation():
             response_data['seed'] = seed
         if memory_mode:
             response_data['memory_mode'] = memory_mode
+        if runtime_mode:
+            response_data['runtime_mode'] = runtime_mode
         response_data['prediction_settings'] = prediction_settings
         economy_config_path = os.path.join(
             Config.OASIS_SIMULATION_DATA_DIR, simulation_id, "simulation_config.json"

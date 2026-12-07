@@ -354,7 +354,14 @@ def install_workflow_controls(app):
             '/api/graph/ontology/generate': ('project',),
             '/api/simulation/create': ('simulation',),
             '/api/report/generate': ('report',),
-        }.get(request.path, ('report',) if request.path.endswith('/accept') else ())
+        }.get(
+            request.path,
+            ('simulation',)
+            if request.endpoint == 'simulation.fork_simulation_branch'
+            else ('report',)
+            if request.path.endswith('/accept')
+            else (),
+        )
         wid = getattr(g, 'workflow_id', None)
         if ledger and wid and response.status_code < 400 and response.is_json:
             payload = response.get_json(silent=True) or {}

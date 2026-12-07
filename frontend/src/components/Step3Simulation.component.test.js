@@ -320,3 +320,30 @@ it('unlocks Generate review report before running social rounds when Evidence-on
   await flushPromises()
   expect(mockPush).toHaveBeenCalledWith({ name: 'Report', params: { reportId: 'report_ev_skip' } })
 })
+
+it('forwards runtime_mode in the startSimulation payload', async () => {
+  wrapper = mount(Step3Simulation, { props: { simulationId: 'sim_test', runtimeMode: 'fast' } })
+  await flushPromises()
+  await wrapper.get('button.start').trigger('click')
+  await flushPromises()
+  expect(startSimulation).toHaveBeenCalledWith(expect.objectContaining({
+    simulation_id: 'sim_test',
+    platform: 'twitter',
+    runtime_mode: 'fast',
+    memory_mode: 'off',
+    enable_graph_memory_update: false
+  }))
+
+  wrapper.unmount()
+  startSimulation.mockClear()
+
+  wrapper = mount(Step3Simulation, { props: { simulationId: 'sim_test', runtimeMode: 'realistic' } })
+  await flushPromises()
+  await wrapper.get('button.start').trigger('click')
+  await flushPromises()
+  expect(startSimulation).toHaveBeenCalledWith(expect.objectContaining({
+    simulation_id: 'sim_test',
+    platform: 'twitter',
+    runtime_mode: 'realistic'
+  }))
+})
