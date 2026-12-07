@@ -45,10 +45,24 @@ def test_stop_and_runtime_close_admission_without_refund(tmp_path):
         acknowledge_unknown=True, request_key='explicit-extension')
     with pytest.raises(WorkflowHalt, match='superseded'):
         ledger.checkpoint(wid, 1)
+    # Idle pauses while in_flight == 0 do not burn active max_seconds.
+    now[0] += 31
+    assert ledger.status(wid)['state'] == 'authorized'
+    assert ledger.status(wid)['epoch_active_seconds'] == 0.0
+    # Active execution spanning beyond max_seconds closes admission with runtime_limit.
+    ticket2 = ledger.admit(wid, 2, 'report', 'synthetic', 'http://127.0.0.1:1/anthropic')
     now[0] += 31
     with pytest.raises(WorkflowHalt, match='runtime_limit'):
         ledger.admit(wid, 2, 'report', 'synthetic', 'http://127.0.0.1:1/anthropic')
-    assert ledger.status(wid)['admitted'] == 1
+    ledger.finish(ticket2, status='response', usage={'input_tokens': 5}, http_status=200)
+    assert ledger.status(wid)['admitted'] == 2
+    # Generous wall-clock session TTL still expires abandoned idle workflows.
+    ledger.reauthorize(wid, max_requests=6, max_seconds=30, confirmed=True,
+        acknowledge_unknown=True, request_key='session-ttl-check')
+    now[0] += 86401
+    with pytest.raises(WorkflowHalt, match='runtime_limit'):
+        ledger.admit(wid, 3, 'report', 'synthetic', 'http://127.0.0.1:1/anthropic')
+    assert ledger.status(wid)['admitted'] == 2
 
 
 def test_physical_retries_are_counted_and_late_result_is_rejected(tmp_path, monkeypatch):

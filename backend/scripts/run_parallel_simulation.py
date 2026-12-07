@@ -1096,9 +1096,27 @@ async def run_twitter_simulation(
     if os.path.exists(db_path):
         os.remove(db_path)
     
+    # Use pure-Python Twitter recsys instead of DefaultPlatformType.TWITTER's
+    # twhin-bert default (which downloads a 1.12GB model and stalls CPU PyTorch).
+    twitter_platform = oasis.DefaultPlatformType.TWITTER
+    if getattr(oasis, "__file__", None):
+        try:
+            from oasis.social_platform.channel import Channel
+            from oasis.social_platform.platform import Platform
+            twitter_platform = Platform(
+                db_path=db_path,
+                channel=Channel(),
+                recsys_type="twitter",
+                refresh_rec_post_count=2,
+                max_rec_post_len=2,
+                following_post_count=3,
+            )
+        except Exception:
+            twitter_platform = oasis.DefaultPlatformType.TWITTER
+
     result.env = oasis.make(
         agent_graph=result.agent_graph,
-        platform=oasis.DefaultPlatformType.TWITTER,
+        platform=twitter_platform,
         database_path=db_path,
         semaphore=30,  # Limit maximum concurrent LLM requests to prevent API overload
     )

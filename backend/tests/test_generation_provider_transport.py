@@ -51,8 +51,12 @@ def test_preparation_uses_minimax_messages(monkeypatch, generator_kind, json_for
         result = generator._call_llm_with_retry("Return a JSON object.", "Return JSON only.")
 
     assert result["bio"] == result_data["bio"]
-    # Profile generation appends its forecast directives to the generated text.
-    assert result["persona"].startswith(result_data["persona"])
+    if generator_kind == "profile":
+        # Profile generation prepends its forecast directives ahead of the generated text.
+        assert result["persona"].startswith("Forecast role:")
+        assert result["persona"].endswith(result_data["persona"])
+    else:
+        assert result["persona"] == result_data["persona"]
     assert len(calls) == 1
     assert calls[0][0] == "https://api.minimax.io/anthropic/v1/messages"
     assert calls[0][1]["model"] == "MiniMax-M3"

@@ -222,6 +222,27 @@ def update_memory_summaries(simulation_dir: str, round_num: int) -> None:
     save_memory_summaries(simulation_dir, summaries)
 
 
+def _effective_total_rounds(config: Dict[str, Any]) -> Optional[int]:
+    """Resolve effective total rounds from config when explicitly configured."""
+    effective = (config.get("effective_settings") or {}).get("round_limit")
+    if isinstance(effective, int) and not isinstance(effective, bool) and effective > 0:
+        return effective
+    time_config = config.get("time_config") or {}
+    pred = config.get("prediction_settings") or {}
+    total_hours = time_config.get("total_simulation_hours")
+    minutes_per_round = time_config.get("minutes_per_round")
+    duration_rounds = None
+    if total_hours and minutes_per_round:
+        try:
+            duration_rounds = max(1, int(total_hours * 60) // max(1, int(minutes_per_round)))
+        except (TypeError, ValueError):
+            duration_rounds = None
+    cap = pred.get("max_rounds")
+    if isinstance(cap, int) and not isinstance(cap, bool) and cap > 0:
+        return min(duration_rounds, cap) if duration_rounds else cap
+    return duration_rounds
+
+
 def select_active_agents_for_round(
     env,
     config: Dict[str, Any],
@@ -251,14 +272,33 @@ def select_active_agents_for_round(
     peak_hours = time_config.get("peak_hours", [9, 10, 11, 14, 15, 20, 21, 22])
     off_peak_hours = time_config.get("off_peak_hours", [0, 1, 2, 3, 4, 5])
 
-    if current_hour in peak_hours:
-        multiplier = time_config.get("peak_activity_multiplier", 1.5)
-    elif current_hour in off_peak_hours:
-        multiplier = time_config.get("off_peak_activity_multiplier", 0.3)
-    else:
-        multiplier = 1.0
+    total_rounds = _effective_total_rounds(config)
+    is_short_run = total_rounds is not None and total_rounds <= 6
 
-    target_count = max(1, int(random.uniform(base_min, base_max) * multiplier))
+    if is_short_run:
+        # Short runs (<= 6 rounds) honor active_agents_per_round directly so awake
+        # agents act in parallel instead of being choked to 1 agent/round.
+        pred = config.get("prediction_settings") or {}
+        effective = config.get("effective_settings") or {}
+        desired = (
+            pred.get("active_agents_per_round")
+            or effective.get("active_agents_per_round")
+            or base_max
+        )
+        try:
+            desired_int = int(desired)
+        except (TypeError, ValueError):
+            desired_int = int(base_max)
+        target_count = max(1, min(len(agent_configs), max(1, desired_int))) if agent_configs else 0
+    else:
+        if current_hour in peak_hours:
+            multiplier = time_config.get("peak_activity_multiplier", 1.5)
+        elif current_hour in off_peak_hours:
+            multiplier = time_config.get("off_peak_activity_multiplier", 0.3)
+        else:
+            multiplier = 1.0
+        target_count = max(1, int(random.uniform(base_min, base_max) * multiplier))
+
     weighted_candidates = []
     for cfg in agent_configs:
         agent_id = cfg.get("agent_id", 0)
@@ -274,8 +314,8 @@ def select_active_agents_for_round(
             0.98,
             activity * (0.55 + min(posts + comments, 4.0) * 0.12) * (0.8 + influence * 0.08) * response_boost,
         )
-        if random.random() < activation_probability:
-            weighted_candidates.append((agent_id, max(0.01, influence * activation_probability)))
+        if is_short_run or random.random() < activation_probability:
+            weighted_candidates.append((agent_id, max(0.01, influence * max(activation_probability, 0.1))))
 
     selected_ids = _weighted_sample_without_replacement(weighted_candidates, target_count)
     active_agents = []
@@ -287,40 +327,61 @@ def select_active_agents_for_round(
     return active_agents
 
 
+def _parse_hour_set(raw_hours: Any) -> set:
+    hours = set()
+    for hour in (raw_hours or []):
+        if isinstance(hour, bool):
+            continue
+        try:
+            hours.add(int(hour) % 24)
+        except (TypeError, ValueError):
+            continue
+    return hours
+
+
 def resolve_simulation_start_hour(config: Dict[str, Any]) -> int:
     """Resolve the hour-of-day the simulation clock starts at.
 
-    Without an offset the clock starts at hour 0 (midnight), when agents are
-    asleep (their active_hours and the peak/work windows exclude the small
-    hours). Short or truncated runs then activate zero agents and produce no
-    actions, and every full run wastes its opening hours. Starting at the
-    earliest hour an agent is actually active makes round 0 productive.
+    Picks the peak/work hour with maximum active-agent overlap (never choosing
+    an off_peak_hours hour such as 04:00 AM unless every configured agent is
+    exclusively active off-peak).
     """
     time_config = config.get("time_config", {})
     explicit = time_config.get("start_hour")
-    if isinstance(explicit, (int, float)):
+    if isinstance(explicit, (int, float)) and not isinstance(explicit, bool):
         return int(explicit) % 24
 
-    # Earliest hour any agent declares itself active.
-    agent_hours = set()
-    for cfg in config.get("agent_configs", []):
-        for hour in (cfg.get("active_hours") or []):
-            try:
-                agent_hours.add(int(hour) % 24)
-            except (TypeError, ValueError):
-                continue
-    if agent_hours:
-        return min(agent_hours)
+    off_peak_hours = _parse_hour_set(time_config.get("off_peak_hours") or [0, 1, 2, 3, 4, 5])
+    peak_hours = _parse_hour_set(time_config.get("peak_hours") or [19, 20, 21, 22])
+    work_hours = _parse_hour_set(time_config.get("work_hours") or list(range(9, 19)))
 
-    # Fall back to the configured peak/morning windows, else a sane morning default.
-    for key in ("peak_hours", "morning_hours", "work_hours"):
-        hours = time_config.get(key) or []
+    overlap: Dict[int, int] = {}
+    for cfg in config.get("agent_configs", []):
+        agent_hours = _parse_hour_set(cfg.get("active_hours"))
+        for hour in agent_hours:
+            overlap[hour] = overlap.get(hour, 0) + 1
+
+    if overlap:
+        non_off_peak = [hour for hour in overlap if hour not in off_peak_hours]
+        candidates = non_off_peak if non_off_peak else list(overlap.keys())
+        return max(
+            candidates,
+            key=lambda hour: (
+                overlap[hour],
+                2 if hour in peak_hours else (1 if hour in work_hours else 0),
+                -hour,
+            ),
+        )
+
+    # Fall back to configured peak/work/morning windows outside off-peak hours.
+    for key in ("peak_hours", "work_hours", "morning_hours"):
+        hours = sorted(_parse_hour_set(time_config.get(key)) - off_peak_hours)
         if hours:
-            try:
-                return int(min(hours)) % 24
-            except (TypeError, ValueError):
-                continue
-    return 8
+            return hours[0]
+    for fallback in (9, 10, 14, 19, 8):
+        if fallback not in off_peak_hours:
+            return fallback
+    return 9
 
 
 def _recent_event_response_boost(config: Dict[str, Any], cfg: Dict[str, Any], round_num: int) -> float:

@@ -276,6 +276,20 @@ def provenance_issues(content, grounding, forecast, report=None):
                     for card in summary_sources
                 )
             if not sourced:
+                sourced = any(
+                    row.get('origin') == 'model_action'
+                    and row.get('reference')
+                    and f"[{row['reference']}]" in paragraph
+                    and any(
+                        float(value) == float(number)
+                        for value in re.findall(
+                            r'(\d+(?:\.\d+)?)\s*%',
+                            str((row.get('action_args') or {}).get('content', '')),
+                        )
+                    )
+                    for row in actions
+                )
+            if not sourced:
                 issues.append({'code': 'forecast_probability_mismatch', 'blocking': True,
                     'message': 'Numerical percentages outside the frozen forecast table require an original-source reference and matching source number.',
                     'received_percent': number})

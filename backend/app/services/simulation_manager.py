@@ -8,16 +8,21 @@ from .quota_io import open, write_text
 
 from ..services.workspace import owned, require, register, visible
 
+import concurrent.futures
 import os
 import json
 import shutil
+import threading
+from contextlib import contextmanager
+from contextvars import copy_context
 from typing import Dict, Any, List, Optional
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import Enum
 
 from ..config import Config
-from .task_execution import simulation_write, publication_guard
+from .task_execution import OwnershipLost, simulation_write, publication_guard
+from .workflow_execution import WorkflowHalt
 from ..utils.logger import get_logger
 from ..utils.timing import PhaseTimer
 from .entity_reader import EntityReader, FilteredEntities
@@ -278,6 +283,13 @@ class SimulationManager:
         simulation_id = f"sim_{uuid.uuid4().hex[:12]}"
         
         register('simulation', simulation_id, parents=[('project', project_id), ('graph', graph_id)])
+        raw_pred = prediction_settings if isinstance(prediction_settings, dict) else {}
+        normalized_pred = normalize_prediction_settings(prediction_settings)
+        raw_runtime_mode = str(raw_pred.get("runtime_mode") or "").strip().lower()
+        if raw_runtime_mode:
+            normalized_pred["runtime_mode"] = raw_runtime_mode
+        if "use_llm_for_profiles" in raw_pred and raw_pred["use_llm_for_profiles"] is not None:
+            normalized_pred["use_llm_for_profiles"] = bool(raw_pred["use_llm_for_profiles"])
         state = SimulationState(
             simulation_id=simulation_id,
             project_id=project_id,
@@ -285,7 +297,7 @@ class SimulationManager:
             enable_twitter=enable_twitter,
             enable_reddit=enable_reddit,
             status=SimulationStatus.CREATED,
-            prediction_settings=normalize_prediction_settings(prediction_settings),
+            prediction_settings=normalized_pred,
         )
         state.report_mode = state.prediction_settings.get("report_mode", "litigation_case")
         state.report_depth = state.prediction_settings.get("report_depth", "standard")
@@ -336,10 +348,27 @@ class SimulationManager:
             raise ValueError(f"Simulation does not exist: {simulation_id}")
 
         timing = PhaseTimer("simulation_prepare", metadata={"simulation_id": simulation_id})
+        progress_lock = threading.Lock()
+
+        @contextmanager
+        def locked_phase(name: str, label: str, metadata: Optional[Dict[str, Any]] = None):
+            with progress_lock:
+                timing.start(name, label=label, metadata=metadata)
+            try:
+                yield
+            except Exception as exc:
+                with progress_lock:
+                    timing.finish(name, status="failed", error=str(exc))
+                raise
+            else:
+                with progress_lock:
+                    timing.finish(name)
 
         def emit_progress(stage: str, progress: int, message: str, **kwargs):
             if progress_callback:
-                progress_callback(stage, progress, message, timing=timing.snapshot(), **kwargs)
+                with progress_lock:
+                    snap = timing.snapshot()
+                    progress_callback(stage, progress, message, timing=snap, **kwargs)
 
         try:
             state.status = SimulationStatus.PREPARING
@@ -355,9 +384,14 @@ class SimulationManager:
             state.scenario_pack = forecast_settings.scenario_pack
             state.ensemble_runs = forecast_settings.ensemble_runs
             state.memory_mode = forecast_settings.memory_mode
-            state.prediction_settings = normalize_prediction_settings(
-                prediction_settings or state.prediction_settings
-            )
+            raw_prediction_settings = prediction_settings if prediction_settings is not None else state.prediction_settings
+            raw_runtime_mode = str((raw_prediction_settings or {}).get("runtime_mode") or "").strip().lower()
+            raw_use_llm = (raw_prediction_settings or {}).get("use_llm_for_profiles")
+            state.prediction_settings = normalize_prediction_settings(raw_prediction_settings)
+            if raw_runtime_mode:
+                state.prediction_settings["runtime_mode"] = raw_runtime_mode
+            if raw_use_llm is not None:
+                state.prediction_settings["use_llm_for_profiles"] = bool(raw_use_llm)
             state.report_mode = state.prediction_settings.get("report_mode", state.report_mode)
             state.report_depth = state.prediction_settings.get("report_depth", state.report_depth)
             state.timings = {**(state.timings or {}), "simulation_prepare": timing.snapshot()}
@@ -408,23 +442,41 @@ class SimulationManager:
                 self._save_simulation_state(state)
                 return state
             
-            # ========== Phase 2: Generate Agent Profile ==========
+            # ========== Phase 2 & 3: Generate Agent Profiles and Simulation Config concurrently ==========
             total_entities = len(filtered.entities)
-            
+            preset_name = str(state.prediction_settings.get("preset") or "").strip().lower()
+            is_fast_preset = (
+                raw_runtime_mode == "fast"
+                or state.report_depth == "fast"
+                or preset_name.startswith("quick_")
+            )
+            if raw_use_llm is False:
+                effective_use_llm_for_profiles = False
+            elif use_llm_for_profiles is None:
+                effective_use_llm_for_profiles = not is_fast_preset
+            else:
+                effective_use_llm_for_profiles = bool(use_llm_for_profiles)
+
             emit_progress(
                 "generating_profiles", 0,
                 "Starting generation...",
                 current=0,
                 total=total_entities
             )
-            
-            # Pass graph_id to enable graph retrieval functionality, get richer context
+            emit_progress(
+                "generating_config", 0,
+                "Analyzing simulation requirements...",
+                current=0,
+                total=3
+            )
+
+            forecast_dict = forecast_settings.to_dict()
             generator = OasisProfileGenerator(
                 storage=storage,
                 graph_id=state.graph_id,
-                forecast_settings=forecast_settings.to_dict(),
+                forecast_settings=forecast_dict,
             )
-            
+
             def profile_progress(current, total, msg):
                 emit_progress(
                     "generating_profiles",
@@ -434,8 +486,7 @@ class SimulationManager:
                     total=total,
                     item_name=msg
                 )
-            
-            # Set real-time save file path (prefer Reddit JSON format)
+
             realtime_output_path = None
             realtime_platform = "reddit"
             if state.enable_reddit:
@@ -444,22 +495,56 @@ class SimulationManager:
             elif state.enable_twitter:
                 realtime_output_path = os.path.join(sim_dir, "twitter_profiles.csv")
                 realtime_platform = "twitter"
-            
-            with timing.time("generate_profiles", label="Generate agent profiles", metadata={"entity_count": total_entities}):
-                profiles = generator.generate_profiles_from_entities(
-                    entities=filtered.entities,
-                    use_llm=use_llm_for_profiles,
-                    progress_callback=profile_progress,
-                    graph_id=state.graph_id,  # Pass graph_id for graph retrieval
-                    parallel_count=parallel_profile_count or state.prediction_settings.get('profile_parallelism', 3),
-                    realtime_output_path=realtime_output_path,  # Real-time save path
-                    output_platform=realtime_platform  # Output format
+
+            def _run_profiles():
+                with locked_phase("generate_profiles", "Generate agent profiles", {"entity_count": total_entities}):
+                    return generator.generate_profiles_from_entities(
+                        entities=filtered.entities,
+                        use_llm=effective_use_llm_for_profiles,
+                        progress_callback=profile_progress,
+                        graph_id=state.graph_id,
+                        parallel_count=parallel_profile_count or state.prediction_settings.get('profile_parallelism', 3),
+                        realtime_output_path=realtime_output_path,
+                        output_platform=realtime_platform,
+                    )
+
+            def _run_config():
+                config_generator = SimulationConfigGenerator()
+                emit_progress(
+                    "generating_config", 30,
+                    "Calling LLM to generate config...",
+                    current=1,
+                    total=3
                 )
-            
+                with locked_phase("generate_config", "Generate simulation config", {"entity_count": total_entities}):
+                    return config_generator.generate_config(
+                        simulation_id=simulation_id,
+                        project_id=state.project_id,
+                        graph_id=state.graph_id,
+                        simulation_requirement=simulation_requirement,
+                        document_text=document_text,
+                        entities=filtered.entities,
+                        enable_twitter=state.enable_twitter,
+                        enable_reddit=state.enable_reddit,
+                        forecast_settings=forecast_dict,
+                        prediction_settings=state.prediction_settings,
+                    )
+
+            executor = concurrent.futures.ThreadPoolExecutor(max_workers=2)
+            halted = False
+            try:
+                profiles_future = executor.submit(copy_context().run, _run_profiles)
+                config_future = executor.submit(copy_context().run, _run_config)
+                profiles = profiles_future.result()
+                sim_params = config_future.result()
+            except (OwnershipLost, WorkflowHalt):
+                halted = True
+                raise
+            finally:
+                executor.shutdown(wait=not halted, cancel_futures=halted)
+
             state.profiles_count = len(profiles)
-            
-            # Save Profile files (Note: Twitter uses CSV format, Reddit uses JSON format)
-            # Reddit has been saved in real-time during generation, save once more here to ensure completeness
+
             emit_progress(
                 "generating_profiles", 95,
                 "Saving Profile files...",
@@ -467,7 +552,7 @@ class SimulationManager:
                 total=total_entities
             )
 
-            with timing.time("save_profiles", label="Persist generated profiles", metadata={"profile_count": len(profiles)}):
+            with locked_phase("save_profiles", "Persist generated profiles", {"profile_count": len(profiles)}):
                 if state.enable_reddit:
                     generator.save_profiles(
                         profiles=profiles,
@@ -489,37 +574,6 @@ class SimulationManager:
                 current=len(profiles),
                 total=len(profiles)
             )
-            
-            # ========== Phase 3: LLM intelligent generation of simulation config ==========
-            emit_progress(
-                "generating_config", 0,
-                "Analyzing simulation requirements...",
-                current=0,
-                total=3
-            )
-            
-            config_generator = SimulationConfigGenerator()
-            
-            emit_progress(
-                "generating_config", 30,
-                "Calling LLM to generate config...",
-                current=1,
-                total=3
-            )
-
-            with timing.time("generate_config", label="Generate simulation config", metadata={"profile_count": len(profiles)}):
-                sim_params = config_generator.generate_config(
-                    simulation_id=simulation_id,
-                    project_id=state.project_id,
-                    graph_id=state.graph_id,
-                    simulation_requirement=simulation_requirement,
-                    document_text=document_text,
-                    entities=filtered.entities,
-                    enable_twitter=state.enable_twitter,
-                    enable_reddit=state.enable_reddit,
-                    forecast_settings=forecast_settings.to_dict(),
-                    prediction_settings=state.prediction_settings,
-                )
 
             emit_progress(
                 "generating_config", 70,
@@ -530,9 +584,11 @@ class SimulationManager:
 
             # Save config files
             config_path = os.path.join(sim_dir, "simulation_config.json")
-            with publication_guard(), timing.time("save_config", label="Persist simulation config"):
+            with publication_guard(), locked_phase("save_config", "Persist simulation config"):
                 config_data = sim_params.to_dict()
                 config_data['participant_selection'] = state.participant_selection
+                if raw_runtime_mode:
+                    config_data['runtime_mode'] = raw_runtime_mode
                 from ..models.project import ProjectManager
                 project = ProjectManager.get_project(state.project_id) if state.project_id else None
                 if project:

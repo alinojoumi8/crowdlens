@@ -13,6 +13,7 @@ from .llm_fallback import (fallback_settings, is_limit_error, mark_primary_limit
 import json
 import os
 import re
+import threading
 import time
 from typing import Optional, Dict, Any, List
 from openai import OpenAI
@@ -151,6 +152,7 @@ class LLMClient:
     ):
         self.fallback = fallback
         self._backup_client = None
+        self._thread_state = threading.local()
         self.api_key = api_key or Config.LLM_API_KEY
         self.base_url = base_url or Config.LLM_BASE_URL
         self.model = model or Config.LLM_MODEL_NAME
@@ -170,6 +172,19 @@ class LLMClient:
         # Read from env OLLAMA_NUM_CTX, default 8192 (Ollama default is only 2048).
         self._num_ctx = int(os.environ.get('OLLAMA_NUM_CTX', '8192'))
 
+    @property
+    def _last_finish_reason(self) -> Optional[str]:
+        state = getattr(self, "_thread_state", None)
+        return getattr(state, "last_finish_reason", None) if state is not None else None
+
+    @_last_finish_reason.setter
+    def _last_finish_reason(self, value: Optional[str]) -> None:
+        state = getattr(self, "_thread_state", None)
+        if state is None:
+            state = threading.local()
+            self._thread_state = state
+        state.last_finish_reason = value
+
     def _is_ollama(self) -> bool:
         """Check if we're talking to an Ollama server."""
         return '11434' in (self.base_url or '')
@@ -183,7 +198,12 @@ class LLMClient:
         messages: List[Dict[str, str]],
         temperature: float = 0.7,
         max_tokens: Optional[int] = 4096,
-        *, request_timeout=None, request_max_retries=None, usage_callback=None, failover_on_limit=False,
+        *,
+        request_timeout=None,
+        request_max_retries=None,
+        usage_callback=None,
+        failover_on_limit=False,
+        reasoning_effort: Optional[str] = None,
     ) -> str:
         """Send chat request to an Anthropic Messages compatible endpoint."""
         self._last_finish_reason = None
@@ -195,9 +215,10 @@ class LLMClient:
         ]
 
         effective_max_tokens = 4096 if max_tokens is None else max_tokens
+        effort = reasoning_effort or "low"
         body: Dict[str, Any] = {
             "model": self.model,
-            **anthropic_output_settings(self.model, effective_max_tokens),
+            **anthropic_output_settings(self.model, effective_max_tokens, effort=effort),
             "messages": chat_messages,
         }
         if system_messages:
@@ -227,12 +248,31 @@ class LLMClient:
 
         stop_reason = data.get("stop_reason")
         self._last_finish_reason = stop_reason
-        text_parts = [
-            item.get("text", "")
-            for item in data.get("content", [])
-            if item.get("type") == "text" and item.get("text")
-        ]
-        content = clean_model_text("\n".join(text_parts))
+        content_parts: List[str] = []
+        for item in data.get("content", []):
+            if not isinstance(item, dict):
+                continue
+            block_type = item.get("type")
+            if block_type == "text" and item.get("text"):
+                cleaned_text = clean_model_text(str(item["text"]))
+                if cleaned_text:
+                    content_parts.append(cleaned_text)
+            elif block_type == "tool_use" and item.get("name"):
+                tool_input = item.get("input")
+                if isinstance(tool_input, str):
+                    try:
+                        parsed_input = json.loads(tool_input)
+                        tool_input = parsed_input if isinstance(parsed_input, dict) else {}
+                    except json.JSONDecodeError:
+                        tool_input = {}
+                elif not isinstance(tool_input, dict):
+                    tool_input = {}
+                payload = json.dumps(
+                    {"name": str(item["name"]), "arguments": tool_input},
+                    ensure_ascii=False,
+                )
+                content_parts.append(f"<tool_call>\n{payload}\n</tool_call>")
+        content = "\n".join(content_parts).strip()
         if not content:
             # Keep diagnostics structural: never expose private prompts or thinking.
             block_types = sorted({str(item.get("type", "unknown")) for item in data.get("content", [])})
@@ -316,12 +356,17 @@ class LLMClient:
         temperature: float = 0.7,
         max_tokens: Optional[int] = 4096,
         response_format: Optional[Dict] = None,
-        *, request_timeout=None, request_max_retries=None, usage_callback=None,
+        *,
+        request_timeout=None,
+        request_max_retries=None,
+        usage_callback=None,
+        reasoning_effort: Optional[str] = None,
     ) -> str:
         """Send a chat request; use the backup model when the main one is rate limited."""
         call = dict(messages=messages, temperature=temperature, max_tokens=max_tokens,
                     response_format=response_format, request_timeout=request_timeout,
-                    request_max_retries=request_max_retries, usage_callback=usage_callback)
+                    request_max_retries=request_max_retries, usage_callback=usage_callback,
+                    reasoning_effort=reasoning_effort)
         backup = self._backup()
         if backup and primary_limited(self.model, self.base_url):
             result = backup.chat(**call)
@@ -344,7 +389,12 @@ class LLMClient:
         temperature: float = 0.7,
         max_tokens: Optional[int] = 4096,
         response_format: Optional[Dict] = None,
-        *, request_timeout=None, request_max_retries=None, usage_callback=None, failover_on_limit=False,
+        *,
+        request_timeout=None,
+        request_max_retries=None,
+        usage_callback=None,
+        failover_on_limit=False,
+        reasoning_effort: Optional[str] = None,
     ) -> str:
         """
         Send chat request
@@ -364,8 +414,11 @@ class LLMClient:
                 messages=messages,
                 temperature=temperature,
                 max_tokens=max_tokens,
-                request_timeout=request_timeout, request_max_retries=request_max_retries, usage_callback=usage_callback,
+                request_timeout=request_timeout,
+                request_max_retries=request_max_retries,
+                usage_callback=usage_callback,
                 failover_on_limit=failover_on_limit,
+                reasoning_effort=reasoning_effort,
             )
 
         extra_body = None
@@ -442,6 +495,7 @@ class LLMClient:
         request_max_retries=None,
         usage_callback=None,
         response_callback=None,
+        reasoning_effort: Optional[str] = None,
     ) -> Dict[str, Any]:
         """
         Send chat request and return JSON
@@ -469,6 +523,7 @@ class LLMClient:
                     request_timeout=request_timeout,
                     request_max_retries=request_max_retries,
                     usage_callback=usage_callback,
+                    reasoning_effort=reasoning_effort,
                 ).items() if v is not None}),
             )
             backup = self._backup()
@@ -527,6 +582,7 @@ class LLMClient:
                 request_timeout=request_timeout,
                 request_max_retries=request_max_retries,
                 usage_callback=usage_callback,
+                reasoning_effort=reasoning_effort,
             ).items()
             if v is not None
         }

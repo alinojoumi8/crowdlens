@@ -31,6 +31,7 @@ from ..services.calibration_ledger import (
 from ..services.embedding_benchmark import DEFAULT_QUERIES, run_embedding_benchmark
 from ..services.text_processor import TextProcessor
 from ..storage.extraction_cache import ExtractionCache
+from ..storage.ner_extractor import NERExtractor
 from ..utils.file_parser import FileParser
 from ..utils.ingestion_limits import MAX_SOURCES, MAX_BATCH_TEXT_CHARS
 from ..utils.url_fetcher import fetch_url, parse_urls
@@ -79,6 +80,12 @@ def _validate_source_batch(files, source_urls=()):
 def _check_batch_text(text):
     if len(text) > MAX_BATCH_TEXT_CHARS:
         raise ValueError('Source batch exceeds the extracted-text limit; split it and retry.')
+
+
+def _parse_bool_flag(raw) -> bool:
+    if isinstance(raw, bool):
+        return raw
+    return str(raw or "").strip().lower() in {"1", "true", "yes", "on"}
 
 
 # ============== Project Management Interface ==============
@@ -658,16 +665,54 @@ def generate_ontology():
             ProjectManager.save_document_texts(project.project_id, stored_documents)
         logger.info(f"Text extraction completed, total {len(all_text)} characters")
 
-        # Generate ontology
-        logger.info("Calling LLM to generate ontology definition...")
-        generator = OntologyGenerator()
-        with timing.time("ontology_llm", label="Generate ontology with LLM", metadata={"document_count": len(ontology_texts)}):
-            ontology = generator.generate(
-                document_texts=ontology_texts,
-                simulation_requirement=simulation_requirement,
-                additional_context=additional_context if additional_context else None
-            )
+        # Generate ontology (or optional single-pass ontology + graph extraction for small fast_scan docs)
+        single_pass_requested = _parse_bool_flag(request.form.get('single_pass'))
+        build_mode_for_onto = (project.graph_build_settings or {}).get("build_mode")
+        single_pass_limit = int(getattr(NERExtractor, "SINGLE_PASS_MAX_CHARS", 4500))
+        small_single_doc = (
+            len(stored_documents) == 1
+            and 0 < len(stored_documents[0].get("text") or "") <= single_pass_limit
+        )
+        single_pass_used = False
+        if single_pass_requested and small_single_doc and build_mode_for_onto == "fast_scan":
+            logger.info("Calling single-pass ontology + graph extraction for compact fast_scan document...")
+            single_doc_text = stored_documents[0]["text"]
+            extractor = NERExtractor()
+            with timing.time("ontology_llm", label="Single-pass ontology and graph extraction", metadata={"document_count": 1, "single_pass": True}):
+                combined = extractor.extract_ontology_and_graph(
+                    text=single_doc_text,
+                    simulation_requirement=simulation_requirement,
+                    additional_context=additional_context if additional_context else None,
+                )
+            ontology = combined["ontology"]
+            ontology_core = {
+                "entity_types": ontology.get("entity_types", []),
+                "edge_types": ontology.get("edge_types", []),
+            }
+            project.graph_build_settings = {
+                **(project.graph_build_settings or {}),
+                "single_pass_extraction": {
+                    "chunk_hash": ExtractionCache.hash_text(single_doc_text),
+                    "ontology_hash": ExtractionCache.hash_ontology(ontology_core),
+                    "extraction": {
+                        "entities": combined.get("entities", []),
+                        "relations": combined.get("relations", []),
+                    },
+                },
+            }
+            single_pass_used = True
+        else:
+            logger.info("Calling LLM to generate ontology definition...")
+            generator = OntologyGenerator()
+            with timing.time("ontology_llm", label="Generate ontology with LLM", metadata={"document_count": len(ontology_texts)}):
+                ontology = generator.generate(
+                    document_texts=ontology_texts,
+                    simulation_requirement=simulation_requirement,
+                    additional_context=additional_context if additional_context else None
+                )
         phase_profile["ontology_seconds"] = timing.snapshot()["phase_totals"].get("ontology_llm", 0.0)
+        if single_pass_used:
+            phase_profile["single_pass"] = True
 
         # Save ontology to project
         entity_count = len(ontology.get("entity_types", []))
@@ -1130,19 +1175,65 @@ def build_graph():
                     progress_detail=progress_detail,
                 )
 
+                single_pass_data = (
+                    previous_build_settings.get("single_pass_extraction")
+                    if not force
+                    else None
+                )
+                can_reuse_single_pass = (
+                    isinstance(single_pass_data, dict)
+                    and total_chunks == 1
+                    and single_pass_data.get("chunk_hash") == ExtractionCache.hash_text(chunks[0])
+                    and single_pass_data.get("ontology_hash") == ontology_hash
+                    and isinstance(single_pass_data.get("extraction"), dict)
+                    and hasattr(storage, "_write_extractions_batch")
+                )
+
                 with timing.time("extract_and_write", label="Extract entities and write graph", metadata={"chunk_count": total_chunks}):
-                    episode_uuids = builder.add_text_batches(
-                        graph_id,
-                        chunks,
-                        batch_size=batch_size,
-                        progress_callback=add_progress_callback,
-                        cache_context={
-                            "file_hash": file_hash,
-                            "ontology_hash": ontology_hash,
-                        },
-                        llm_concurrency_override=llm_concurrency_override,
-                        chunk_metadata=chunk_metadata,
-                    )
+                    if can_reuse_single_pass:
+                        sp_profile = {
+                            "llm_extraction_seconds": 0.0,
+                            "embedding_seconds": 0.0,
+                            "neo4j_write_seconds": 0.0,
+                            "cache_hits": 1,
+                            "cache_misses": 0,
+                        }
+                        if hasattr(storage, "_assert_embedding_compatible"):
+                            storage._assert_embedding_compatible(graph_id)
+                        write_kwargs = {"profile": sp_profile}
+                        if chunk_metadata is not None:
+                            write_kwargs["chunk_metadata"] = chunk_metadata
+                        episode_uuids = storage._write_extractions_batch(
+                            graph_id,
+                            chunks,
+                            [single_pass_data["extraction"]],
+                            **write_kwargs,
+                        )
+                        builder.last_build_profile = {
+                            **sp_profile,
+                            "batch_wall_seconds": 0.0,
+                            "llm_concurrency": 0,
+                            "total_batches": 1,
+                            "single_pass_reused": True,
+                        }
+                        add_progress_callback(
+                            "Reused single-pass extraction (1/1 chunks)",
+                            1.0,
+                            {"current_chunk": 1, "total_chunks": 1, "profile": sp_profile},
+                        )
+                    else:
+                        episode_uuids = builder.add_text_batches(
+                            graph_id,
+                            chunks,
+                            batch_size=batch_size,
+                            progress_callback=add_progress_callback,
+                            cache_context={
+                                "file_hash": file_hash,
+                                "ontology_hash": ontology_hash,
+                            },
+                            llm_concurrency_override=llm_concurrency_override,
+                            chunk_metadata=chunk_metadata,
+                        )
                 build_profile.update({
                     "llm_extraction_seconds": builder.last_build_profile.get("llm_extraction_seconds", 0.0),
                     "embedding_seconds": builder.last_build_profile.get("embedding_seconds", 0.0),
@@ -1153,6 +1244,8 @@ def build_graph():
                     "llm_concurrency": builder.last_build_profile.get("llm_concurrency"),
                     "total_batches": builder.last_build_profile.get("total_batches"),
                 })
+                if builder.last_build_profile.get("single_pass_reused"):
+                    build_profile["single_pass_reused"] = True
                 build_profile["timing"] = timing.snapshot()
 
                 # Neo4j processing is synchronous, no need to wait

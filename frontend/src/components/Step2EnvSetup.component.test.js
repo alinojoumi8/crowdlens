@@ -2,6 +2,10 @@ import { mount, flushPromises } from '@vue/test-utils'
 import { afterEach, expect, it, vi } from 'vitest'
 import Step2EnvSetup from './Step2EnvSetup.vue'
 import { prepareSimulation, getSimulation, getPrepareStatus, getSimulationProfilesRealtime } from '../api/simulation'
+import { generateReport } from '../api/report'
+const mockPush = vi.fn()
+vi.mock('vue-router', () => ({ useRouter: () => ({ push: mockPush }) }))
+vi.mock('../api/report', () => ({ generateReport: vi.fn() }))
 vi.mock('../api/simulation', () => ({
   prepareSimulation: vi.fn(), getSimulation: vi.fn(), getPrepareStatus: vi.fn(),
   getSimulationProfilesRealtime: vi.fn(), getSimulationConfig: vi.fn(),
@@ -208,4 +212,49 @@ it('keeps Prepare unlocked when a failed allowance response includes progress_de
   const button = wrapper.findAll('button').find(b=>b.text()==='Prepare environment →')
   expect(button).toBeTruthy()
   expect(fieldSelect(wrapper,'Mode').attributes('disabled')).toBeUndefined()
+})
+
+it('surfaces Decision Arenas (0 LLM) and Skip to Evidence Report quick actions before preparation runs', async () => {
+  getSimulation.mockResolvedValue({ success: true, data: {} })
+  getPrepareStatus.mockResolvedValue({ success: true, data: { status: 'not_started' } })
+  generateReport.mockResolvedValueOnce({ success: true, data: { report_id: 'report_step2_fast' } })
+
+  wrapper = mount(Step2EnvSetup, { props: { simulationId: 'sim_fast2', systemLogs: [] } })
+  await flushPromises()
+
+  const bar = wrapper.get('section[aria-label="Fast-track actions"]')
+  const arenaBtn = bar.findAll('button').find(b => b.text().includes('Decision Arenas (0 LLM)'))
+  const skipBtn = bar.findAll('button').find(b => b.text().includes('Skip to Evidence Report'))
+  expect(arenaBtn).toBeTruthy()
+  expect(skipBtn).toBeTruthy()
+
+  await arenaBtn.trigger('click')
+  expect(wrapper.emitted('open-arenas')).toHaveLength(1)
+  expect(prepareSimulation).not.toHaveBeenCalled()
+
+  await skipBtn.trigger('click')
+  await flushPromises()
+  expect(generateReport).toHaveBeenCalledWith({
+    simulation_id: 'sim_fast2',
+    evidence_only: true,
+    report_depth: 'fast'
+  })
+  expect(mockPush).toHaveBeenCalledWith({ name: 'Report', params: { reportId: 'report_step2_fast' } })
+  expect(prepareSimulation).not.toHaveBeenCalled()
+})
+
+it('surfaces an inline alert if Skip to Evidence Report fails in Step 2', async () => {
+  getSimulation.mockResolvedValue({ success: true, data: {} })
+  getPrepareStatus.mockResolvedValue({ success: true, data: { status: 'not_started' } })
+  generateReport.mockResolvedValueOnce({ success: false, error: 'allowance_exhausted' })
+
+  wrapper = mount(Step2EnvSetup, { props: { simulationId: 'sim_fast2_err', systemLogs: [] } })
+  await flushPromises()
+
+  const skipBtn = wrapper.get('section[aria-label="Fast-track actions"]').findAll('button').find(b => b.text().includes('Skip to Evidence Report'))
+  await skipBtn.trigger('click')
+  await flushPromises()
+
+  expect(wrapper.get('section[aria-label="Fast-track actions"] [role="alert"]').text()).toContain('allowance_exhausted')
+  expect(mockPush).not.toHaveBeenCalled()
 })

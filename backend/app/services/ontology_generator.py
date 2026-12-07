@@ -76,18 +76,18 @@ Please output JSON format with the following structure:
 
 ### 1. Entity Type Design - Must Strictly Follow
 
-**Quantity requirement: Must have exactly 10 entity types**
+**Quantity requirement: 4 to 10 entity types** (keep compact at 4-6 types for short single documents; up to 10 for large multi-document corpora)
 
 **Hierarchical structure requirement (must include both specific types and fallback types)**:
 
-Your 10 entity types must include the following hierarchy:
+Your entity types must include the following hierarchy:
 
 A. **Fallback types (must include, place in last 2 of list)**:
    - `Person`: Fallback type for any natural person. When a person does not fit other more specific person types, use this.
    - `Organization`: Fallback type for any organization. When an organization does not fit other more specific organization types, use this.
 
-B. **Specific types (8, designed based on text content)**:
-   - Design more specific types for main characters appearing in the text
+B. **Specific types (2-8, designed strictly based on entities actually present in the text)**:
+   - Design specific types only for main actor categories appearing in the text
    - Example: If text involves academic events, can have `Student`, `Professor`, `University`
    - Example: If text involves business events, can have `Company`, `CEO`, `Employee`
 
@@ -103,13 +103,13 @@ B. **Specific types (8, designed based on text content)**:
 
 ### 2. Relationship Type Design
 
-- Quantity: 6-10
+- Quantity: 3-10 (keep compact at 3-6 for short documents; only include relations evidenced in the text)
 - Relationships should reflect real connections in social media interactions
 - Ensure relationship source_targets cover your defined entity types
 
 ### 3. Attribute Design
 
-- 1-3 key attributes per entity type
+- 1-2 key attributes per entity type
 - **Note**: Attribute names cannot use `name`, `uuid`, `group_id`, `created_at`, `summary` (these are system reserved words)
 - Recommended: `full_name`, `title`, `role`, `position`, `location`, `description`, etc.
 
@@ -163,6 +163,9 @@ class OntologyGenerator:
     Analyze text content and generate entity and relationship type definitions
     """
 
+    # Threshold below which compact ontology schema limits apply
+    SMALL_DOC_CHAR_THRESHOLD = 4500
+
     def __init__(self, llm_client: Optional[LLMClient] = None):
         self.llm_client = llm_client or LLMClient()
 
@@ -183,11 +186,15 @@ class OntologyGenerator:
         Returns:
             Ontology definition (entity_types, edge_types, etc.)
         """
+        combined_len = sum(len(t or "") for t in (document_texts or []))
+        is_small_doc = combined_len <= self.SMALL_DOC_CHAR_THRESHOLD
+
         # Build user message
         user_message = self._build_user_message(
             document_texts,
             simulation_requirement,
-            additional_context
+            additional_context,
+            compact=is_small_doc,
         )
 
         messages = [
@@ -203,10 +210,31 @@ class OntologyGenerator:
             max_attempts=2,
         )
 
-        # Validate and post-process
-        result = self._validate_and_process(result)
+        # Validate and post-process (cap compact schema for small docs)
+        result = self._validate_and_process(
+            result,
+            max_entity_types=6 if is_small_doc else 10,
+            max_edge_types=6 if is_small_doc else 10,
+        )
 
         return result
+
+    def extract_ontology_and_graph(
+        self,
+        document_texts: List[str],
+        simulation_requirement: str,
+        additional_context: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Single-pass ontology + entity/relation extraction for compact documents."""
+        from ..storage.ner_extractor import NERExtractor
+
+        combined_text = "\n\n---\n\n".join(document_texts or [])
+        extractor = NERExtractor(llm_client=self.llm_client)
+        return extractor.extract_ontology_and_graph(
+            text=combined_text,
+            simulation_requirement=simulation_requirement,
+            additional_context=additional_context,
+        )
 
     # Maximum text length for LLM (50,000 characters)
     MAX_TEXT_LENGTH_FOR_LLM = 50000
@@ -215,7 +243,8 @@ class OntologyGenerator:
         self,
         document_texts: List[str],
         simulation_requirement: str,
-        additional_context: Optional[str]
+        additional_context: Optional[str],
+        compact: bool = False,
     ) -> str:
         """Build user message"""
 
@@ -244,20 +273,38 @@ class OntologyGenerator:
 {additional_context}
 """
 
-        message += """
+        if compact:
+            message += """
+Based on the short document above, design a compact, grounded ontology suitable for social opinion simulation.
+
+**Rules to follow**:
+1. Output only 4 to 6 entity types actually evidenced in the document (do not pad unused types)
+2. Last 2 must be fallback types: Person (individual fallback) and Organization (organization fallback)
+3. Output only 3 to 6 relationship types actually present in the text
+4. All entity types must be real-world subjects that can voice opinions, not abstract concepts
+5. Attribute names cannot use reserved words like name, uuid, group_id; keep 1-2 concise attributes per type
+"""
+        else:
+            message += """
 Based on the above content, design entity types and relationship types suitable for social opinion simulation.
 
 **Rules to follow**:
-1. Must output exactly 10 entity types
+1. Output 4 to 10 entity types based on the document content
 2. Last 2 must be fallback types: Person (individual fallback) and Organization (organization fallback)
-3. First 8 are specific types designed based on text content
+3. Specific types in front must reflect distinct stakeholder categories in the text
 4. All entity types must be real-world subjects that can voice opinions, not abstract concepts
 5. Attribute names cannot use reserved words like name, uuid, group_id, use full_name, org_name, etc. instead
 """
 
         return message
     
-    def _validate_and_process(self, result: Dict[str, Any]) -> Dict[str, Any]:
+    def _validate_and_process(
+        self,
+        result: Dict[str, Any],
+        *,
+        max_entity_types: int = 10,
+        max_edge_types: int = 10,
+    ) -> Dict[str, Any]:
         """Validate and post-process result"""
 
         # Ensure necessary fields exist and discard malformed non-dict items
@@ -293,9 +340,9 @@ Based on the above content, design entity types and relationship types suitable 
             if len(edge.get("description", "")) > 100:
                 edge["description"] = edge["description"][:97] + "..."
 
-        # Zep API limit: maximum 10 custom entity types, maximum 10 custom edge types
-        MAX_ENTITY_TYPES = 10
-        MAX_EDGE_TYPES = 10
+        # Enforce bounded ontology limits (Zep compatibility ceiling 10, compact <=6 for short docs)
+        MAX_ENTITY_TYPES = max(2, min(int(max_entity_types or 10), 10))
+        MAX_EDGE_TYPES = max(1, min(int(max_edge_types or 10), 10))
 
         # Fallback type definitions
         person_fallback = {

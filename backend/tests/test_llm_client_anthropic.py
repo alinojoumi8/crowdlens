@@ -98,8 +98,8 @@ def test_anthropic_transport_posts_messages_and_extracts_text(monkeypatch, model
 
     assert result == "OK"
     if model_name.startswith("MiniMax-M3.1-Flash"):
-        assert captured["json"]["max_tokens"] == 32768
-        assert captured["json"]["output_config"] == {"effort":"high"}
+        assert captured["json"]["max_tokens"] == 8192
+        assert captured["json"]["output_config"] == {"effort": "low"}
     assert captured["url"] == "https://api.minimax.io/anthropic/v1/messages"
     assert captured["headers"]["x-api-key"] == "test-key"
     assert captured["headers"]["anthropic-version"] == "2023-06-01"
@@ -108,6 +108,17 @@ def test_anthropic_transport_posts_messages_and_extracts_text(monkeypatch, model
     assert captured["json"]["messages"] == [
         {"role": "user", "content": "Reply with exactly OK."}
     ]
+
+    if model_name.startswith("MiniMax-M3.1-Flash"):
+        result_high = client.chat(
+            [{"role": "user", "content": "Deep analysis."}],
+            max_tokens=32,
+            temperature=0,
+            reasoning_effort="high",
+        )
+        assert result_high == "OK"
+        assert captured["json"]["max_tokens"] == 32768
+        assert captured["json"]["output_config"] == {"effort": "high"}
 
 
 @pytest.mark.parametrize('text,expected', [

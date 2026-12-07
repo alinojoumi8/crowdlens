@@ -187,12 +187,14 @@ class AnthropicMessagesModel(BaseModelBackend):
         token_counter: Optional[BaseTokenCounter] = None,
         timeout: Optional[float] = None,
         max_retries: int = 3,
+        reasoning_effort: Optional[str] = None,
         **_: Any,
     ) -> None:
         default_config = {
             "max_tokens": int(os.environ.get("LLM_MAX_TOKENS", "4096"))
         }
         default_config.update(model_config_dict or {})
+        self._reasoning_effort = reasoning_effort
         super().__init__(
             model_type=model_type,
             model_config_dict=default_config,
@@ -277,9 +279,14 @@ class AnthropicMessagesModel(BaseModelBackend):
             )
         )
 
+        reasoning_effort = (
+            request_config.pop("reasoning_effort", None)
+            or getattr(self, "_reasoning_effort", None)
+            or "low"
+        )
         body: Dict[str, Any] = {
             "model": str(self.model_type),
-            **anthropic_output_settings(self.model_type, max_tokens),
+            **anthropic_output_settings(self.model_type, max_tokens, effort=reasoning_effort),
             "messages": chat_messages,
         }
         if system:
@@ -468,6 +475,7 @@ class CountedOpenAIModel(AnthropicMessagesModel):
     def _build_request_body(self, messages, response_format, tools):
         body = dict(self.model_config_dict, model=str(self.model_type), messages=messages)
         body.pop('stream', None)
+        body.pop('reasoning_effort', None)
         if tools:
             body['tools'] = tools
         if response_format:

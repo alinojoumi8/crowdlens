@@ -13,11 +13,15 @@ from .quota_io import open, write_text
 
 from ..services.workspace import owned, require, register, visible
 
+import contextvars
 import os
 import json
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from copy import deepcopy
 from .task_execution import report_write, publication_guard
+from .workflow_execution import WorkflowHalt
 import re
 import xml.etree.ElementTree as ET
 from typing import Dict, Any, List, Optional, Callable
@@ -69,6 +73,7 @@ class ReportLogger:
         self.report_id = report_id
         self.log_file_path = ReportManager._get_agent_log_path(report_id)
         self.start_time = datetime.now()
+        self._lock = threading.Lock()
         self._ensure_log_file()
     
     def _ensure_log_file(self):
@@ -131,9 +136,16 @@ class ReportLogger:
             "details": details
         }
         
-        # Append to JSONL file
-        with open(self.log_file_path, 'a', encoding='utf-8') as f:
-            f.write(json.dumps(log_entry, ensure_ascii=False) + '\n')
+        # Append to JSONL file (thread-safe for parallel section generation)
+        lock = getattr(self, '_lock', None)
+        line = json.dumps(log_entry, ensure_ascii=False) + '\n'
+        if lock is not None:
+            with lock:
+                with open(self.log_file_path, 'a', encoding='utf-8') as f:
+                    f.write(line)
+        else:
+            with open(self.log_file_path, 'a', encoding='utf-8') as f:
+                f.write(line)
     
     def log_start(self, simulation_id: str, graph_id: str, simulation_requirement: str):
         """Log report generation start"""
@@ -909,6 +921,57 @@ Please start:
 2. Then call tools (Action) to get simulation data
 3. After collecting enough information, output Final Answer (pure body text, no titles)"""
 
+SINGLE_SHOT_SECTION_SYSTEM_PROMPT_TEMPLATE = """\
+You are writing a grounded section about a fictional simulation scenario.
+
+Report Title: {report_title}
+Report Summary: {report_summary}
+Prediction Scenario (Simulation Requirement): {simulation_requirement}
+
+Current Section to Write: {section_title}
+
+Current Section Assignment:
+{section_role}
+
+{domain_guidance}
+
+[Core Concept]
+A simulated run is a fictional scenario, not an observed or calibrated forecast of real people.
+Describe the original packet, generated scenario inputs, actual recorded model actions and your analysis separately.
+A sparse run supports a short report with explicit limitations, not an invented narrative of evolving opinions.
+When the executed-action packet identifies smoke_round_robin activation, disclose that agents were
+deliberately scheduled for an execution test; this is not a realistic activity or participation sample.
+
+[Evidence Rules]
+1. All available graph facts, original sources, and executed simulation actions have already been retrieved
+   and supplied in this request. Do NOT emit <tool_call> blocks, <tool_result> blocks, or "Final Answer:" preambles.
+   Write the completed section body directly in a single pass.
+2. Prefer unquoted attributed paraphrases. Quotations must match exact original excerpts with [document_id]
+   or exact model_action content with [platform:trace:id] in the same paragraph.
+   Copy case, punctuation and wording exactly; only whitespace is normalized by the validator.
+   Do not quote initial_post, scheduled_event, unknown-origin rows, event titles, labels,
+   tool/method instructions or this contract, even when they have trace references.
+   Double quotes, curly quotes and blockquotes signal verbatim quotation, even around short phrases.
+3. ALWAYS write the entire section in English.
+4. Stay strictly within the Current Section Assignment and do not duplicate the scope of other sections.
+5. Format specification:
+   - Forbidden to use any Markdown heading syntax (#, ##, ###, ####) inside the section.
+   - Forbidden to repeat "{section_title}" as a heading at the start of the section.
+   - Use **bold text**, paragraph breaks, and lists to organize content."""
+
+SINGLE_SHOT_SECTION_USER_PROMPT_TEMPLATE = """\
+Completed Section Content (if any — avoid repeating):
+{previous_content}
+
+Already Used Evidence Ledger (avoid repeating unless adding a new implication):
+{used_evidence_ledger}
+
+{prefetched_graph_context}
+
+[Current Task] Write Section: {section_title}
+
+Write pure Markdown body prose directly (no headings, no <tool_call> blocks, no preamble)."""
+
 # ── ReACT Loop Message Templates ──
 
 REACT_OBSERVATION_TEMPLATE = """\
@@ -1060,6 +1123,11 @@ class ReportAgent:
         self._economy_evidence_warning = ""
         self._economy_evidence_ledger: List[str] = []
         self._economy_evidence_cards: List[Dict[str, Any]] = []
+        self._graph_statistics: Optional[Dict[str, Any]] = None
+        self._prefetched_graph_loaded = False
+        self._prefetched_graph_context = ""
+        self._prefetched_graph_cards: List[Dict[str, Any]] = []
+        self._prefetch_lock = threading.Lock()
         self.forecast_settings = normalize_forecast_settings(
             self.simulation_config,
             simulation_requirement=simulation_requirement,
@@ -1744,8 +1812,11 @@ class ReportAgent:
 
     def _is_valid_tool_call(self, data: dict) -> bool:
         """Validate if the parsed JSON is a valid tool call"""
-        # Support both {"name": ..., "parameters": ...} and {"tool": ..., "params": ...} key names
-        if not isinstance(data, dict) or not isinstance(data.get('parameters', data.get('params', {})), dict):
+        # Support {"name": ..., "parameters": ...}, {"tool": ..., "params": ...}, and {"name": ..., "arguments": ...}
+        if not isinstance(data, dict):
+            return False
+        raw_params = data.get("parameters", data.get("params", data.get("arguments", {})))
+        if not isinstance(raw_params, dict):
             return False
         tool_name = data.get("name") or data.get("tool")
         if not isinstance(tool_name, str):
@@ -1756,6 +1827,8 @@ class ReportAgent:
                 data["name"] = data.pop("tool")
             if "params" in data and "parameters" not in data:
                 data["parameters"] = data.pop("params")
+            if "arguments" in data and "parameters" not in data:
+                data["parameters"] = data.pop("arguments")
             return True
         return False
     
@@ -1794,6 +1867,9 @@ class ReportAgent:
             graph_id=self.graph_id,
             simulation_requirement=self.simulation_requirement
         )
+        stats = context.get('graph_statistics')
+        if isinstance(stats, dict):
+            self._graph_statistics = dict(stats)
 
         if progress_callback:
             progress_callback("planning", 30, "Generating report outline...")
@@ -1821,7 +1897,8 @@ class ReportAgent:
                     {"role": "system", "content": system_prompt},
                     {"role": "user", "content": user_prompt}
                 ],
-                temperature=0.3
+                temperature=0.3,
+                reasoning_effort=self._section_reasoning_effort(),
             )
             
             if progress_callback:
@@ -1980,6 +2057,208 @@ class ReportAgent:
             return "(No specific prior evidence detected.)"
         return "\n".join(f"- {item}" for item in evidence)
     
+    def _section_reasoning_effort(self) -> str:
+        return "high" if getattr(self, "report_depth", "standard") == "deep" else "medium"
+
+    def _get_graph_statistics(self) -> Dict[str, Any]:
+        cached = getattr(self, "_graph_statistics", None)
+        if isinstance(cached, dict) and cached:
+            return cached
+        graph_tools = getattr(self, "graph_tools", None)
+        getter = getattr(graph_tools, "get_graph_statistics", None)
+        if callable(getter):
+            try:
+                stats = getter(self.graph_id)
+                if isinstance(stats, dict):
+                    self._graph_statistics = dict(stats)
+                    return self._graph_statistics
+            except Exception as exc:
+                logger.warning("Graph statistics lookup failed: %s", exc)
+        return {}
+
+    def _should_use_single_shot(self) -> bool:
+        if getattr(self, "graph_tools", None) is None:
+            return False
+        depth = getattr(self, "report_depth", "standard")
+        if depth == "fast" or getattr(self, "evidence_only", False):
+            return True
+        if depth == "deep":
+            return False
+        stats = self._get_graph_statistics()
+        total_nodes = stats.get("total_nodes")
+        total_edges = stats.get("total_edges")
+        if isinstance(total_nodes, int) and isinstance(total_edges, int):
+            return total_nodes <= 40 and total_edges <= 80
+        return False
+
+    def _extract_result_cards(
+        self,
+        result: Any,
+        rendered_text: str,
+        tool_name: str,
+        seen_ids: set,
+        seen_facts: set,
+    ) -> List[Dict[str, Any]]:
+        cards: List[Dict[str, Any]] = []
+        records = getattr(result, "edges", None) or getattr(result, "evidence", None) or []
+        for record in records:
+            if not isinstance(record, dict):
+                continue
+            for source in record.get("source_evidence", []) or []:
+                if not isinstance(source, dict):
+                    continue
+                eid = source.get("evidence_id")
+                if eid and eid in seen_ids:
+                    continue
+                if eid:
+                    seen_ids.add(eid)
+                norm = ReportManager._normalize_fact(record.get("fact", ""))
+                if norm:
+                    seen_facts.add(norm)
+                cards.append({
+                    **source,
+                    "fact": record.get("fact", ""),
+                    "normalized_fact": norm,
+                    "tool_name": tool_name,
+                    "query": getattr(self, "simulation_requirement", ""),
+                    "section_title": "report-wide",
+                    "usage": "prefetched",
+                })
+        for card in ReportManager.extract_evidence_cards(
+            text=rendered_text,
+            tool_name=tool_name,
+            query=getattr(self, "simulation_requirement", ""),
+            section_title="report-wide",
+        ):
+            normalized = card.get("normalized_fact")
+            if normalized and normalized not in seen_facts:
+                seen_facts.add(normalized)
+                cards.append({**card, "usage": "prefetched"})
+        return cards
+
+    def _prefetch_graph_evidence(self, max_chars: int = 12000) -> str:
+        """Pre-fetch panorama_search and non-LLM insight_forge once upfront."""
+        if getattr(self, "_prefetched_graph_loaded", False):
+            return getattr(self, "_prefetched_graph_context", "")
+        lock = getattr(self, "_prefetch_lock", None)
+        if lock is None:
+            lock = threading.Lock()
+            self._prefetch_lock = lock
+        with lock:
+            if getattr(self, "_prefetched_graph_loaded", False):
+                return getattr(self, "_prefetched_graph_context", "")
+            self._prefetched_graph_loaded = True
+            self._prefetched_graph_context = ""
+            self._prefetched_graph_cards = []
+            graph_tools = getattr(self, "graph_tools", None)
+            if graph_tools is None:
+                return ""
+
+            query = getattr(self, "simulation_requirement", "") or ""
+            blocks: List[str] = []
+            cards: List[Dict[str, Any]] = []
+            seen_ids: set = set()
+            seen_facts: set = set()
+
+            panorama_fn = getattr(graph_tools, "panorama_search", None)
+            if callable(panorama_fn):
+                try:
+                    panorama = panorama_fn(
+                        graph_id=self.graph_id,
+                        query=query,
+                        include_expired=True,
+                    )
+                    panorama_text = panorama.to_text() if hasattr(panorama, "to_text") else str(panorama)
+                    cards.extend(
+                        self._extract_result_cards(
+                            panorama, panorama_text, "panorama_search", seen_ids, seen_facts
+                        )
+                    )
+                    cleaned_panorama = panorama_text.replace(
+                        " (Simulation Results Verbatim)", ""
+                    ).strip()
+                    if cleaned_panorama:
+                        blocks.append(cleaned_panorama)
+                except Exception as exc:
+                    logger.warning("Pre-fetch panorama_search failed: %s", exc)
+
+            insight_fn = getattr(graph_tools, "insight_forge", None)
+            if callable(insight_fn):
+                try:
+                    insight = insight_fn(
+                        graph_id=self.graph_id,
+                        query=query,
+                        simulation_requirement=query,
+                        report_context=f"Simulation Requirement: {query}",
+                        max_sub_queries=1,
+                        use_llm_decomposition=False,
+                    )
+                    insight_text = insight.to_text() if hasattr(insight, "to_text") else str(insight)
+                    cards.extend(
+                        self._extract_result_cards(
+                            insight, insight_text, "insight_forge", seen_ids, seen_facts
+                        )
+                    )
+                    cleaned_insight = insight_text.replace(
+                        " (Please quote these verbatim in the report)", ""
+                    ).strip()
+                    if cleaned_insight:
+                        blocks.append(cleaned_insight)
+                except Exception as exc:
+                    logger.warning("Pre-fetch insight_forge failed: %s", exc)
+
+            self._prefetched_graph_cards = cards
+            if blocks:
+                combined = "\n\n".join(blocks)
+                if len(combined) > max_chars:
+                    combined = combined[:max_chars].rstrip() + "\n...[truncated]"
+                self._prefetched_graph_context = (
+                    "[Pre-fetched Graph Evidence — derived graph paraphrases, NEVER verbatim original quotes]\n"
+                    + combined
+                )
+            return self._prefetched_graph_context
+
+    @staticmethod
+    def _strip_unverified_quotations(content: str, quote_issues: List[Dict[str, Any]]) -> str:
+        """Deterministically strip quote marks/blockquote markers around flagged unverified spans."""
+        spans: List[tuple[int, int, str]] = []
+        for issue in quote_issues:
+            if not isinstance(issue, dict) or issue.get("code") != "unverified_quotation":
+                continue
+            start = issue.get("draft_start")
+            end = issue.get("draft_end")
+            draft_span = issue.get("draft_span")
+            if (
+                isinstance(start, int)
+                and isinstance(end, int)
+                and 0 <= start < end <= len(content)
+                and (draft_span is None or content[start:end] == draft_span)
+            ):
+                spans.append((start, end, content[start:end]))
+            elif isinstance(draft_span, str) and draft_span:
+                first = content.find(draft_span)
+                if first >= 0 and content.find(draft_span, first + 1) < 0:
+                    spans.append((first, first + len(draft_span), draft_span))
+
+        if not spans:
+            return content
+
+        spans.sort(key=lambda item: (item[0], item[1]), reverse=True)
+        updated = content
+        last_start = len(content) + 1
+        for start, end, span in spans:
+            if end > last_start:
+                continue
+            replacement = span
+            if len(span) >= 2 and span[0] in ('"', "“") and span[-1] in ('"', "”"):
+                replacement = span[1:-1]
+            elif re.match(r"^ {0,3}>[ \t]*", span):
+                replacement = re.sub(r"^ {0,3}>[ \t]*", "", span)
+                replacement = re.sub(r'["“]([^"”\r\n]+)["”]', r"\1", replacement)
+            updated = updated[:start] + replacement + updated[end:]
+            last_start = start
+        return updated
+
     def _repair_grounded_text(self, content, title, section_index, initial_issues=None, max_corrections=2):
         """Bounded counted corrections for mechanical source/forecast failures.
 
@@ -2009,8 +2288,31 @@ class ReportAgent:
                         section_title=title, section_index=section_index,
                         details={'content': content, 'validation_issues': issues,
                                  'limitation': 'Model review with exact source anchors; not factual or legal certification.'})
-        if not any(issue.get("blocking") for issue in issues):
+        blockers = [issue for issue in issues if issue.get("blocking")]
+        if not blockers:
             return content
+        if not review_fidelity and all(issue.get("code") == "unverified_quotation" for issue in blockers):
+            dequoted = self._strip_unverified_quotations(content, blockers)
+            if dequoted and dequoted != content:
+                after_dequote = provenance_issues(dequoted, grounding, forecast)
+                if not any(issue.get("blocking") for issue in after_dequote):
+                    with publication_guard():
+                        if self.report_logger:
+                            self.report_logger.log(
+                                action="grounding_correction_result",
+                                stage="generating",
+                                section_title=title,
+                                section_index=section_index,
+                                details={
+                                    "content": dequoted,
+                                    "validation_issues": after_dequote,
+                                    "accepted": True,
+                                    "attempt": 0,
+                                    "attempt_limit": max_corrections,
+                                    "method": "deterministic_dequote",
+                                },
+                            )
+                    return dequoted
         for attempt in range(1, max_corrections + 1):
             with publication_guard():
                 if self.report_logger:
@@ -2042,7 +2344,7 @@ class ReportAgent:
                     {"role": "user", "content": json.dumps({"title": title, "passage": content,
                         "validation_findings": issues, "original_and_action_packet": grounding,
                         "frozen_forecast": forecast}, ensure_ascii=False)},
-                ], temperature=0.0, max_tokens=8192)
+                ], temperature=0.0, max_tokens=8192, reasoning_effort="low")
             corrected = corrected.strip() if isinstance(corrected, str) else ""
             unchanged = corrected == content
             # An unchanged candidate cannot clear its existing blocking findings
@@ -2065,10 +2367,143 @@ class ReportAgent:
             content, issues = corrected, after
         raise ValueError(_GROUNDING_CORRECTION_FAILED)
 
+    def _generate_section_single_shot(
+        self,
+        section: ReportSection,
+        outline: ReportOutline,
+        previous_sections: List[str],
+        progress_callback: Optional[Callable] = None,
+        section_index: int = 0,
+    ) -> str:
+        """Generate a report section in one LLM call using pre-fetched graph and source packets."""
+        logger.info(f"Single-shot generating section: {section.title}")
+        if self.report_logger:
+            self.report_logger.log_section_start(section.title, section_index)
+        if progress_callback:
+            progress_callback("generating", 20, f"Writing section {section.title} with pre-fetched evidence")
+
+        prefetched_graph = self._prefetch_graph_evidence()
+        economy_context = self._prefetch_economy_evidence()
+
+        system_prompt = SINGLE_SHOT_SECTION_SYSTEM_PROMPT_TEMPLATE.format(
+            report_title=outline.title,
+            report_summary=outline.summary,
+            simulation_requirement=self.simulation_requirement,
+            section_title=section.title,
+            section_role=self._build_section_role(section, outline, section_index),
+            domain_guidance=self._report_mode_guidance(),
+        )
+
+        if previous_sections:
+            previous_parts = [
+                sec[:4000] + "..." if len(sec) > 4000 else sec
+                for sec in previous_sections
+            ]
+            previous_content = "\n\n---\n\n".join(previous_parts)
+        else:
+            previous_content = "(None — write only your assigned section scope.)"
+
+        user_prompt = SINGLE_SHOT_SECTION_USER_PROMPT_TEMPLATE.format(
+            previous_content=previous_content,
+            used_evidence_ledger=self._build_used_evidence_ledger(previous_sections),
+            prefetched_graph_context=prefetched_graph or "(No additional graph facts pre-fetched.)",
+            section_title=section.title,
+        )
+        user_prompt += self._source_grounding_prompt()
+        if economy_context:
+            user_prompt += (
+                "\n\n" + economy_context
+                + "\nDo not make economic claims beyond the evidence above."
+            )
+
+        evidence_cards: List[Dict[str, Any]] = [
+            {**card, "section_title": section.title}
+            for card in getattr(self, "_economy_evidence_cards", [])
+        ]
+        evidence_seen = {
+            card.get("normalized_fact") for card in evidence_cards if card.get("normalized_fact")
+        }
+        seen_ids = {
+            card.get("evidence_id") for card in evidence_cards if card.get("evidence_id")
+        }
+        for card in getattr(self, "_prefetched_graph_cards", []):
+            eid = card.get("evidence_id")
+            norm = card.get("normalized_fact")
+            if eid and eid in seen_ids:
+                continue
+            if not eid and norm and norm in evidence_seen:
+                continue
+            if eid:
+                seen_ids.add(eid)
+            if norm:
+                evidence_seen.add(norm)
+            evidence_cards.append({**card, "section_title": section.title})
+        section.evidence_cards = evidence_cards
+
+        messages = [
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": user_prompt},
+        ]
+        effort = self._section_reasoning_effort()
+        response = None
+        for attempt in range(2):
+            try:
+                response = self.llm.chat(
+                    messages=messages,
+                    temperature=0.5,
+                    max_tokens=4096,
+                    reasoning_effort=effort,
+                )
+                break
+            except EmptyLLMResponseError:
+                if attempt == 1:
+                    raise
+                messages.append({
+                    "role": "user",
+                    "content": (
+                        "Your last response contained no answer text. Write the completed section "
+                        "prose directly in plain Markdown (no headings, no tool calls)."
+                    ),
+                })
+
+        cleaned = ReportAgent._strip_fake_tool_results(response or "")
+        if "Final Answer:" in cleaned:
+            cleaned = cleaned.split("Final Answer:")[-1].strip()
+        if not cleaned or self._parse_tool_calls(cleaned):
+            raise ValueError("Section writer did not return completed section prose in single-shot mode")
+        final_answer = ReportManager._clean_section_content(cleaned, section.title)
+        if not final_answer:
+            raise ValueError("Section writer did not return completed section prose in single-shot mode")
+
+        if self.report_logger:
+            self.report_logger.log_llm_response(
+                section_title=section.title,
+                section_index=section_index,
+                response=response or "",
+                iteration=1,
+                has_tool_calls=False,
+                has_final_answer=True,
+            )
+            self.report_logger.log_section_content(
+                section_title=section.title,
+                section_index=section_index,
+                content=final_answer,
+                tool_calls_count=0,
+            )
+        return final_answer
+
     def _generate_section_react(self, section, outline, previous_sections,
                                 progress_callback=None, section_index=0):
-        content = self._generate_section_react_once(section, outline, previous_sections,
-                                                  progress_callback, section_index)
+        if self._should_use_single_shot():
+            content = self._generate_section_single_shot(
+                section, outline, previous_sections,
+                progress_callback, section_index,
+            )
+        else:
+            content = self._generate_section_react_once(
+                section, outline, previous_sections,
+                progress_callback, section_index,
+            )
         return self._repair_grounded_text(content, section.title, section_index)
 
     def _generate_section_react_once(
@@ -2177,7 +2612,8 @@ class ReportAgent:
                 response = self.llm.chat(
                     messages=messages,
                     temperature=0.5,
-                    max_tokens=4096
+                    max_tokens=4096,
+                    reasoning_effort=self._section_reasoning_effort(),
                 )
             except EmptyLLMResponseError:
                 # One counted continuation within the existing iteration bound.
@@ -2410,7 +2846,8 @@ class ReportAgent:
         response = self.llm.chat(
             messages=messages,
             temperature=0.5,
-            max_tokens=4096
+            max_tokens=4096,
+            reasoning_effort=self._section_reasoning_effort(),
         )
 
         cleaned_forced = ReportAgent._strip_fake_tool_results(response or "")
@@ -2431,7 +2868,160 @@ class ReportAgent:
             )
         
         return final_answer
-    
+
+    def _generate_sections_parallel(
+        self,
+        *,
+        report_id: str,
+        outline: ReportOutline,
+        pending_items: List[tuple[int, ReportSection]],
+        existing_previous_sections: List[str],
+        completed_section_titles: List[str],
+        total_sections: int,
+        timing: PhaseTimer,
+        progress_callback: Optional[Callable[[str, int, str], None]],
+        failure_state: Dict[str, Any],
+    ) -> List[tuple[int, ReportSection, str]]:
+        """Generate independent sections concurrently while preserving contextvars and deterministic order."""
+        # Warm shared read-only caches on the main thread before spawning workers.
+        self._load_source_grounding()
+        self._frozen_forecast()
+        self._prefetch_economy_evidence()
+        self._prefetch_graph_evidence()
+
+        base_previous = list(existing_previous_sections)
+        existing_completed = list(completed_section_titles)
+        state_lock = threading.Lock()
+        completed_indices: set = set()
+
+        initial_progress = 20 + int((len(existing_completed) / max(1, total_sections)) * 70)
+        batch_label = ", ".join(sec.title for _, sec in pending_items)
+        ReportManager.update_progress(
+            report_id,
+            "generating",
+            initial_progress,
+            f"Generating {len(pending_items)} sections in parallel: {batch_label}",
+            current_section=pending_items[0][1].title,
+            completed_sections=existing_completed,
+            failed_section_index=None,
+            failed_section_title=None,
+            timing=timing.snapshot(),
+        )
+        if progress_callback:
+            progress_callback(
+                "generating",
+                initial_progress,
+                f"Generating {len(pending_items)} sections in parallel",
+            )
+
+        def _run_one(section_num: int, section: ReportSection) -> tuple[int, str]:
+            section_phase = f"section_{section_num:02d}"
+            with state_lock:
+                timing.start(section_phase, label=section.title, metadata={"section_index": section_num})
+            try:
+                section_content = self._generate_section_react(
+                    section=section,
+                    outline=outline,
+                    previous_sections=base_previous,
+                    progress_callback=None,
+                    section_index=section_num,
+                )
+            except BaseException as exc:
+                with state_lock:
+                    timing.finish(section_phase, status="failed", error=str(exc))
+                raise
+
+            with state_lock:
+                phase_record = timing.finish(section_phase)
+                if hasattr(self, "phase_timings") and isinstance(self.phase_timings, dict):
+                    self.phase_timings["section_generation_seconds"] = round(
+                        self.phase_timings.get("section_generation_seconds", 0.0)
+                        + phase_record.get("duration_seconds", 0.0),
+                        4,
+                    )
+
+            section.content = section_content
+            ReportManager.save_section(report_id, section_num, section)
+
+            full_section_content = f"## {section.title}\n\n{section_content}"
+            if self.report_logger:
+                self.report_logger.log_section_full_complete(
+                    section_title=section.title,
+                    section_index=section_num,
+                    full_content=full_section_content.strip(),
+                )
+            logger.info(f"Sectionsaved: {report_id}/section_{section_num:02d}.md")
+
+            with state_lock:
+                completed_indices.add(section_num)
+                ordered_completed = list(existing_completed) + [
+                    sec.title for num, sec in pending_items if num in completed_indices
+                ]
+                completed_section_titles[:] = ordered_completed
+                done_count = len(ordered_completed)
+                prog = 20 + int((done_count / max(1, total_sections)) * 70)
+                ReportManager.update_progress(
+                    report_id,
+                    "generating",
+                    prog,
+                    f"Section {section.title} completed ({done_count}/{total_sections})",
+                    current_section=None,
+                    completed_sections=ordered_completed,
+                    timing=timing.snapshot(),
+                )
+                if progress_callback:
+                    progress_callback(
+                        "generating",
+                        prog,
+                        f"Section {section.title} completed ({done_count}/{total_sections})",
+                    )
+            return section_num, section_content
+
+        results: Dict[int, str] = {}
+        first_halt: Optional[WorkflowHalt] = None
+        first_error: Optional[BaseException] = None
+        max_workers = min(4, len(pending_items))
+
+        with ThreadPoolExecutor(max_workers=max_workers) as executor:
+            future_to_item = {}
+            for section_num, section in pending_items:
+                ctx = contextvars.copy_context()
+                future = executor.submit(ctx.run, _run_one, section_num, section)
+                future_to_item[future] = (section_num, section)
+
+            for future in as_completed(future_to_item):
+                section_num, section = future_to_item[future]
+                try:
+                    num, content = future.result()
+                    results[num] = content
+                except WorkflowHalt as halt:
+                    if first_halt is None:
+                        first_halt = halt
+                        failure_state["index"] = section_num
+                        failure_state["title"] = section.title
+                    for other_future in future_to_item:
+                        other_future.cancel()
+                except BaseException as exc:
+                    if first_error is None:
+                        first_error = exc
+                        if failure_state.get("index") is None:
+                            failure_state["index"] = section_num
+                            failure_state["title"] = section.title
+                    for other_future in future_to_item:
+                        other_future.cancel()
+
+        ordered_completed = list(existing_completed) + [
+            sec.title for num, sec in pending_items if num in results
+        ]
+        completed_section_titles[:] = ordered_completed
+
+        if first_halt is not None:
+            raise first_halt
+        if first_error is not None:
+            raise first_error
+
+        return [(num, sec, results[num]) for num, sec in pending_items]
+
     @guard_report_generation
     def generate_report(
         self, 
@@ -2555,85 +3145,106 @@ class ReportAgent:
             
             logger.info(f"outlinesavedtofile: {report_id}/outline.json")
             
-            # Phase 2: Sequentially generate sectionsgeneration (per sectionsave）
+            # Phase 2: Generate sections (parallel single-shot when eligible, sequential otherwise)
             report.status = ReportStatus.GENERATING
 
             total_sections = len(outline.sections)
             if total_sections == 0:
                 raise ValueError("Report outline contains no sections")
             generated_sections = []  # savecontentfor context
-            
-            for i, section in enumerate(outline.sections):
-                section_num = i + 1
-                failed_section_index = section_num
-                failed_section_title = section.title
-                base_progress = 20 + int((i / total_sections) * 70)
-                
-                # Update progress
-                ReportManager.update_progress(
-                    report_id, "generating", base_progress,
-                    f"generatinggenerateSection: {section.title} ({section_num}/{total_sections})",
-                    current_section=section.title,
-                    completed_sections=completed_section_titles,
-                    timing=timing.snapshot(),
-                )
-                
-                if progress_callback:
-                    progress_callback(
-                        "generating", 
-                        base_progress, 
-                        f"generatinggenerateSection: {section.title} ({section_num}/{total_sections})"
-                    )
-                
-                # Generate main sectioncontent
-                section_phase = f"section_{section_num:02d}"
-                with timing.time(section_phase, label=section.title, metadata={"section_index": section_num}):
-                    section_content = self._generate_section_react(
-                        section=section,
+            pending_items = [(i + 1, section) for i, section in enumerate(outline.sections)]
+            if len(pending_items) > 1 and self._should_use_single_shot():
+                failure_state: Dict[str, Any] = {"index": None, "title": None}
+                try:
+                    ordered_results = self._generate_sections_parallel(
+                        report_id=report_id,
                         outline=outline,
-                        previous_sections=generated_sections,
-                        progress_callback=lambda stage, prog, msg:
-                            progress_callback(
-                                stage,
-                                base_progress + int(prog * 0.7 / total_sections),
-                                msg
-                            ) if progress_callback else None,
-                        section_index=section_num
+                        pending_items=pending_items,
+                        existing_previous_sections=[],
+                        completed_section_titles=completed_section_titles,
+                        total_sections=total_sections,
+                        timing=timing,
+                        progress_callback=progress_callback,
+                        failure_state=failure_state,
                     )
-                self.phase_timings["section_generation_seconds"] = round(
-                    self.phase_timings.get("section_generation_seconds", 0.0)
-                    + timing.snapshot()["phase_totals"].get(section_phase, 0.0),
-                    4,
-                )
-                
-                section.content = section_content
-                generated_sections.append(f"## {section.title}\n\n{section_content}")
-
-                # saveSection
-                ReportManager.save_section(report_id, section_num, section)
-                completed_section_titles.append(section.title)
-
-                # Log sectioncompletion log
-                full_section_content = f"## {section.title}\n\n{section_content}"
-
-                if self.report_logger:
-                    self.report_logger.log_section_full_complete(
-                        section_title=section.title,
-                        section_index=section_num,
-                        full_content=full_section_content.strip()
+                except BaseException:
+                    failed_section_index = failure_state.get("index")
+                    failed_section_title = failure_state.get("title")
+                    raise
+                for _num, section, section_content in ordered_results:
+                    generated_sections.append(f"## {section.title}\n\n{section_content}")
+            else:
+                for i, section in enumerate(outline.sections):
+                    section_num = i + 1
+                    failed_section_index = section_num
+                    failed_section_title = section.title
+                    base_progress = 20 + int((i / total_sections) * 70)
+                    
+                    # Update progress
+                    ReportManager.update_progress(
+                        report_id, "generating", base_progress,
+                        f"generatinggenerateSection: {section.title} ({section_num}/{total_sections})",
+                        current_section=section.title,
+                        completed_sections=completed_section_titles,
+                        timing=timing.snapshot(),
                     )
+                    
+                    if progress_callback:
+                        progress_callback(
+                            "generating", 
+                            base_progress, 
+                            f"generatinggenerateSection: {section.title} ({section_num}/{total_sections})"
+                        )
+                    
+                    # Generate main sectioncontent
+                    section_phase = f"section_{section_num:02d}"
+                    with timing.time(section_phase, label=section.title, metadata={"section_index": section_num}):
+                        section_content = self._generate_section_react(
+                            section=section,
+                            outline=outline,
+                            previous_sections=generated_sections,
+                            progress_callback=lambda stage, prog, msg:
+                                progress_callback(
+                                    stage,
+                                    base_progress + int(prog * 0.7 / total_sections),
+                                    msg
+                                ) if progress_callback else None,
+                            section_index=section_num
+                        )
+                    self.phase_timings["section_generation_seconds"] = round(
+                        self.phase_timings.get("section_generation_seconds", 0.0)
+                        + timing.snapshot()["phase_totals"].get(section_phase, 0.0),
+                        4,
+                    )
+                    
+                    section.content = section_content
+                    generated_sections.append(f"## {section.title}\n\n{section_content}")
 
-                logger.info(f"Sectionsaved: {report_id}/section_{section_num:02d}.md")
-                
-                # Update progress
-                ReportManager.update_progress(
-                    report_id, "generating", 
-                    base_progress + int(70 / total_sections),
-                    f"Section {section.title} completed",
-                    current_section=None,
-                    completed_sections=completed_section_titles,
-                    timing=timing.snapshot(),
-                )
+                    # saveSection
+                    ReportManager.save_section(report_id, section_num, section)
+                    completed_section_titles.append(section.title)
+
+                    # Log sectioncompletion log
+                    full_section_content = f"## {section.title}\n\n{section_content}"
+
+                    if self.report_logger:
+                        self.report_logger.log_section_full_complete(
+                            section_title=section.title,
+                            section_index=section_num,
+                            full_content=full_section_content.strip()
+                        )
+
+                    logger.info(f"Sectionsaved: {report_id}/section_{section_num:02d}.md")
+                    
+                    # Update progress
+                    ReportManager.update_progress(
+                        report_id, "generating", 
+                        base_progress + int(70 / total_sections),
+                        f"Section {section.title} completed",
+                        current_section=None,
+                        completed_sections=completed_section_titles,
+                        timing=timing.snapshot(),
+                    )
             
             # phase3: assembleComplete report
             if progress_callback:
@@ -2697,11 +3308,6 @@ class ReportAgent:
             
             logger.info(f"reportgeneratecomplete: {report_id}")
             
-            # Closeconsoleloglogger
-            if self.console_logger:
-                self.console_logger.close()
-                self.console_logger = None
-            
             return report
             
         except Exception as e:
@@ -2728,12 +3334,11 @@ class ReportAgent:
             except Exception:
                 pass  # ignoresavefailederror
             
-            # Closeconsoleloglogger
+            return report
+        finally:
             if self.console_logger:
                 self.console_logger.close()
                 self.console_logger = None
-            
-            return report
 
     @guard_report_mutation
     def resume_report(
@@ -2784,16 +3389,38 @@ class ReportAgent:
                                if not section.content and index not in generated]
             start_index = int(failed_index or (missing_indexes[0] if missing_indexes else 1))
             start_index = max(1, min(start_index, len(report.outline.sections)))
-            completed_section_titles = [section.title for index, section in enumerate(report.outline.sections, start=1)
-                                        if index < start_index and (section.content or index in generated)]
+            completed_section_titles = [
+                section.title
+                for index, section in enumerate(report.outline.sections, start=1)
+                if (section.content or index in generated)
+                and (index < start_index or (index != failed_index and index not in missing_indexes))
+            ]
             total_sections = len(report.outline.sections)
             previous_sections = [
                 f"## {section.title}\n\n{section.content}"
                 for index, section in enumerate(report.outline.sections, start=1)
                 if index < start_index and section.content
             ]
+            resume_indexes = [
+                idx
+                for idx in range(start_index, total_sections + 1)
+                if idx == failed_index or idx in missing_indexes or not report.outline.sections[idx - 1].content
+            ]
+            if not resume_indexes:
+                resume_indexes = list(range(start_index, total_sections + 1))
 
-            for index in range(start_index, total_sections + 1):
+            failure_state: Dict[str, Any] = {"index": None, "title": None}
+
+            # Handle retained grounding correction on start_index sequentially first if present.
+            if (
+                retained
+                and resume_indexes
+                and resume_indexes[0] == start_index
+                and start_index in missing_indexes
+                and retained.get('section_index') == start_index
+                and retained.get('section_title') == report.outline.sections[start_index - 1].title
+            ):
+                index = resume_indexes.pop(0)
                 section = report.outline.sections[index - 1]
                 base_progress = 20 + int(((index - 1) / total_sections) * 70)
                 ReportManager.update_progress(
@@ -2809,18 +3436,66 @@ class ReportAgent:
                 )
                 if progress_callback:
                     progress_callback("generating", base_progress, f"resuming section {index}: {section.title}")
-
                 with timing.time(f"section_{index:02d}", label=section.title, metadata={"section_index": index}):
-                    if (retained and index == start_index and index in missing_indexes
-                            and retained.get('section_index') == index
-                            and retained.get('section_title') == section.title):
-                        self.report_logger.log(action='retained_correction_resume', stage='generating',
-                            section_title=section.title, section_index=index,
-                            details={'previous_timestamp': retained.get('timestamp')})
-                        draft = retained['details']
-                        section.content = self._repair_grounded_text(draft['content'], section.title, index,
-                            initial_issues=draft['validation_issues'])
-                    else:
+                    self.report_logger.log(
+                        action='retained_correction_resume',
+                        stage='generating',
+                        section_title=section.title,
+                        section_index=index,
+                        details={'previous_timestamp': retained.get('timestamp')},
+                    )
+                    draft = retained['details']
+                    section.content = self._repair_grounded_text(
+                        draft['content'],
+                        section.title,
+                        index,
+                        initial_issues=draft['validation_issues'],
+                    )
+                previous_sections.append(f"## {section.title}\n\n{section.content}")
+                ReportManager.save_section(report.report_id, index, section)
+                completed_section_titles.append(section.title)
+                if self.report_logger:
+                    self.report_logger.log_section_full_complete(
+                        section_title=section.title,
+                        section_index=index,
+                        full_content=f"## {section.title}\n\n{section.content}".strip(),
+                    )
+
+            pending_resume_items = [
+                (idx, report.outline.sections[idx - 1]) for idx in resume_indexes
+            ]
+            if len(pending_resume_items) > 1 and self._should_use_single_shot():
+                ordered_results = self._generate_sections_parallel(
+                    report_id=report.report_id,
+                    outline=report.outline,
+                    pending_items=pending_resume_items,
+                    existing_previous_sections=previous_sections,
+                    completed_section_titles=completed_section_titles,
+                    total_sections=total_sections,
+                    timing=timing,
+                    progress_callback=progress_callback,
+                    failure_state=failure_state,
+                )
+                for _num, sec, sec_content in ordered_results:
+                    previous_sections.append(f"## {sec.title}\n\n{sec_content}")
+            else:
+                for index, section in pending_resume_items:
+                    base_progress = 20 + int(((index - 1) / total_sections) * 70)
+                    ReportManager.update_progress(
+                        report.report_id,
+                        "generating",
+                        base_progress,
+                        f"resuming section {index}: {section.title}",
+                        current_section=section.title,
+                        completed_sections=completed_section_titles,
+                        failed_section_index=None,
+                        failed_section_title=None,
+                        timing=timing.snapshot(),
+                    )
+                    if progress_callback:
+                        progress_callback("generating", base_progress, f"resuming section {index}: {section.title}")
+
+                    with timing.time(f"section_{index:02d}", label=section.title, metadata={"section_index": index}):
                         section.content = self._generate_section_react(
                             section=section,
                             outline=report.outline,
@@ -2833,15 +3508,15 @@ class ReportAgent:
                                 ) if progress_callback else None,
                             section_index=index,
                         )
-                previous_sections.append(f"## {section.title}\n\n{section.content}")
-                ReportManager.save_section(report.report_id, index, section)
-                completed_section_titles.append(section.title)
-                if self.report_logger:
-                    self.report_logger.log_section_full_complete(
-                        section_title=section.title,
-                        section_index=index,
-                        full_content=f"## {section.title}\n\n{section.content}".strip(),
-                    )
+                    previous_sections.append(f"## {section.title}\n\n{section.content}")
+                    ReportManager.save_section(report.report_id, index, section)
+                    completed_section_titles.append(section.title)
+                    if self.report_logger:
+                        self.report_logger.log_section_full_complete(
+                            section_title=section.title,
+                            section_index=index,
+                            full_content=f"## {section.title}\n\n{section.content}".strip(),
+                        )
 
             with timing.time("merge", label="Assemble report markdown"):
                 report.markdown_content = ReportManager.assemble_full_report(report.report_id, report.outline)
@@ -2886,15 +3561,25 @@ class ReportAgent:
             report.error = str(e)
             report.timing = timing.fail(str(e))
             ReportManager.save_report(report)
+            failed_idx = (
+                failure_state.get("index")
+                if 'failure_state' in locals() and failure_state.get("index") is not None
+                else (index if 'index' in locals() else start_index)
+            )
+            failed_title = (
+                failure_state.get("title")
+                if 'failure_state' in locals() and failure_state.get("title") is not None
+                else (section.title if 'section' in locals() else None)
+            )
             ReportManager.update_progress(
                 report.report_id,
                 "failed",
                 -1,
                 f"reportresumefailed: {str(e)}",
-                current_section=section.title if 'section' in locals() else None,
+                current_section=failed_title,
                 completed_sections=completed_section_titles,
-                failed_section_index=index if 'index' in locals() else start_index,
-                failed_section_title=section.title if 'section' in locals() else None,
+                failed_section_index=failed_idx,
+                failed_section_title=failed_title,
                 timing=report.timing,
             )
             raise

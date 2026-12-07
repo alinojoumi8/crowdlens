@@ -171,7 +171,7 @@
         <button
           class="action-btn primary"
           aria-describedby="simulation-next-help"
-          :disabled="phase !== 2 || isGeneratingReport"
+          :disabled="(!evidenceOnly && phase !== 2) || isGeneratingReport"
           @click="handleNextStep"
         >
           <span v-if="isGeneratingReport" class="loading-spinner-small"></span>
@@ -588,7 +588,8 @@ const progressGuidance = computed(() => {
 })
 const nextActionHelp = computed(() => {
   if (isGeneratingReport.value) return 'Starting report generation. Please wait.'
-  if (phase.value !== 2) return 'Report generation becomes available after the simulation ends.'
+  if (phase.value !== 2 && evidenceOnly.value) return 'Evidence-only mode enabled: generate a source-based review report without running social rounds. Generation requires an available workflow allowance.'
+  if (phase.value !== 2) return 'Report generation becomes available after the simulation ends, or check Evidence-only report to generate a source-based report now.'
   if (['stopped', 'failed'].includes(runStatus.value.runner_status)) return 'A report will use partial activity from this run. Generation still requires an available workflow allowance.'
   return 'Inspect the simulated activity, then generate a report. Generation requires an available workflow allowance.'
 })

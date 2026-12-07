@@ -85,11 +85,44 @@ class WorkflowLedger:
         db.execute('UPDATE workflows SET payload=? WHERE workflow_id=?',
                    (json.dumps(record), record['workflow_id']))
 
-    def _expire(self, record):
-        if record['state'] in ('authorized', 'request_limit', 'spend_limit', 'spend_estimate_exceeded') and record.get('deadline_at') is not None:
-            if self.clock() >= record['deadline_at']:
+    @staticmethod
+    def _session_ttl(max_seconds):
+        return max(int(max_seconds) * 4, 86400)
+
+    @staticmethod
+    def _active_seconds_now(record, now):
+        epoch_active = float(record.get('epoch_active_seconds', 0.0))
+        total_active = float(record.get('active_seconds', 0.0))
+        active_since = record.get('active_since')
+        if active_since is not None:
+            delta = max(0.0, now - active_since)
+            epoch_active += delta
+            total_active += delta
+        return epoch_active, total_active
+
+    def _settle_active_span(self, record, now):
+        active_since = record.get('active_since')
+        if active_since is not None:
+            delta = max(0.0, now - active_since)
+            record['epoch_active_seconds'] = float(record.get('epoch_active_seconds', 0.0)) + delta
+            record['active_seconds'] = float(record.get('active_seconds', 0.0)) + delta
+            record['active_since'] = None
+
+    def _expire(self, record, now=None):
+        if record['state'] not in ('authorized', 'request_limit', 'spend_limit', 'spend_estimate_exceeded'):
+            return
+        now = self.clock() if now is None else now
+        if 'active_seconds' not in record:
+            if record.get('deadline_at') is not None and now >= record['deadline_at']:
                 record['state'] = 'runtime_limit'
                 record['reason'] = 'runtime_limit'
+            return
+        epoch_active, _ = self._active_seconds_now(record, now)
+        session_deadline = record.get('session_deadline_at')
+        if epoch_active >= record['max_seconds'] or (session_deadline is not None and now >= session_deadline):
+            self._settle_active_span(record, now)
+            record['state'] = 'runtime_limit'
+            record['reason'] = 'runtime_limit'
 
     @staticmethod
     def _limits(max_requests, max_seconds, confirmed):
@@ -161,7 +194,9 @@ class WorkflowLedger:
                           request_identity=request_identity,
                           initial_authorization=identity, authorizations=[dict(identity, at=self.clock(), epoch=1)],
                           state='authorized', reason=None, epoch=1, admitted=consumed_requests,
-                          created_at=self.clock(), started_at=None, deadline_at=None)
+                          created_at=self.clock(), started_at=None, deadline_at=None,
+                          session_deadline_at=None, active_seconds=0.0,
+                          epoch_active_seconds=0.0, active_since=None)
             register('workflow', record['workflow_id'])
             if current_workspace():
                 record['workspace_id'] = current_workspace()
@@ -246,7 +281,18 @@ class WorkflowLedger:
                 now = self.clock()
                 if record['started_at'] is None:
                     record['started_at'] = now
-                    record['deadline_at'] = now + record['max_seconds']
+                    if 'active_seconds' in record:
+                        record['session_deadline_at'] = now + self._session_ttl(record['max_seconds'])
+                    else:
+                        record['deadline_at'] = now + record['max_seconds']
+                if 'active_seconds' in record:
+                    if record.get('session_deadline_at') is None:
+                        record['session_deadline_at'] = now + self._session_ttl(record['max_seconds'])
+                    if record.get('active_since') is None:
+                        record['active_since'] = now
+                    epoch_active, _ = self._active_seconds_now(record, now)
+                    remaining_active = max(0.0, record['max_seconds'] - epoch_active)
+                    record['deadline_at'] = min(now + remaining_active, record['session_deadline_at'])
                 record['admitted'] += 1
                 ticket = dict(request_id='req_' + uuid.uuid4().hex, workflow_id=wid, epoch=epoch,
                     sequence=record['admitted'], stage=stage, model=model, task_id=task_id,
@@ -293,10 +339,13 @@ class WorkflowLedger:
             require('workflow', record['workflow_id'])
             if record['finished_at'] is not None:
                 return
-            record.update(finished_at=self.clock(), status=status, usage=usage if isinstance(usage, dict) else None, http_status=http_status)
+            now = self.clock()
+            record.update(finished_at=now, status=status, usage=usage if isinstance(usage, dict) else None, http_status=http_status)
             quotas.finish(db, ticket, usage)
+            record['elapsed_seconds'] = max(0, now - record['admitted_at'])
+            workflow = self._read(db, record['workflow_id'])
+            workflow_dirty = False
             if record.get('spend'):
-                workflow = self._read(db, record['workflow_id'])
                 spend = workflow['spend']
                 estimate = estimated_micro_usd(usage, spend)
                 if estimate is not None:
@@ -311,15 +360,33 @@ class WorkflowLedger:
                         # silently reopen Stop or an expired/superseded allowance.
                         if workflow['state'] not in ('stopped', 'runtime_limit'):
                             workflow['state'] = workflow['reason'] = 'spend_estimate_exceeded'
-                self._save(db, workflow)
-            record['elapsed_seconds'] = max(0, self.clock() - record['admitted_at'])
+                    workflow_dirty = True
             db.execute('UPDATE workflow_requests SET payload=? WHERE request_id=?',
                        (json.dumps(record), record['request_id']))
+            if record.get('epoch') == workflow.get('epoch') and workflow.get('active_since') is not None:
+                remaining_in_flight = sum(
+                    1
+                    for req_row in db.execute(
+                        'SELECT payload FROM workflow_requests WHERE workflow_id=?',
+                        (record['workflow_id'],),
+                    )
+                    if (item := json.loads(req_row[0]))['finished_at'] is None
+                    and item.get('epoch') == workflow.get('epoch')
+                )
+                if remaining_in_flight == 0:
+                    self._settle_active_span(workflow, now)
+                    if workflow.get('session_deadline_at') is not None:
+                        workflow['deadline_at'] = workflow['session_deadline_at']
+                    workflow_dirty = True
+            if workflow_dirty:
+                self._save(db, workflow)
 
     def stop(self, wid):
         with self.transaction() as db:
             record = self._read(db, wid)
-            record.update(state='stopped', reason='stopped', stopped_at=self.clock())
+            now = self.clock()
+            self._settle_active_span(record, now)
+            record.update(state='stopped', reason='stopped', stopped_at=now)
             self._save(db, record)
         return self.status(wid)
 
@@ -357,10 +424,15 @@ class WorkflowLedger:
                 'SELECT payload FROM workflow_requests WHERE workflow_id=?', (wid,)))
             if uncertain and acknowledge_unknown is not True:
                 raise ValueError('acknowledge_in_flight_delivery_unknown')
+            now = self.clock()
+            self._settle_active_span(record, now)
+            session_deadline = now + self._session_ttl(max_seconds)
             record.update(epoch=record['epoch'] + 1, state='authorized', reason=None,
                           max_requests=max_requests, max_seconds=max_seconds,
-                          deadline_at=self.clock() + max_seconds)
-            record['authorizations'].append(dict(terms, at=self.clock(), epoch=record['epoch'],
+                          deadline_at=session_deadline, session_deadline_at=session_deadline,
+                          epoch_active_seconds=0.0, active_since=None,
+                          active_seconds=float(record.get('active_seconds', 0.0)))
+            record['authorizations'].append(dict(terms, at=now, epoch=record['epoch'],
                 acknowledge_unknown=acknowledge_unknown))
             self._save(db, record)
         return record
@@ -381,8 +453,13 @@ class WorkflowLedger:
             for key, value in (item['usage'] or {}).items():
                 if type(value) is int and value >= 0:
                     stage[key] = stage.get(key, 0) + value
+        now = self.clock()
+        epoch_active, total_active = self._active_seconds_now(record, now)
         record.update(remaining_requests=max(0, record['max_requests'] - record['admitted']),
-            elapsed_seconds=max(0, self.clock() - record['started_at']) if record['started_at'] else 0,
+            elapsed_seconds=max(0, now - record['started_at']) if record['started_at'] else 0,
+            active_seconds=total_active,
+            epoch_active_seconds=epoch_active,
+            remaining_active_seconds=max(0.0, record['max_seconds'] - epoch_active),
             in_flight=sum(item['finished_at'] is None for item in attempts),
             finished=sum(item['finished_at'] is not None for item in attempts),
             unknown_usage_attempts=record['imported_requests'] + sum(not self.usage_complete(item['usage']) for item in attempts),

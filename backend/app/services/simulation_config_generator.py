@@ -329,14 +329,19 @@ class SimulationConfigGenerator:
             entity_types=[e.get_entity_type() or "Unknown" for e in entities],
         )
         forecast_dict = forecast.to_dict()
+        raw_prediction = prediction_settings if isinstance(prediction_settings, dict) else {}
+        runtime_mode = str(raw_prediction.get("runtime_mode") or "").strip().lower()
         prediction = normalize_prediction_settings(prediction_settings)
+        if runtime_mode:
+            prediction["runtime_mode"] = runtime_mode
+        is_fast_mode = (runtime_mode == "fast") or (prediction.get("report_depth") == "fast")
         logger.info(
             "Starting intelligent simulation configuration generation: "
-            f"simulation_id={simulation_id}, entities={len(entities)}, forecast_mode={forecast.forecast_mode}"
+            f"simulation_id={simulation_id}, entities={len(entities)}, forecast_mode={forecast.forecast_mode}, fast_mode={is_fast_mode}"
         )
         
         # Calculate total steps
-        num_batches = math.ceil(len(entities) / self.AGENTS_PER_BATCH)
+        num_batches = 1 if is_fast_mode else math.ceil(len(entities) / self.AGENTS_PER_BATCH)
         total_steps = 3 + num_batches  # time config + event config + N batch agents + platform config
         current_step = 0
 
@@ -360,45 +365,77 @@ class SimulationConfigGenerator:
         # ========== Step 1: Generate time configuration ==========
         report_progress(1, "Generating time configuration...")
         num_entities = len(entities)
-        time_config_result = self._generate_time_config(context, num_entities, forecast_dict)
+        has_time_controls = bool(
+            prediction.get("simulation_duration") and prediction.get("minutes_per_round")
+        )
+        if has_time_controls:
+            time_config_result = self._get_default_time_config(num_entities, forecast_dict)
+        else:
+            time_config_result = self._generate_time_config(context, num_entities, forecast_dict)
         time_config = self._parse_time_config(time_config_result, num_entities, forecast_dict)
         time_config = self._apply_prediction_time_controls(time_config, prediction)
         time_config.agents_per_hour_min = min(time_config.agents_per_hour_min, num_entities)
         time_config.agents_per_hour_max = min(time_config.agents_per_hour_max, num_entities)
+        duration_rounds = int(time_config.total_simulation_hours * 60) // max(1, time_config.minutes_per_round)
+        round_cap = prediction.get("max_rounds")
+        effective_rounds = max(1, min(duration_rounds, int(round_cap)) if round_cap else duration_rounds)
         reasoning_parts.append(
             f"Effective time config after user controls: {time_config.total_simulation_hours} hours; "
             f"{time_config.minutes_per_round} minutes per round; "
-            f"{time_config.agents_per_hour_min}-{time_config.agents_per_hour_max} active agents per round. "
-            "Generated timing suggestions are superseded by these effective values.")
+            f"{effective_rounds} effective rounds; "
+            f"{time_config.agents_per_hour_min}-{time_config.agents_per_hour_max} active agents per round."
+        )
 
         # ========== Step 2: Generate event configuration ==========
         report_progress(2, "Generating event configuration and hot topics...")
-        event_config_result = self._generate_event_config(context, simulation_requirement, entities, forecast_dict)
-        event_config = self._parse_event_config(event_config_result, forecast_dict)
+        event_config_result = self._generate_event_config(
+            context,
+            simulation_requirement,
+            entities,
+            forecast_dict,
+            effective_rounds=effective_rounds,
+        )
+        max_initial_posts = min(num_entities, 5)
+        event_config = self._parse_event_config(
+            event_config_result,
+            forecast_dict,
+            effective_rounds=effective_rounds,
+            max_initial_posts=max_initial_posts,
+        )
         reasoning_parts.append(f"Event config: {event_config_result.get('reasoning', 'Success')}")
 
-        # ========== Step 3-N: Generate agent configurations in batches ==========
+        # ========== Step 3-N: Generate agent configurations ==========
         all_agent_configs = []
-        for batch_idx in range(num_batches):
-            start_idx = batch_idx * self.AGENTS_PER_BATCH
-            end_idx = min(start_idx + self.AGENTS_PER_BATCH, len(entities))
-            batch_entities = entities[start_idx:end_idx]
-
-            report_progress(
-                3 + batch_idx,
-                f"Generating agent configuration ({start_idx + 1}-{end_idx}/{len(entities)})..."
-            )
-            
-            batch_configs = self._generate_agent_configs_batch(
-                context=context,
-                entities=batch_entities,
-                start_idx=start_idx,
-                simulation_requirement=simulation_requirement,
+        if is_fast_mode:
+            report_progress(3, f"Generating deterministic rule-based agent configuration ({len(entities)} entities)...")
+            all_agent_configs = self._generate_agent_configs_by_rule(
+                entities=entities,
+                start_idx=0,
                 forecast_settings=forecast_dict,
             )
-            all_agent_configs.extend(batch_configs)
-        
-        reasoning_parts.append(f"Agent config: Successfully generated {len(all_agent_configs)}")
+            reasoning_parts.append(
+                f"Agent config: Deterministic rule + graph stance ({len(all_agent_configs)} agents, fast mode)"
+            )
+        else:
+            for batch_idx in range(num_batches):
+                start_idx = batch_idx * self.AGENTS_PER_BATCH
+                end_idx = min(start_idx + self.AGENTS_PER_BATCH, len(entities))
+                batch_entities = entities[start_idx:end_idx]
+
+                report_progress(
+                    3 + batch_idx,
+                    f"Generating agent configuration ({start_idx + 1}-{end_idx}/{len(entities)})..."
+                )
+                
+                batch_configs = self._generate_agent_configs_batch(
+                    context=context,
+                    entities=batch_entities,
+                    start_idx=start_idx,
+                    simulation_requirement=simulation_requirement,
+                    forecast_settings=forecast_dict,
+                )
+                all_agent_configs.extend(batch_configs)
+            reasoning_parts.append(f"Agent config: Successfully generated {len(all_agent_configs)}")
 
         # ========== Assign initial post agents ==========
         logger.info("Assigning appropriate publisher agents to initial posts...")
@@ -773,6 +810,7 @@ Field description:
         simulation_requirement: str,
         entities: List[EntityNode],
         forecast_settings: Dict[str, Any],
+        effective_rounds: Optional[int] = None,
     ) -> Dict[str, Any]:
         """Generate event configuration"""
 
@@ -799,7 +837,19 @@ Field description:
         from .bounded_document_context import stage_context
         context_truncated = stage_context(context, self.EVENT_CONFIG_CONTEXT_LENGTH)
 
-        prompt = f"""Based on the following simulation requirements, generate event configuration.
+        max_initial_posts = min(len(entities), 5) if entities else 5
+        max_scheduled_events = (
+            min(max(1, int(effective_rounds)), 3)
+            if effective_rounds is not None
+            else 3
+        )
+        round_bound_note = (
+            f"- This simulation runs for {effective_rounds} rounds: output at most {max_initial_posts} initial_posts and at most {max_scheduled_events} scheduled_events, and every scheduled event MUST have an integer round between 1 and {effective_rounds}."
+            if effective_rounds is not None
+            else f"- Output at most {max_initial_posts} initial_posts and at most {max_scheduled_events} scheduled_events."
+        )
+
+        prompt = f"""Based on the following simulation requirements, generate compact event configuration.
 
 Simulation Requirements: {simulation_requirement}
 
@@ -810,10 +860,11 @@ Simulation Requirements: {simulation_requirement}
 
 ## Task
 Please generate event configuration JSON:
-- Extract hot topic keywords
-- Describe opinion development direction
-- Design initial post content, **each post must specify poster_type (publisher type) and optional poster_name (exact entity name from the list above)**
+- Extract 3-6 concise hot topic keywords
+- Describe opinion development direction in 1-2 sentences
+- Design initial post content (1-2 sentences each), **each post must specify poster_type (publisher type) and optional poster_name (exact entity name from the list above)**
 - Design scheduled scenario shocks; each scheduled event must include round, hour, event_type, title, content, poster_type, optional poster_name, and expected_effect.
+{round_bound_note}
 
 **Important**: poster_type must be selected from the "Available Entity Types" above, and when a post speaks for a specific stakeholder, set poster_name to that exact entity name so posts are assigned to the right agent.
 Example: Official statements should be published by Official/University type, news by MediaOutlet, student opinions by Student type.
@@ -827,15 +878,13 @@ Domain event guidance:
 
 Return JSON format (no markdown):
 {{
-    "hot_topics": ["keyword1", "keyword2", ...],
-    "narrative_direction": "<description of opinion development direction>",
+    "hot_topics": ["keyword1", "keyword2"],
+    "narrative_direction": "<concise opinion development direction>",
     "initial_posts": [
-        {{"content": "post content", "poster_name": "exact entity name (optional)", "poster_type": "entity type (must select from available types)"}},
-        ...
+        {{"content": "post content", "poster_name": "exact entity name (optional)", "poster_type": "entity type (must select from available types)"}}
     ],
     "scheduled_events": [
-        {{"round": 3, "hour": 10, "event_type": "hearing|filing|rate_decision|earnings|news|shock", "title": "event title", "content": "public event content", "poster_name": "exact entity name (optional)", "poster_type": "entity type", "expected_effect": "how this changes probabilities"}},
-        ...
+        {{"round": 1, "hour": 10, "event_type": "hearing|filing|rate_decision|earnings|news|shock", "title": "event title", "content": "public event content", "poster_name": "exact entity name (optional)", "poster_type": "entity type", "expected_effect": "how this changes probabilities"}}
     ],
     "reasoning": "<brief explanation>"
 }}"""
@@ -895,11 +944,47 @@ Return JSON format (no markdown):
             "reasoning": "Using default forecast configuration",
         }
 
-    def _parse_event_config(self, result: Dict[str, Any], forecast_settings: Dict[str, Any]) -> EventConfig:
-        """Parse event configuration result"""
+    def _parse_event_config(
+        self,
+        result: Dict[str, Any],
+        forecast_settings: Dict[str, Any],
+        *,
+        effective_rounds: Optional[int] = None,
+        max_initial_posts: Optional[int] = None,
+    ) -> EventConfig:
+        """Parse and bound event configuration result."""
+        raw_initial = result.get("initial_posts", [])
+        initial_posts = [dict(item) for item in raw_initial if isinstance(item, dict)] if isinstance(raw_initial, list) else []
+        if max_initial_posts is not None:
+            initial_posts = initial_posts[:max(0, int(max_initial_posts))]
+
+        raw_scheduled = result.get("scheduled_events", [])
+        scheduled_events = [dict(item) for item in raw_scheduled if isinstance(item, dict)] if isinstance(raw_scheduled, list) else []
+        if effective_rounds is not None:
+            rounds_limit = max(1, int(effective_rounds))
+            max_events = min(rounds_limit, 3)
+            bounded_events = []
+            for event in scheduled_events:
+                raw_round = event.get("round", event.get("trigger_round"))
+                if raw_round is None:
+                    assigned_round = min(len(bounded_events) + 1, rounds_limit)
+                    event["round"] = assigned_round
+                    bounded_events.append(event)
+                else:
+                    try:
+                        parsed_round = int(raw_round)
+                    except (TypeError, ValueError):
+                        continue
+                    if 1 <= parsed_round <= rounds_limit:
+                        event["round"] = parsed_round
+                        bounded_events.append(event)
+                if len(bounded_events) >= max_events:
+                    break
+            scheduled_events = bounded_events
+
         return EventConfig(
-            initial_posts=result.get("initial_posts", []),
-            scheduled_events=result.get("scheduled_events", []),
+            initial_posts=initial_posts,
+            scheduled_events=scheduled_events,
             hot_topics=result.get("hot_topics", []),
             narrative_direction=result.get("narrative_direction", ""),
             scenario_pack=forecast_settings.get("scenario_pack", "baseline_adverse_favorable"),
@@ -1120,6 +1205,57 @@ Return JSON format (no markdown):
         event_config.scheduled_events = assign_posts(event_config.scheduled_events)
         return event_config
     
+    def _build_agent_activity_config(
+        self,
+        agent_id: int,
+        entity: EntityNode,
+        cfg: Dict[str, Any],
+        forecast_settings: Optional[Dict[str, Any]] = None,
+    ) -> AgentActivityConfig:
+        """Normalize one AgentActivityConfig with authoritative graph-derived stance."""
+        cfg = dict(cfg or {})
+        prediction_target = (forecast_settings or {}).get("prediction_target")
+        stance_info = infer_stance(entity, prediction_target)
+        if stance_info["stance"] != "neutral":
+            cfg["stance"] = stance_info["stance"]
+            cfg["sentiment_bias"] = stance_info["sentiment_bias"]
+        else:
+            raw_stance = str(cfg.get("stance") or "neutral").strip().lower()
+            if raw_stance in {"supportive", "opposing", "mixed", "positive", "negative", "pro", "con"}:
+                cfg["stance"] = "neutral"
+            cfg["sentiment_bias"] = 0.0
+
+        return AgentActivityConfig(
+            agent_id=agent_id,
+            entity_uuid=entity.uuid,
+            entity_name=entity.name,
+            entity_type=entity.get_entity_type() or "Unknown",
+            activity_level=cfg.get("activity_level", 0.5),
+            posts_per_hour=cfg.get("posts_per_hour", 0.5),
+            comments_per_hour=cfg.get("comments_per_hour", 1.0),
+            active_hours=cfg.get("active_hours", list(range(9, 23))),
+            response_delay_min=cfg.get("response_delay_min", 5),
+            response_delay_max=cfg.get("response_delay_max", 60),
+            sentiment_bias=cfg.get("sentiment_bias", 0.0),
+            stance=cfg.get("stance", "neutral"),
+            stance_rationale=stance_info.get("rationale", ""),
+            influence_weight=cfg.get("influence_weight", 1.0),
+        )
+
+    def _generate_agent_configs_by_rule(
+        self,
+        entities: List[EntityNode],
+        start_idx: int = 0,
+        forecast_settings: Optional[Dict[str, Any]] = None,
+    ) -> List[AgentActivityConfig]:
+        """Generate deterministic agent configs using rules + graph stance (0 LLM calls)."""
+        configs = []
+        for i, entity in enumerate(entities):
+            agent_id = start_idx + i
+            cfg = self._generate_agent_config_by_rule(entity, forecast_settings)
+            configs.append(self._build_agent_activity_config(agent_id, entity, cfg, forecast_settings))
+        return configs
+
     @workflow_stage('agent_configuration')
     def _generate_agent_configs_batch(
         self,
@@ -1170,7 +1306,7 @@ Return JSON format (no markdown):
             "activity_level": <0.0-1.0>,
             "posts_per_hour": <posting frequency>,
             "comments_per_hour": <comment frequency>,
-            "active_hours": [<active hours list, consider Chinese work schedule>],
+            "active_hours": [<active hours list, consider daytime/peak schedule>],
             "response_delay_min": <minimum response delay minutes>,
             "response_delay_max": <maximum response delay minutes>,
             "sentiment_bias": <-1.0 to 1.0>,
@@ -1200,38 +1336,7 @@ Return JSON format (no markdown):
             if not cfg:
                 cfg = self._generate_agent_config_by_rule(entity, forecast_settings)
 
-            # Authoritative stance derived from the entity's SUPPORTS/OPPOSES edges in
-            # the graph. When graph evidence exists, override defaults so agents act in
-            # character; when no graph stance exists, strip unsupported directional
-            # stances or sentiment bias invented by the LLM.
-            prediction_target = (forecast_settings or {}).get("prediction_target")
-            stance_info = infer_stance(entity, prediction_target)
-            if stance_info["stance"] != "neutral":
-                cfg["stance"] = stance_info["stance"]
-                cfg["sentiment_bias"] = stance_info["sentiment_bias"]
-            else:
-                raw_stance = str(cfg.get("stance") or "neutral").strip().lower()
-                if raw_stance in {"supportive", "opposing", "mixed", "positive", "negative", "pro", "con"}:
-                    cfg["stance"] = "neutral"
-                cfg["sentiment_bias"] = 0.0
-
-            config = AgentActivityConfig(
-                agent_id=agent_id,
-                entity_uuid=entity.uuid,
-                entity_name=entity.name,
-                entity_type=entity.get_entity_type() or "Unknown",
-                activity_level=cfg.get("activity_level", 0.5),
-                posts_per_hour=cfg.get("posts_per_hour", 0.5),
-                comments_per_hour=cfg.get("comments_per_hour", 1.0),
-                active_hours=cfg.get("active_hours", list(range(9, 23))),
-                response_delay_min=cfg.get("response_delay_min", 5),
-                response_delay_max=cfg.get("response_delay_max", 60),
-                sentiment_bias=cfg.get("sentiment_bias", 0.0),
-                stance=cfg.get("stance", "neutral"),
-                stance_rationale=stance_info.get("rationale", ""),
-                influence_weight=cfg.get("influence_weight", 1.0)
-            )
-            configs.append(config)
+            configs.append(self._build_agent_activity_config(agent_id, entity, cfg, forecast_settings))
 
         return configs
     
