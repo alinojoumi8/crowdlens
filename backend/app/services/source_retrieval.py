@@ -39,7 +39,7 @@ def freeze_sources(episodes, scope):
         raise ValueError('missing_source_scope')
     rows = [row for row in episodes if isinstance(row, dict) and isinstance(row.get('uuid'), str)
             and isinstance(row.get('document_id'), str) and row['document_id']
-            and row.get('origin', 'source_document') == 'source_document'
+            and ('source_document' if row.get('origin') is None else row.get('origin')) == 'source_document'
             and all(row.get(k) == scope[k] for k in SCOPE_KEYS)]
     rows.sort(key=lambda row: row['uuid'])
     if len({row['uuid'] for row in rows}) != len(rows):

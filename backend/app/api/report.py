@@ -3,6 +3,7 @@ Report API Routes
 Provides interfaces for simulation report generation, retrieval, and conversation
 """
 
+import copy
 import os
 import hashlib
 import json
@@ -691,6 +692,21 @@ def resume_report(report_id: str):
             resources=[{"key":"report:"+report_id, "root":ReportManager._get_reports_dir()}]
         )
 
+        # Synchronously persist GENERATING before starting the worker so immediate
+        # polling never reads stale failed/interrupted status, while keeping prior_error
+        # on the worker copy for legal_case correction retry checks.
+        prior_error = report.error
+        report.status = ReportStatus.GENERATING
+        report.error = None
+        try:
+            with task_manager.attempt(task_id).bind():
+                ReportManager.save_report(report)
+        except Exception as save_err:
+            task_manager.fail_task(task_id, str(save_err))
+            raise
+        resume_input = copy.copy(report)
+        resume_input.error = prior_error
+
         def run_resume():
             try:
                 task_manager.update_task(task_id, status=TaskStatus.PROCESSING, progress=0, message="Resuming report...")
@@ -709,7 +725,7 @@ def resume_report(report_id: str):
                 def progress_callback(stage, progress, message):
                     task_manager.update_task(task_id, progress=progress, message=f"[{stage}] {message}")
 
-                resumed = agent.resume_report(report, progress_callback=progress_callback)
+                resumed = agent.resume_report(resume_input, progress_callback=progress_callback)
                 if resumed.status in [ReportStatus.COMPLETED, ReportStatus.NEEDS_REVIEW]:
                     _record_case_snapshot(resumed)
                     task_manager.complete_task(task_id, result={

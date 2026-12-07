@@ -1092,10 +1092,11 @@ class ReportAgent:
         if isinstance(graph_tools, GraphToolsService):
             # A report owns its scope; do not mutate a shared graph service.
             self.graph_tools = GraphToolsService(graph_tools.storage, graph_tools._llm_client)
+            resolved_scope = self._resolve_source_scope()
             self.graph_tools.decision_scope = {
                 "graph_id": graph_id, "simulation_id": simulation_id,
-                "case_id": self.simulation_config.get("case_id"),
-                "case_version_id": self.simulation_config.get("case_version_id"),
+                "case_id": resolved_scope.get("case_id"),
+                "case_version_id": resolved_scope.get("case_version_id"),
             }
         
         # Tool definitions
@@ -1108,6 +1109,27 @@ class ReportAgent:
 
         logger.info(f"ReportAgent initialization complete: graph_id={graph_id}, simulation_id={simulation_id}")
 
+    def _resolve_source_scope(self, report=None) -> Dict[str, Optional[str]]:
+        config = self.simulation_config if isinstance(self.simulation_config, dict) else {}
+        snapshot: Dict[str, Any] = {'graph_id': self.graph_id}
+        grounding = (
+            getattr(report, 'source_grounding', None)
+            if report is not None
+            else getattr(self, '_source_grounding', None)
+        )
+        if isinstance(grounding, dict) and grounding:
+            snapshot['source_grounding'] = grounding
+        try:
+            from .source_scope import resolve_source_scope
+            return resolve_source_scope(snapshot, config)
+        except Exception:
+            grounding_dict = grounding if isinstance(grounding, dict) else {}
+            return {
+                'graph_id': self.graph_id,
+                'case_id': grounding_dict.get('case_id') or config.get('case_id'),
+                'case_version_id': grounding_dict.get('case_version_id') or config.get('case_version_id'),
+            }
+
     def _check_report_claims(self, report):
         from .decision_records import DecisionRunner
         from .evidence_verifier import associate_claims, verify_claims, text_hash, POLICY_VERSION
@@ -1116,10 +1138,11 @@ class ReportAgent:
         mode = Config.JEV_EVIDENCE_MODE
         if mode == "off" or not report.outline:
             return
+        resolved_scope = self._resolve_source_scope(report)
         scope = {"graph_id": self.graph_id, "simulation_id": self.simulation_id,
                  "report_id": report.report_id,
-                 "case_id": self.simulation_config.get("case_id"),
-                 "case_version_id": self.simulation_config.get("case_version_id")}
+                 "case_id": resolved_scope.get("case_id"),
+                 "case_version_id": resolved_scope.get("case_version_id")}
         runner = DecisionRunner(scope)
         from .source_tracing import SourceIndex, trace_claims, include_uncovered_blocks
         storage = getattr(getattr(self, 'graph_tools', None), 'storage', None)
@@ -3872,7 +3895,7 @@ class ReportManager:
         content = report_prose_for_validation(report)
         issues: List[Dict[str, Any]] = []
         from .report_grounding import provenance_issues
-        issues.extend(provenance_issues(content, report.source_grounding, report.forecast))
+        issues.extend(provenance_issues(content, report.source_grounding, report.forecast, report=report))
         from .report_semantics import assess_trace_claims
         issues.extend(assess_trace_claims(content, report.source_grounding)["issues"])
         issues.extend(report.revision.get("review_findings", []))

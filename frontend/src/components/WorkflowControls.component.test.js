@@ -251,3 +251,20 @@ it('shows only the workflow-saved fallback after authorization, hiding it for ol
   await flushPromises()
   expect(wrapper.find('.fallback-provider').exists()).toBe(false)
 })
+
+it('uses neutral source-input copy and explains EMBEDDING_PROVIDER=none for remote embedding blockers', async () => {
+  getExecutionConfiguration.mockResolvedValueOnce({
+    data: {
+      provider: 'minimax',
+      model: 'MiniMax-M3',
+      controls_available: true,
+      configured: true,
+      authorization_blocker: 'remote_embedding_allowance_unsupported'
+    }
+  })
+  wrapper = mount(WorkflowControls, { props: { authorize: true, inputDescription: '', inputFingerprint: '' } })
+  await flushPromises()
+  expect(wrapper.text()).toContain('Add source documents or links and describe the scenario first.')
+  expect(wrapper.text()).not.toContain('Select the fictional input')
+  expect(wrapper.text()).toContain('EMBEDDING_PROVIDER=none')
+})

@@ -176,7 +176,7 @@
               </div>
               <div :style="s.inputWrapper">
                 <textarea aria-label="Simulation prompt" v-model="formData.simulationRequirement" :style="s.codeInput" placeholder="Describe the scenario and reactions you want to explore" rows="6" :disabled="loading"></textarea>
-                <div :style="s.modelBadge">Local or hosted AI · Neo4j memory</div>
+                <div :style="s.modelBadge">Local or hosted AI · Graph memory</div>
               </div>
             </div>
 

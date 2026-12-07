@@ -426,7 +426,7 @@
 </template>
 
 <script setup>
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import {
   compareSimulations,
@@ -451,7 +451,13 @@ const compareError = ref('')
 const diff = ref(null)
 const stanceFilter = ref('all')
 
-const showForkDrawer = ref(false)
+const isForkRequested = (query) => ['1', 'true'].includes(String(query?.fork || '').toLowerCase())
+const showForkDrawer = ref(!staticDemoMode && isForkRequested(route.query))
+watch(() => route.query.fork, (val) => {
+  if (!staticDemoMode && ['1', 'true'].includes(String(val || '').toLowerCase())) {
+    showForkDrawer.value = true
+  }
+})
 const forkLabel = ref('')
 const forkEventText = ref('')
 const forkTriggerRound = ref(0)

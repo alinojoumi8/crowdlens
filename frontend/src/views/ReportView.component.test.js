@@ -7,6 +7,7 @@ vi.mock('vue-router', () => ({
   useRouter: () => ({ push: vi.fn() }),
 }))
 vi.mock('../api/graph', () => ({ getProject: vi.fn(), getGraphData: vi.fn() }))
+vi.mock('../api/simulation', () => ({ getSimulation: vi.fn() }))
 vi.mock('../api/report', () => ({ getReport: vi.fn().mockResolvedValue({ success: false }) }))
 
 let wrapper
@@ -38,4 +39,24 @@ it('switches from workbench to split view when a claim triggers graph provenance
   await wrapper.get('.trigger-focus').trigger('click')
   await flushPromises()
   expect(wrapper.findAll('.switch-btn').find(b => b.classes('active')).text()).toBe('Split')
+})
+
+it('shows Generating in the header when Step4Report transitions from error to processing on resume', async () => {
+  wrapper = mount(ReportView, {
+    global: {
+      stubs: {
+        GraphPanel: true,
+        Step4Report: {
+          template: '<button class="resume-status" @click="$emit(\'update-status\', \'processing\')">resume</button>',
+          mounted() { this.$emit('update-status', 'error') }
+        }
+      }
+    }
+  })
+  await flushPromises()
+  expect(wrapper.get('.status-indicator').text()).toBe('Error')
+  await wrapper.get('.resume-status').trigger('click')
+  await flushPromises()
+  expect(wrapper.get('.status-indicator').text()).toBe('Generating')
+  expect(wrapper.get('.status-indicator').classes()).toContain('processing')
 })

@@ -417,3 +417,92 @@ it('does not restore another proposal audit retry when opening a direct link', a
   expect(api.retryEvidenceAudit.mock.calls[0][2].request_key).not.toBe('old-request')
   wrapper.unmount()
 })
+
+it('hides leave-blank copy when selection is required, live-validates uniqueness, and trims whitespace', async () => {
+  api.createEvidenceProposal.mockResolvedValue({ success: true, data: proposal() })
+  const wrapper = mount(EvidenceDraftReview, {
+    props: {
+      reportId: 'report_unmapped_validation',
+      sectionIndex: 1,
+      summaryText: 'Repeat phrase. Unique clause. Repeat phrase.',
+      sectionText: 'Completely different section text.'
+    }
+  })
+  expect(wrapper.text()).not.toContain('Leave blank to use an exact section match when available.')
+  const textarea = wrapper.get('.summary-selection textarea')
+  const draftBtn = button(wrapper, 'Draft with sources')
+
+  // Whitespace-only must remain disabled
+  await textarea.setValue('   ')
+  expect(draftBtn.attributes('disabled')).toBeDefined()
+
+  // Non-matching text shows hint and keeps button disabled
+  await textarea.setValue('Not present in summary')
+  expect(wrapper.get('.summary-hint').text()).toContain('does not appear verbatim')
+  expect(draftBtn.attributes('disabled')).toBeDefined()
+
+  // Ambiguous text appearing twice shows hint and keeps button disabled
+  await textarea.setValue('Repeat phrase.')
+  expect(wrapper.get('.summary-hint').text()).toContain('appears more than once')
+  expect(draftBtn.attributes('disabled')).toBeDefined()
+
+  // Valid unique passage with surrounding whitespace enables button and sends trimmed value
+  await textarea.setValue('  Unique clause.  ')
+  expect(wrapper.get('.summary-hint').text()).toContain('Exact unique summary passage matched')
+  expect(draftBtn.attributes('disabled')).toBeUndefined()
+  await draftBtn.trigger('click'); await flushPromises()
+  expect(api.createEvidenceProposal.mock.calls[0][1].summary_selection).toBe('Unique clause.')
+  wrapper.unmount()
+})
+
+it('populates summarySelection verbatim via Use full summary and sentence chips', async () => {
+  const summaryText = 'First sentence summarizes costs. Second sentence summarizes ridership.'
+  const wrapper = mount(EvidenceDraftReview, {
+    props: {
+      reportId: 'report_chips',
+      sectionIndex: 1,
+      summaryText,
+      sectionText: 'Detailed section body.'
+    }
+  })
+  expect(button(wrapper, 'Draft with sources').attributes('disabled')).toBeDefined()
+
+  const chips = wrapper.findAll('[data-test="summary-sentence-chip"]')
+  expect(chips).toHaveLength(2)
+  await chips[1].trigger('click')
+  expect(wrapper.get('.summary-selection textarea').element.value).toBe('Second sentence summarizes ridership.')
+  expect(button(wrapper, 'Draft with sources').attributes('disabled')).toBeUndefined()
+
+  await wrapper.get('[data-test="use-full-summary"]').trigger('click')
+  expect(wrapper.get('.summary-selection textarea').element.value).toBe(summaryText)
+  expect(button(wrapper, 'Draft with sources').attributes('disabled')).toBeUndefined()
+  wrapper.unmount()
+})
+
+it.each([
+  'invalid_summary_selection',
+  'missing_or_ambiguous_summary_target',
+  'summary_selection_required'
+])('unlocks summary textarea and clears frozen request on 400 %s', async errorCode => {
+  api.createEvidenceProposal.mockRejectedValueOnce({ response: { status: 400, data: { error: errorCode } } })
+  api.createEvidenceProposal.mockResolvedValueOnce({ success: true, data: proposal() })
+  const wrapper = mount(EvidenceDraftReview, {
+    props: {
+      reportId: 'report_400_reset',
+      sectionIndex: 1,
+      summaryText: 'Alpha finding. Beta finding.',
+      sectionText: 'Section prose.'
+    }
+  })
+  const textarea = wrapper.get('.summary-selection textarea')
+  await textarea.setValue('Alpha finding.')
+  await wrapper.get('[data-test="create-proposal"]').trigger('click'); await flushPromises()
+
+  expect(textarea.element.disabled).toBe(false)
+  await textarea.setValue('Beta finding.')
+  await wrapper.get('[data-test="create-proposal"]').trigger('click'); await flushPromises()
+  expect(api.createEvidenceProposal).toHaveBeenCalledTimes(2)
+  expect(api.createEvidenceProposal.mock.calls[1][1].summary_selection).toBe('Beta finding.')
+  expect(api.createEvidenceProposal.mock.calls[1][1].request_key).not.toBe(api.createEvidenceProposal.mock.calls[0][1].request_key)
+  wrapper.unmount()
+})

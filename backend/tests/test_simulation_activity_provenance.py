@@ -84,3 +84,37 @@ def test_written_reactions_noops_and_failures_are_not_interchangeable():
     assert summary['model_written_actions'] == 2
     assert summary['model_reactions'] == 1
     assert summary['model_noops'] == summary['model_failed_actions'] == 1
+
+
+def test_quote_post_counted_consistently_in_written_responses_and_model_written_actions():
+    from app.services.simulation_activity import summarize_activity
+
+    rows = [
+        {
+            'round': 1, 'agent_id': 0, 'action_type': 'QUOTE_POST', 'origin': 'model_action',
+            'trace_id': 8, 'success': True,
+            'action_args': {'quoted_id': 1, 'quote_content': 'Higher tolls compound truck fees.'},
+        },
+        {
+            'round': 1, 'agent_id': 0, 'action_type': 'LIKE_POST', 'origin': 'model_action',
+            'trace_id': 9, 'success': True, 'action_args': {'post_id': 1},
+        },
+        {
+            'round': 1, 'agent_id': 0, 'action_type': 'FOLLOW', 'origin': 'model_action',
+            'trace_id': 10, 'success': True, 'action_args': {'target_user_name': 'MTA'},
+        },
+        {
+            'round': 2, 'agent_id': 3, 'action_type': 'CREATE_POST', 'origin': 'model_action',
+            'trace_id': 13, 'success': True,
+            'action_args': {'post_id': 4, 'content': 'Position check on the $12 peak toll.'},
+        },
+        {
+            'round': 2, 'agent_id': 2, 'action_type': 'SCHEDULED_EVENT', 'origin': 'model_action',
+            'trace_id': 14, 'success': True, 'action_args': {'content': 'Scheduled marker'},
+        },
+    ]
+    summary = summarize_activity(rows)
+    assert summary['activity_outcome'] == 'responses_recorded'
+    assert summary['autonomous_written_responses'] == 2
+    assert summary['model_written_actions'] == 2
+    assert summary['model_reactions'] == 2

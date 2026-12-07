@@ -137,3 +137,96 @@ it('shows a failed operator action on the page, not only in the hidden log', asy
   await flushPromises()
   expect(wrapper.find('.action-error').exists()).toBe(false)
 })
+
+it('emits processing instead of error while actively resuming a failed report', async () => {
+  vi.useFakeTimers()
+  getReport.mockResolvedValue({ success: true, data: { status: 'failed', outline: { title: 'Partial', summary: 'Summary', sections: [] } } })
+  getReportProgress.mockResolvedValue({ success: true, data: { status: 'failed', effective_status: 'failed', terminal: true } })
+  resumeReport.mockResolvedValueOnce({ success: true, data: { task_id: 'resume_task_1', status: 'generating' } })
+
+  wrapper = mount(Step4Report, {
+    props: { reportId: 'report_resuming', systemLogs: [] },
+    global: { stubs: { EvidenceDraftReview: true, ClaimEvidence: true, SafeMarkdown: true } }
+  })
+  await flushPromises()
+  expect(wrapper.emitted('update-status').flat().at(-1)).toBe('failed')
+
+  // Simulate resume admitted while meta.json still reports stale 'failed' and progress reports 'queued'
+  getReportProgress.mockResolvedValue({ success: true, data: { status: 'failed', effective_status: 'queued', terminal: false } })
+  await wrapper.findAll('button').find(b => b.text() === 'Resume failed section').trigger('click')
+  await flushPromises()
+  const statuses = wrapper.emitted('update-status').flat()
+  expect(statuses.at(-1)).toBe('processing')
+  expect(statuses.slice(-2)).not.toContain('error')
+
+  // Polling stays alive while non-terminal queued/generating
+  const callsAfterResume = getReportProgress.mock.calls.length
+  await vi.advanceTimersByTimeAsync(2000)
+  await flushPromises()
+  expect(getReportProgress.mock.calls.length).toBeGreaterThan(callsAfterResume)
+  expect(wrapper.emitted('update-status').flat().at(-1)).toBe('processing')
+})
+
+it('supports delegated markdown passage click to focus graph and highlights matching sections on graph focus', async () => {
+  getReport.mockResolvedValue({
+    success: true,
+    data: {
+      status: 'completed',
+      outline: {
+        title: 'Toll Review',
+        summary: 'Summary overview.',
+        sections: [{
+          title: 'Stakeholder Positions',
+          content: 'MTA confirmed the $12 peak toll plan.\n\n- Commuter Alliance raised equity objections.',
+          evidence_cards: [{ evidence_id: 'ev_1', filename: 'brief.md' }],
+          claim_checks: [],
+          claim_ledger: []
+        }]
+      }
+    }
+  })
+  getReportProgress.mockResolvedValue({ success: true, data: { effective_status: 'completed', terminal: true } })
+
+  wrapper = mount(Step4Report, {
+    props: {
+      reportId: 'report_forensic',
+      systemLogs: [],
+      graphInteractive: true,
+      focusedGraphEntity: { type: 'node', uuid: 'u_mta', name: 'MTA' }
+    },
+    global: { stubs: { EvidenceDraftReview: true, ClaimEvidence: true } }
+  })
+  await flushPromises()
+
+  // Graph -> Report highlights matching section and displays section count when claim_checks is empty
+  expect(wrapper.get('.forensic-graph-banner').text()).toContain('1 matching section(s)')
+  expect(wrapper.get('.report-section-item').classes()).toContain('is-graph-matched')
+
+  // Report -> Graph clicking a markdown paragraph emits focus-claim and marks active
+  const paragraphs = wrapper.findAll('.generated-content p')
+  await paragraphs[0].trigger('click')
+  expect(wrapper.emitted('focus-claim')).toHaveLength(1)
+  expect(wrapper.emitted('focus-claim')[0][0]).toEqual({
+    claimId: 'section:0:b:0',
+    claimText: 'MTA confirmed the $12 peak toll plan.',
+    outcome: 'section_passage',
+    sources: [{ evidence_id: 'ev_1', filename: 'brief.md' }]
+  })
+  expect(paragraphs[0].classes()).toContain('is-claim-active')
+
+  // Clicking a link inside a rendered passage does not emit focus-claim
+  const link = document.createElement('a')
+  link.href = '#source'
+  link.textContent = 'source'
+  paragraphs[0].element.appendChild(link)
+  link.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+  await flushPromises()
+  expect(wrapper.emitted('focus-claim')).toHaveLength(1)
+
+  // Console auto-collapses on completion and toggles via header button; download links include download attribute
+  expect(wrapper.get('.console-logs').classes()).toContain('is-collapsed')
+  await wrapper.get('.log-toggle-btn').trigger('click')
+  expect(wrapper.get('.console-logs').classes()).not.toContain('is-collapsed')
+  expect(wrapper.get('a.report-download').attributes('download')).toBe('report_forensic.md')
+  expect(wrapper.get('a.report-download-brief').attributes('download')).toBe('report_forensic-web-brief.html')
+})

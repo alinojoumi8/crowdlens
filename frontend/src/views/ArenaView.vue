@@ -24,6 +24,14 @@
         >
           Social Feed
         </button>
+        <button
+          v-if="activeSimId && !staticDemoMode"
+          type="button"
+          class="btn-outline fork-nav-btn"
+          @click="openForkBranch"
+        >
+          Fork &amp; Inject Event
+        </button>
         <button type="button" class="btn-outline" @click="router.push('/')">Home</button>
       </div>
     </header>
@@ -726,6 +734,7 @@ import {
   listSimulationArenas,
   runSimulationArena,
 } from '../api/simulation'
+import { isDemoMode } from '../demo/demoConfig'
 
 const props = defineProps({
   simulationId: { type: String, default: '' },
@@ -733,10 +742,15 @@ const props = defineProps({
 
 const route = useRoute()
 const router = useRouter()
+const staticDemoMode = isDemoMode(import.meta.env)
 
 const ACTION_ORDER = ['upgrade', 'keep', 'downgrade', 'switch', 'churn']
 
 const activeSimId = computed(() => String(props.simulationId || route.params.simulationId || '').trim())
+const openForkBranch = () => {
+  if (!activeSimId.value || staticDemoMode) return
+  router.push({ name: 'BranchCompare', query: { baseline: activeSimId.value, fork: '1' } })
+}
 const activeTab = ref(
   ['pricing_adoption_lab', 'negotiation_arena'].includes(route.query.arena)
     ? route.query.arena

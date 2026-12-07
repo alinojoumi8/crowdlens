@@ -335,4 +335,15 @@ describe('ArenaView', () => {
     expect(wrapper.findAll('svg.negotiation-svg polyline')).toHaveLength(2)
     wrapper.unmount()
   })
+
+  it('routes to BranchCompare with fork drawer open from Fork & Inject Event header button', async () => {
+    const wrapper = mount(ArenaView, { props: { simulationId: 'sim_arena_01' } })
+    await flushPromises()
+    await wrapper.get('.fork-nav-btn').trigger('click')
+    expect(mockPush).toHaveBeenCalledWith({
+      name: 'BranchCompare',
+      query: { baseline: 'sim_arena_01', fork: '1' },
+    })
+    wrapper.unmount()
+  })
 })

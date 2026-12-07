@@ -533,6 +533,13 @@ class SimulationManager:
             with publication_guard(), timing.time("save_config", label="Persist simulation config"):
                 config_data = sim_params.to_dict()
                 config_data['participant_selection'] = state.participant_selection
+                from ..models.project import ProjectManager
+                project = ProjectManager.get_project(state.project_id) if state.project_id else None
+                if project:
+                    if project.case_id:
+                        config_data.setdefault('case_id', project.case_id)
+                    if project.case_version_id:
+                        config_data.setdefault('case_version_id', project.case_version_id)
                 write_text(config_path, json.dumps(config_data, ensure_ascii=False, indent=2))
             
             state.config_generated = True

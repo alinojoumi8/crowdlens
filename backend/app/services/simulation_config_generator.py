@@ -12,6 +12,7 @@ Adopt step-by-step generation strategy to avoid failures from generating too lon
 
 import json
 import math
+import re
 from typing import Dict, Any, List, Optional, Callable
 from dataclasses import dataclass, field, asdict
 from datetime import datetime
@@ -811,10 +812,10 @@ Simulation Requirements: {simulation_requirement}
 Please generate event configuration JSON:
 - Extract hot topic keywords
 - Describe opinion development direction
-- Design initial post content, **each post must specify poster_type (publisher type)**
-- Design scheduled scenario shocks; each scheduled event must include round, hour, event_type, title, content, poster_type, and expected_effect.
+- Design initial post content, **each post must specify poster_type (publisher type) and optional poster_name (exact entity name from the list above)**
+- Design scheduled scenario shocks; each scheduled event must include round, hour, event_type, title, content, poster_type, optional poster_name, and expected_effect.
 
-**Important**: poster_type must be selected from the "Available Entity Types" above so initial posts can be assigned to appropriate agents for publishing.
+**Important**: poster_type must be selected from the "Available Entity Types" above, and when a post speaks for a specific stakeholder, set poster_name to that exact entity name so posts are assigned to the right agent.
 Example: Official statements should be published by Official/University type, news by MediaOutlet, student opinions by Student type.
 
 Forecast controls:
@@ -829,11 +830,11 @@ Return JSON format (no markdown):
     "hot_topics": ["keyword1", "keyword2", ...],
     "narrative_direction": "<description of opinion development direction>",
     "initial_posts": [
-        {{"content": "post content", "poster_type": "entity type (must select from available types)"}},
+        {{"content": "post content", "poster_name": "exact entity name (optional)", "poster_type": "entity type (must select from available types)"}},
         ...
     ],
     "scheduled_events": [
-        {{"round": 3, "hour": 10, "event_type": "hearing|filing|rate_decision|earnings|news|shock", "title": "event title", "content": "public event content", "poster_type": "entity type", "expected_effect": "how this changes probabilities"}},
+        {{"round": 3, "hour": 10, "event_type": "hearing|filing|rate_decision|earnings|news|shock", "title": "event title", "content": "public event content", "poster_name": "exact entity name (optional)", "poster_type": "entity type", "expected_effect": "how this changes probabilities"}},
         ...
     ],
     "reasoning": "<brief explanation>"
@@ -925,6 +926,102 @@ Return JSON format (no markdown):
                 agents_by_type[etype] = []
             agents_by_type[etype].append(agent)
 
+        sorted_agents = sorted(
+            agent_configs,
+            key=lambda a: (-a.influence_weight, a.agent_id),
+        )
+
+        _generic_name_tokens = {
+            "the", "and", "for", "of", "inc", "org", "llc", "ltd", "corp",
+            "group", "association", "union", "alliance", "guild", "coalition",
+            "agency", "department", "committee", "council", "office", "board",
+            "authority", "organization", "company", "party", "team",
+        }
+
+        def _norm_label(text: Any) -> str:
+            cleaned = re.sub(r"\s+", " ", str(text or "").strip().lower())
+            return re.sub(r"^the\s+", "", cleaned)
+
+        def _distinctive_tokens(text: str) -> set:
+            return {
+                tok for tok in re.findall(r"[a-z0-9]+", text)
+                if len(tok) >= 3 and tok not in _generic_name_tokens
+            }
+
+        indexed_agents = []
+        for agent in agent_configs:
+            clean_name = _norm_label(agent.entity_name)
+            indexed_agents.append((agent, clean_name, _distinctive_tokens(clean_name)))
+
+        def _match_agent_by_name(raw_label: Any, *, allow_fuzzy: bool = True) -> Optional[int]:
+            clean = _norm_label(raw_label)
+            if not clean:
+                return None
+            # Exact normalized entity name match
+            for agent, clean_name, _ in indexed_agents:
+                if clean == clean_name:
+                    return agent.agent_id
+            if not allow_fuzzy:
+                return None
+            # Unambiguous substring match
+            if len(clean) >= 3:
+                sub_matches = [
+                    agent.agent_id
+                    for agent, clean_name, _ in indexed_agents
+                    if len(clean_name) >= 3 and (clean in clean_name or clean_name in clean)
+                ]
+                if len(sub_matches) == 1:
+                    return sub_matches[0]
+            # Unambiguous distinctive-token overlap match
+            label_tokens = _distinctive_tokens(clean)
+            if label_tokens:
+                scored = []
+                for agent, _clean_name, agent_tokens in indexed_agents:
+                    overlap = label_tokens & agent_tokens
+                    if len(overlap) >= 2 or (
+                        len(overlap) == len(label_tokens)
+                        and any(len(tok) >= 4 for tok in overlap)
+                    ):
+                        scored.append((len(overlap), agent.agent_id))
+                if scored:
+                    scored.sort(key=lambda item: (-item[0], item[1]))
+                    if len(scored) == 1 or scored[0][0] > scored[1][0]:
+                        return scored[0][1]
+            return None
+
+        def _match_agent_from_content(
+            content: str,
+            candidates: List[AgentActivityConfig],
+        ) -> Optional[int]:
+            if not content or not candidates:
+                return None
+            lead_hits = []
+            body_hits = []
+            for agent in candidates:
+                raw_name = str(agent.entity_name or "").strip()
+                variants = [raw_name]
+                stripped = re.sub(r"^the\s+", "", raw_name, flags=re.IGNORECASE).strip()
+                if stripped and stripped.lower() != raw_name.lower():
+                    variants.append(stripped)
+                earliest_pos = None
+                for name in variants:
+                    if len(name) < 3:
+                        continue
+                    match = re.search(rf"(?<!\w){re.escape(name)}(?!\w)", content, re.IGNORECASE)
+                    if match and (earliest_pos is None or match.start() < earliest_pos):
+                        earliest_pos = match.start()
+                if earliest_pos is not None:
+                    body_hits.append((earliest_pos, agent.agent_id))
+                    if earliest_pos <= 60:
+                        lead_hits.append((earliest_pos, agent.agent_id))
+            if lead_hits:
+                lead_hits.sort(key=lambda item: (item[0], item[1]))
+                if len(lead_hits) == 1 or lead_hits[0][0] < lead_hits[1][0]:
+                    return lead_hits[0][1]
+            if len(body_hits) == 1:
+                return body_hits[0][1]
+            return None
+
         # Type mapping table (handle different formats LLM might output)
         type_aliases = {
             "official": ["official", "university", "governmentagency", "government"],
@@ -947,45 +1044,65 @@ Return JSON format (no markdown):
             "regulator": ["regulator", "governmentagency", "government", "organization"],
         }
 
-        # Track used agent indices for each type to avoid reusing same agent
+        # Track used agent indices for each type and fallback round-robin
         used_indices: Dict[str, int] = {}
+        fallback_idx = 0
 
         def assign_posts(posts: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+            nonlocal fallback_idx
             updated_posts = []
             for post in posts:
-                poster_type = post.get("poster_type", "").lower()
+                poster_name = str(post.get("poster_name") or "").strip()
+                poster_type = str(post.get("poster_type") or "").strip().lower()
                 content = post.get("content", "")
 
                 # Try to find matching agent
                 matched_agent_id = None
 
-                # 1. Direct match
-                if poster_type in agents_by_type:
-                    agents = agents_by_type[poster_type]
-                    idx = used_indices.get(poster_type, 0) % len(agents)
-                    matched_agent_id = agents[idx].agent_id
-                    used_indices[poster_type] = idx + 1
-                else:
-                    # 2. Match using aliases
-                    for alias_key, aliases in type_aliases.items():
-                        if poster_type in aliases or alias_key == poster_type:
-                            for alias in aliases:
-                                if alias in agents_by_type:
-                                    agents = agents_by_type[alias]
-                                    idx = used_indices.get(alias, 0) % len(agents)
-                                    matched_agent_id = agents[idx].agent_id
-                                    used_indices[alias] = idx + 1
-                                    break
-                        if matched_agent_id is not None:
-                            break
+                # 1. Exact/unambiguous entity name match on poster_name or poster_type
+                if poster_name:
+                    matched_agent_id = _match_agent_by_name(poster_name, allow_fuzzy=True)
+                if matched_agent_id is None and poster_type:
+                    # If poster_type is a known entity type, allow exact name match only so
+                    # type labels don't fuzzy-match unrelated organizations.
+                    matched_agent_id = _match_agent_by_name(
+                        poster_type,
+                        allow_fuzzy=(poster_type not in agents_by_type),
+                    )
 
-                # 3. If still not found, use agent with highest influence
+                # 2. Entity name mentioned in post content (strictly type-scoped when poster_type is a valid type)
+                if matched_agent_id is None and content:
+                    if poster_type in agents_by_type:
+                        matched_agent_id = _match_agent_from_content(content, agents_by_type[poster_type])
+                    else:
+                        matched_agent_id = _match_agent_from_content(content, agent_configs)
+
+                # 3. Direct entity type match + alias round-robin
                 if matched_agent_id is None:
-                    logger.warning(f"No matching agent found for type '{poster_type}', using agent with highest influence")
-                    if agent_configs:
-                        # Sort by influence, select highest
-                        sorted_agents = sorted(agent_configs, key=lambda a: a.influence_weight, reverse=True)
-                        matched_agent_id = sorted_agents[0].agent_id
+                    if poster_type in agents_by_type:
+                        agents = agents_by_type[poster_type]
+                        idx = used_indices.get(poster_type, 0) % len(agents)
+                        matched_agent_id = agents[idx].agent_id
+                        used_indices[poster_type] = idx + 1
+                    else:
+                        for alias_key, aliases in type_aliases.items():
+                            if poster_type in aliases or alias_key == poster_type:
+                                for alias in aliases:
+                                    if alias in agents_by_type:
+                                        agents = agents_by_type[alias]
+                                        idx = used_indices.get(alias, 0) % len(agents)
+                                        matched_agent_id = agents[idx].agent_id
+                                        used_indices[alias] = idx + 1
+                                        break
+                            if matched_agent_id is not None:
+                                break
+
+                # 4. Round-robin fallback across influence-sorted agents (never pin all posts to agent 0)
+                if matched_agent_id is None:
+                    logger.warning(f"No matching agent found for type '{poster_type}', rotating across influence-ranked agents")
+                    if sorted_agents:
+                        matched_agent_id = sorted_agents[fallback_idx % len(sorted_agents)].agent_id
+                        fallback_idx += 1
                     else:
                         matched_agent_id = 0
 
@@ -995,7 +1112,7 @@ Return JSON format (no markdown):
                 updated["poster_agent_id"] = matched_agent_id
                 updated_posts.append(updated)
 
-                logger.info(f"Post assigned: poster_type='{poster_type}' -> agent_id={matched_agent_id}")
+                logger.info(f"Post assigned: poster_name='{poster_name}', poster_type='{poster_type}' -> agent_id={matched_agent_id}")
 
             return updated_posts
 

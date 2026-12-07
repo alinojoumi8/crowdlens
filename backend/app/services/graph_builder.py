@@ -73,6 +73,7 @@ class GraphBuilderService:
             chunks = TextProcessor.split_text(text, chunk_size=chunk_size, overlap=chunk_overlap)
             for idx, chunk in enumerate(chunks):
                 metadata = {
+                    "origin": document.get("origin") or "source_document",
                     "case_id": document.get("case_id"),
                     "version_id": document.get("version_id") or document.get("case_version_id"),
                     "document_id": document.get("document_id"),

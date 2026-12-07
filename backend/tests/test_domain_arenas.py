@@ -424,3 +424,60 @@ def test_negotiation_arena_settlement_deadlock_and_reservation_constraints(monke
         },
     )
     assert bad_bounds.status_code == 400
+
+
+def test_arena_graph_fallback_respects_edge_direction_and_keeps_target_out_of_red_team(monkeypatch, tmp_path):
+    app, storage, _sim_id, _sim_dir = _setup_arena_env(monkeypatch, tmp_path / "mta_direction")
+
+    graph_id = storage.import_graph_snapshot({
+        "name": "MTA Incoming Comments Graph",
+        "nodes": [
+            {"uuid": "mta", "name": "MTA", "labels": ["TransitAgency"]},
+            {"uuid": "hochul", "name": "Kathy Hochul", "labels": ["GovernmentOfficial"]},
+            {"uuid": "riders", "name": "Subway & Bus Riders Coalition", "labels": ["AdvocacyOrganization"]},
+            {"uuid": "nj", "name": "NJ Commuter Alliance", "labels": ["AdvocacyOrganization"]},
+            {"uuid": "delivery", "name": "Commercial Delivery Association", "labels": ["AdvocacyOrganization"]},
+        ],
+        "edges": [
+            {
+                "source_node_uuid": "hochul", "target_node_uuid": "mta", "name": "COMMENTS_ON",
+                "fact": "Governor Kathy Hochul supports advancing the $12 peak toll.",
+            },
+            {
+                "source_node_uuid": "riders", "target_node_uuid": "mta", "name": "COMMENTS_ON",
+                "fact": "Subway & Bus Riders Coalition supports advancing the $12 peak toll.",
+            },
+            {
+                "source_node_uuid": "nj", "target_node_uuid": "mta", "name": "COMMENTS_ON",
+                "fact": "NJ Commuter Alliance opposes the $12 peak toll.",
+            },
+            {
+                "source_node_uuid": "delivery", "target_node_uuid": "mta", "name": "COMMENTS_ON",
+                "fact": "Commercial Delivery Association opposes the $12 peak toll.",
+            },
+        ],
+    })
+    project = ProjectManager.create_project("MTA Arena Project")
+    project.graph_id = graph_id
+    project.simulation_requirement = "Stress-test advancing the $12 peak toll."
+    project.status = ProjectStatus.GRAPH_COMPLETED
+    ProjectManager.save_project(project)
+
+    manager = SimulationManager()
+    sim_state = manager.create_simulation(project.project_id, graph_id)
+
+    client = app.test_client()
+    resp = client.post(
+        f"/api/simulation/{sim_state.simulation_id}/arenas/run",
+        json={"arena_type": "red_team_war_room", "params": {"rounds": 2, "motion": "Advance the $12 peak toll."}},
+    )
+    assert resp.status_code == 201, resp.get_data(as_text=True)
+    teams = resp.get_json()["data"]["teams"]
+    blue_names = {m["name"] for m in teams["blue"]}
+    red_names = {m["name"] for m in teams["red"]}
+    arbiter_names = {m["name"] for m in teams["arbiter"]}
+
+    assert blue_names == {"Kathy Hochul", "Subway & Bus Riders Coalition"}
+    assert red_names == {"NJ Commuter Alliance", "Commercial Delivery Association"}
+    assert "MTA" in arbiter_names
+    assert "MTA" not in red_names

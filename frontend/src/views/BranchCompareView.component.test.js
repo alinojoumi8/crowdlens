@@ -179,4 +179,13 @@ describe('BranchCompareView', () => {
     expect(wrapper.text()).toContain('sim_fork02')
     wrapper.unmount()
   })
+
+  it('auto-opens the fork drawer when ?fork=1 is passed in the route query', async () => {
+    mockRoute = { query: { baseline: 'sim_base01', fork: '1' } }
+    const wrapper = mount(BranchCompareView)
+    await flushPromises()
+    expect(wrapper.find('.fork-card').exists()).toBe(true)
+    expect(wrapper.get('.fork-card').text()).toContain('sim_base01')
+    wrapper.unmount()
+  })
 })

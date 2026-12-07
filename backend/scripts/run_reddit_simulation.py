@@ -123,6 +123,16 @@ def setup_oasis_logging(log_dir: str):
         logger.propagate = False
 
 
+def _add_manual_action(actions: Dict[Any, Any], agent: Any, action: Any) -> None:
+    """Append a ManualAction for an agent without overwriting prior actions."""
+    if agent in actions:
+        if not isinstance(actions[agent], list):
+            actions[agent] = [actions[agent]]
+        actions[agent].append(action)
+    else:
+        actions[agent] = action
+
+
 try:
     from llm_provider_adapter import create_oasis_model_from_env
     import oasis
@@ -561,31 +571,28 @@ class RedditSimulationRunner:
         initial_posts = event_config.get("initial_posts", [])
         
         if initial_posts:
-            print(f"Execute initial events ({len(initial_posts)}initial posts)...")
+            print(f"Execute initial events ({len(initial_posts)} initial posts)...")
             initial_actions = {}
             for post in initial_posts:
                 agent_id = post.get("poster_agent_id", 0)
                 content = post.get("content", "")
                 try:
                     agent = self.env.agent_graph.get_agent(agent_id)
-                    if agent in initial_actions:
-                        if not isinstance(initial_actions[agent], list):
-                            initial_actions[agent] = [initial_actions[agent]]
-                        initial_actions[agent].append(ManualAction(
+                    _add_manual_action(
+                        initial_actions,
+                        agent,
+                        ManualAction(
                             action_type=ActionType.CREATE_POST,
-                            action_args={"content": content}
-                        ))
-                    else:
-                        initial_actions[agent] = ManualAction(
-                            action_type=ActionType.CREATE_POST,
-                            action_args={"content": content}
-                        )
+                            action_args={"content": content},
+                        ),
+                    )
                 except Exception as e:
-                    print(f"  Warning: Unable to create for Agent {agent_id}Create initial posts: {e}")
+                    print(f"  Warning: Unable to create initial post for Agent {agent_id}: {e}")
             
             if initial_actions:
                 await self.env.step(initial_actions)
-                print(f"  Published {len(initial_actions)} initial posts")
+                total_initial = sum(len(v) if isinstance(v, list) else 1 for v in initial_actions.values())
+                print(f"  Published {total_initial} initial posts")
         
         # Main simulation loop
         print("\nStart simulation loop...")
@@ -607,15 +614,20 @@ class RedditSimulationRunner:
                     event_context = f"{event.get('title', 'Scheduled event')}: {content}"
                     try:
                         agent = self.env.agent_graph.get_agent(agent_id)
-                        event_actions[agent] = ManualAction(
-                            action_type=ActionType.CREATE_POST,
-                            action_args={"content": content}
+                        _add_manual_action(
+                            event_actions,
+                            agent,
+                            ManualAction(
+                                action_type=ActionType.CREATE_POST,
+                                action_args={"content": content},
+                            ),
                         )
                     except Exception as e:
                         print(f"  Warning: Unable to trigger scheduled event for Agent {agent_id}: {e}")
                 if event_actions:
                     await self.env.step(event_actions)
-                    print(f"  Triggered {len(event_actions)} scheduled forecast events")
+                    total_events = sum(len(v) if isinstance(v, list) else 1 for v in event_actions.values())
+                    print(f"  Triggered {total_events} scheduled forecast events")
             
             active_agents = self._get_active_agents_for_round(
                 self.env, simulated_hour, round_num

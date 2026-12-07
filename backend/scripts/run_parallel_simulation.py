@@ -1121,6 +1121,14 @@ async def run_twitter_simulation(
     if action_logger:
         action_logger.log_round_start(0, 0)  # round 0, simulated_hour 0
     
+    def _add_manual_action(actions: Dict[Any, Any], agent: Any, action: Any) -> None:
+        if agent in actions:
+            if not isinstance(actions[agent], list):
+                actions[agent] = [actions[agent]]
+            actions[agent].append(action)
+        else:
+            actions[agent] = action
+
     initial_action_count = 0
     if initial_posts:
         initial_actions = {}
@@ -1129,11 +1137,14 @@ async def run_twitter_simulation(
             content = post.get("content", "")
             try:
                 agent = result.env.agent_graph.get_agent(agent_id)
-                initial_actions[agent] = ManualAction(
-                    action_type=ActionType.CREATE_POST,
-                    action_args={"content": content}
+                _add_manual_action(
+                    initial_actions,
+                    agent,
+                    ManualAction(
+                        action_type=ActionType.CREATE_POST,
+                        action_args={"content": content},
+                    ),
                 )
-                
             except Exception:
                 pass
         
@@ -1195,9 +1206,13 @@ async def run_twitter_simulation(
                 event_context = f"{event.get('title', 'Scheduled event')}: {content}"
                 try:
                     agent = result.env.agent_graph.get_agent(agent_id)
-                    event_actions[agent] = ManualAction(
-                        action_type=ActionType.CREATE_POST,
-                        action_args={"content": content}
+                    _add_manual_action(
+                        event_actions,
+                        agent,
+                        ManualAction(
+                            action_type=ActionType.CREATE_POST,
+                            action_args={"content": content},
+                        ),
                     )
                     if action_logger:
                         action_logger.log_action(
@@ -1378,6 +1393,14 @@ async def run_reddit_simulation(
     if action_logger:
         action_logger.log_round_start(0, 0)  # round 0, simulated_hour 0
     
+    def _add_manual_action(actions: Dict[Any, Any], agent: Any, action: Any) -> None:
+        if agent in actions:
+            if not isinstance(actions[agent], list):
+                actions[agent] = [actions[agent]]
+            actions[agent].append(action)
+        else:
+            actions[agent] = action
+
     initial_action_count = 0
     if initial_posts:
         initial_actions = {}
@@ -1386,19 +1409,14 @@ async def run_reddit_simulation(
             content = post.get("content", "")
             try:
                 agent = result.env.agent_graph.get_agent(agent_id)
-                if agent in initial_actions:
-                    if not isinstance(initial_actions[agent], list):
-                        initial_actions[agent] = [initial_actions[agent]]
-                    initial_actions[agent].append(ManualAction(
+                _add_manual_action(
+                    initial_actions,
+                    agent,
+                    ManualAction(
                         action_type=ActionType.CREATE_POST,
-                        action_args={"content": content}
-                    ))
-                else:
-                    initial_actions[agent] = ManualAction(
-                        action_type=ActionType.CREATE_POST,
-                        action_args={"content": content}
-                    )
-                
+                        action_args={"content": content},
+                    ),
+                )
             except Exception:
                 pass
         
@@ -1460,9 +1478,13 @@ async def run_reddit_simulation(
                 event_context = f"{event.get('title', 'Scheduled event')}: {content}"
                 try:
                     agent = result.env.agent_graph.get_agent(agent_id)
-                    event_actions[agent] = ManualAction(
-                        action_type=ActionType.CREATE_POST,
-                        action_args={"content": content}
+                    _add_manual_action(
+                        event_actions,
+                        agent,
+                        ManualAction(
+                            action_type=ActionType.CREATE_POST,
+                            action_args={"content": content},
+                        ),
                     )
                     if action_logger:
                         action_logger.log_action(

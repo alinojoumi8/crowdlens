@@ -18,7 +18,7 @@ def freeze_review_sources(storage, scope):
     for row in rows:
         if not isinstance(row, dict) or any(row.get(k) != v for k, v in scope.items()):
             continue
-        if row.get('origin', 'source_document') != 'source_document':
+        if ('source_document' if row.get('origin') is None else row.get('origin')) != 'source_document':
             continue
         if row.get('uuid') not in admitted:
             rejected.append({'episode_id': row.get('uuid'), 'document_id': row.get('document_id'),

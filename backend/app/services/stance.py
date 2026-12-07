@@ -43,8 +43,9 @@ _SUPPORT_LEXICAL_RE = re.compile(
     r"|applaud(?:s|ed|ing)?"
     r"|celebrate[sd]?|celebrating"
     r"|voted\s+(?:in\s+favou?r|for)|yes\s+vote"
-    r"|(?:strongly\s+)?support(?:s|ed)?\s+(?:the|this|that|our|their|passing|approving|keeping|adopting|expanding|implementing|plan|proposal|policy|bill|measure|decision|campaign|project)"
-    r"|backed\s+(?:the|this|that|passing|approving|plan|proposal|policy|bill|measure|decision)"
+    r"|(?:strongly\s+)?support(?:s|ed|ing)?\s+(?:the|this|that|our|their|a|an|passing|approving|keeping|adopting|expanding|implementing|advancing|accelerating|enacting|launching|introducing|continuing|maintaining|retaining|raising|increasing|funding|moving|establishing|instituting|extending|updating|plan|proposal|policy|bill|measure|decision|campaign|project)"
+    r"|(?:is|are|was|were|remains?)\s+supportive\s+of"
+    r"|back(?:s|ed)?\s+(?:the|this|that|advancing|passing|approving|plan|proposal|policy|bill|measure|decision|toll)"
     r")\b",
     re.IGNORECASE,
 )
@@ -113,6 +114,9 @@ def infer_stance(entity: Any, prediction_target: Optional[Dict[str, Any]] = None
     best_oppose = ("", 0.0)
 
     for edge in edges:
+        # Incoming edges describe another entity's stance toward this node, not this node's own stance.
+        if str(edge.get("direction") or "").strip().lower() == "incoming":
+            continue
         name = str(edge.get("edge_name", "")).upper().strip()
         fact = str(edge.get("fact", "")).strip()
         fact_l = fact.lower()
