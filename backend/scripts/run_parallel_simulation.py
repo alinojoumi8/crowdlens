@@ -1096,8 +1096,9 @@ async def run_twitter_simulation(
     if os.path.exists(db_path):
         os.remove(db_path)
     
-    # Use pure-Python Twitter recsys instead of DefaultPlatformType.TWITTER's
-    # twhin-bert default (which downloads a 1.12GB model and stalls CPU PyTorch).
+    # Use pure-Python random recsys instead of DefaultPlatformType.TWITTER's
+    # twhin-bert default (1.12GB download + CPU PyTorch stall) or recsys_type="twitter"
+    # (which invokes OASIS's buggy rec_sys_personalized_with_trace -> KeyError: 'post_id').
     twitter_platform = oasis.DefaultPlatformType.TWITTER
     if getattr(oasis, "__file__", None):
         try:
@@ -1106,7 +1107,7 @@ async def run_twitter_simulation(
             twitter_platform = Platform(
                 db_path=db_path,
                 channel=Channel(),
-                recsys_type="twitter",
+                recsys_type="random",
                 refresh_rec_post_count=2,
                 max_rec_post_len=2,
                 following_post_count=3,
