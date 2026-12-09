@@ -203,8 +203,420 @@ function ensureHumanReviewBundle(state, reportId, proposal) {
   return state.humanReviews[key]
 }
 
+const DEMO_BRANCH_ID = 'sim_demo_atlas_fork_bridge'
+
+function buildDemoEvidenceRadar(state) {
+  const nodes = state.graph?.nodes || []
+  const edges = state.graph?.edges || []
+  const supportive = edges.filter(e => String(e.fact_type || e.name || '').toUpperCase() === 'SUPPORTS').length
+  const opposing = edges.filter(e => String(e.fact_type || e.name || '').toUpperCase() === 'OPPOSES').length
+  return {
+    graph_id: state.graph?.graph_id || DEMO_IDS.graphId,
+    score: 82,
+    readiness_level: 'moderate',
+    summary: {
+      node_count: nodes.length,
+      edge_count: edges.length,
+      stance_balance: { supportive, opposing },
+      distinct_sources: (state.project?.files || []).length,
+    },
+    blind_spots: [
+      {
+        id: 'demo_spot_arr_mix',
+        severity: 'medium',
+        title: 'Missing ARR breakdown for monthly solo accounts',
+        detail: 'The uploaded Project Atlas memos do not state what share of Pro revenue comes from monthly solo maintainers versus annual teams.',
+        recommendation: 'Add a cohort billing breakdown before locking solo transition rules.',
+        affected_entities: ['Maya Lin (Indie Maintainer)', 'Atlas Pro $49 Tier'],
+      },
+    ],
+    honest_note: 'Static demo evidence radar computed from preloaded fictional Project Atlas graph — zero live LLM calls.',
+  }
+}
+
+function buildDemoBranchDiff(baselineId, branchId) {
+  return {
+    schema_version: 'crowdlens-branch-diff-v1',
+    baseline: {
+      simulation_id: baselineId || DEMO_IDS.simulationId,
+      label: 'Baseline ($49 Pro)',
+      status: 'completed',
+      current_round: 4,
+      report_id: DEMO_IDS.forecastReportId,
+    },
+    branch: {
+      simulation_id: branchId || DEMO_BRANCH_ID,
+      label: 'Add $39/seat bridge tier + monthly lock',
+      status: 'completed',
+      current_round: 4,
+      report_id: DEMO_IDS.evidenceReportId,
+    },
+    intervention: {
+      is_direct_fork: true,
+      same_graph: true,
+      branch_label: 'Add $39/seat bridge tier + monthly lock',
+      injected_event: 'Northwind introduces a $39/seat annual agency bridge tier and confirms pre-June 1 monthly-to-annual conversion eligibility.',
+      trigger_round: 1,
+      config_changes: {},
+    },
+    activity_diff: {
+      baseline_model_actions: 12,
+      branch_model_actions: 14,
+      model_action_delta: 2,
+      baseline_seed_inputs: 3,
+      branch_seed_inputs: 4,
+    },
+    stance_summary: {
+      total_stakeholders: 3,
+      flipped_count: 1,
+      net_support_delta: 1,
+    },
+    stance_shifts: [
+      {
+        stakeholder: 'Devon Brooks (Agency CTO)',
+        entity_type: 'Stakeholder',
+        baseline_stance: 'neutral',
+        branch_stance: 'supportive',
+        baseline_score: -0.05,
+        branch_score: 0.65,
+        sentiment_delta: 0.7,
+        flipped: true,
+        baseline_evidence_source: 'model_actions',
+        branch_evidence_source: 'model_actions',
+        baseline_action_count: 2,
+        branch_action_count: 2,
+        baseline_quotes: [{ round: 1, platform: 'reddit', text: 'Our CFO needs a $39/seat bridge tier to renew 14 seats.' }],
+        branch_quotes: [{ round: 2, platform: 'reddit', text: 'The $39/seat bridge tier lets our agency renew on annual billing.' }],
+        source_citations: [{ relation: 'QUESTIONS', fact: 'Devon Brooks requested a $39/seat 12-month bridge tier.', filename: 'customer-advisory-notes.txt' }],
+      },
+      {
+        stakeholder: 'Priya Nair (Enterprise Security Lead)',
+        entity_type: 'Stakeholder',
+        baseline_stance: 'supportive',
+        branch_stance: 'supportive',
+        baseline_score: 0.8,
+        branch_score: 0.82,
+        sentiment_delta: 0.02,
+        flipped: false,
+        baseline_evidence_source: 'model_actions',
+        branch_evidence_source: 'model_actions',
+        baseline_action_count: 2,
+        branch_action_count: 2,
+        baseline_quotes: [],
+        branch_quotes: [],
+        source_citations: [{ relation: 'SUPPORTS', fact: 'Priya Nair endorses bundled offline audit exports in the $49 tier.', filename: 'customer-advisory-notes.txt' }],
+      },
+      {
+        stakeholder: 'Maya Lin (Indie Maintainer)',
+        entity_type: 'Stakeholder',
+        baseline_stance: 'opposing',
+        branch_stance: 'opposing',
+        baseline_score: -0.85,
+        branch_score: -0.35,
+        sentiment_delta: 0.5,
+        flipped: false,
+        baseline_evidence_source: 'model_actions',
+        branch_evidence_source: 'model_actions',
+        baseline_action_count: 3,
+        branch_action_count: 3,
+        baseline_quotes: [{ round: 1, platform: 'twitter', text: 'A 69% monthly jump forces solo maintainers to HarborCLI.' }],
+        branch_quotes: [{ round: 2, platform: 'twitter', text: 'Pre-June 1 annual lock buys time, though a lean solo tier is still needed.' }],
+        source_citations: [{ relation: 'OPPOSES', fact: 'Maya Lin objects to the 69% monthly increase from $29 to $49.', filename: 'customer-advisory-notes.txt' }],
+      },
+    ],
+    objection_diff: {
+      resolved_objections: [
+        { stakeholder: 'Devon Brooks (Agency CTO)', branch_stance: 'supportive', round: 2, text: 'Agency renewal friction resolved by $39/seat bridge rate.' },
+      ],
+      new_risks: [
+        { stakeholder: 'Tom Alvarez (Northwind Product VP)', baseline_stance: 'supportive', round: 3, text: 'Bridge discounting modestly trims near-term SMB ARPU expansion.' },
+      ],
+      persistent_objections: [
+        { stakeholder: 'Maya Lin (Indie Maintainer)', branch_stance: 'opposing', round: 2, text: 'Solo maintainers still request a stripped-down tier without 500 sync seats.' },
+      ],
+      counts: { resolved: 1, new_risks: 1, persistent: 1 },
+    },
+    forecast_diff: {
+      available: true,
+      baseline_status: 'available',
+      branch_status: 'available',
+      rows: [
+        { metric: 'Rollout proceeds with bridge concession', baseline: 0.52, branch: 0.71, delta: 0.19 },
+        { metric: 'Material solo churn to HarborCLI', baseline: 0.34, branch: 0.18, delta: -0.16 },
+      ],
+    },
+  }
+}
+
+function buildDemoArenaRun(state, simulationId, arenaType, params = {}, runCounter = 1) {
+  const edges = state.graph?.edges || []
+  const nowIso = new Date().toISOString()
+  if (arenaType === 'pricing_adoption_lab') {
+    const baseCents = Number(params.base_price_cents) || 2900
+    const propCents = Number(params.proposed_price_cents) || 4900
+    const currency = params.currency || 'USD'
+    const rounds = Math.max(1, Math.min(12, Number(params.rounds) || 4))
+    const deltaPct = baseCents > 0 ? Math.round(((propCents - baseCents) / baseCents) * 1000) / 10 : 0
+    const timeline = Array.from({ length: rounds }, (_, idx) => {
+      const retained = idx === 0 ? 3 : 2
+      return {
+        round: idx + 1,
+        retained_count: retained,
+        retention_rate_pct: Math.round((retained / 3) * 1000) / 10,
+        defection_rate_pct: Math.round(((3 - retained) / 3) * 1000) / 10,
+        revenue_cents: retained * propCents,
+        cumulative_revenue_cents: (idx + 1) * retained * propCents,
+        actions: { upgrade: 0, keep: retained, downgrade: 0, switch: 3 - retained, churn: 0 },
+      }
+    })
+    return {
+      arena_run_id: `arena_demo_price_${runCounter}`,
+      simulation_id: simulationId,
+      arena_type: 'pricing_adoption_lab',
+      created_at: nowIso,
+      summary: {
+        total_stakeholders: 3,
+        final_retained_count: 2,
+        final_retention_rate_pct: 66.7,
+        final_defection_rate_pct: 33.3,
+        cumulative_revenue_cents: timeline[timeline.length - 1].cumulative_revenue_cents,
+        final_period_revenue_cents: 2 * propCents,
+        final_actions: { keep: 2, upgrade: 0, downgrade: 0, switch: 1, churn: 0 },
+        price_delta_pct: deltaPct,
+        currency,
+      },
+      timeline,
+      stakeholder_outcomes: [
+        {
+          entity_uuid: 'node_priya_sec',
+          name: 'Priya Nair (Enterprise Security Lead)',
+          entity_type: 'Stakeholder',
+          stance: 'supportive',
+          final_action: 'keep',
+          balance_before_cents: 100000,
+          balance_after_cents: Math.max(0, 100000 - rounds * propCents),
+          total_paid_vendor_cents: rounds * propCents,
+          reason: 'Bundled offline audit export replaces a $18/seat add-on.',
+          evidence_citations: edges[1] ? [{ edge_uuid: edges[1].uuid, fact: edges[1].fact }] : [],
+        },
+        {
+          entity_uuid: 'node_devon_agency',
+          name: 'Devon Brooks (Agency CTO)',
+          entity_type: 'Stakeholder',
+          stance: 'neutral',
+          final_action: 'keep',
+          balance_before_cents: 100000,
+          balance_after_cents: Math.max(0, 100000 - rounds * propCents),
+          total_paid_vendor_cents: rounds * propCents,
+          reason: 'Retains seats under annual lock while evaluating bridge renewal pricing.',
+          evidence_citations: [],
+        },
+        {
+          entity_uuid: 'node_maya_indie',
+          name: 'Maya Lin (Indie Maintainer)',
+          entity_type: 'Stakeholder',
+          stance: 'opposing',
+          final_action: 'switch',
+          balance_before_cents: 100000,
+          balance_after_cents: 97000,
+          total_paid_vendor_cents: 0,
+          reason: 'Switches to HarborCLI when monthly price jumps without a solo tier.',
+          evidence_citations: edges[2] ? [{ edge_uuid: edges[2].uuid, fact: edges[2].fact }] : [],
+        },
+      ],
+      objections: [
+        { stakeholder: 'Maya Lin (Indie Maintainer)', action: 'switch', reason: 'Objects to 69% monthly jump without a solo SKU.', source_fact: edges[2]?.fact || '' },
+      ],
+      economy_ledger_check: { invariants_verified: true, total_transactions: rounds * 3, gini: 0.12, currency },
+      honest_note: 'Static demo Pricing & Adoption Lab — deterministic offline snapshot with zero live LLM calls.',
+    }
+  }
+  if (arenaType === 'negotiation_arena') {
+    const cOpen = Number(params.claimant_opening_cents) || 490000
+    const cRes = Number(params.claimant_reservation_cents) || 350000
+    const rOpen = Number(params.respondent_opening_cents) || 290000
+    const rRes = Number(params.respondent_reservation_cents) || 410000
+    const currency = params.currency || 'USD'
+    const zopaExists = rRes >= cRes
+    const settlement = zopaExists ? Math.round((cRes + rRes) / 2) : null
+    return {
+      arena_run_id: `arena_demo_neg_${runCounter}`,
+      simulation_id: simulationId,
+      arena_type: 'negotiation_arena',
+      created_at: nowIso,
+      issue: params.issue || state.project?.simulation_requirement || 'Atlas Pro renewal pricing',
+      negotiation_inputs: {
+        claimant_opening_cents: cOpen,
+        claimant_reservation_cents: cRes,
+        respondent_opening_cents: rOpen,
+        respondent_reservation_cents: rRes,
+        rounds: Number(params.rounds) || 4,
+        deadlock_patience: Number(params.deadlock_patience) || 2,
+        currency,
+      },
+      parties: {
+        claimant: { entity_uuid: 'node_tom_pm', name: 'Tom Alvarez (Northwind Product VP)', entity_type: 'Stakeholder', stance: 'supportive' },
+        respondent: { entity_uuid: 'node_devon_agency', name: 'Devon Brooks (Agency CTO)', entity_type: 'Stakeholder', stance: 'neutral' },
+        mediator: { entity_uuid: 'node_hana_oss', name: 'Hana Sato (OSS Community Moderator)', entity_type: 'Stakeholder', stance: 'neutral' },
+      },
+      zopa: { exists: zopaExists, low_cents: cRes, high_cents: rRes, width_cents: Math.max(0, rRes - cRes) },
+      outcome: zopaExists ? 'settled' : 'walk_away_deadlock',
+      settlement_amount_cents: settlement,
+      final_gap_cents: zopaExists ? 0 : Math.max(0, cRes - rRes),
+      rounds_completed: 2,
+      deadlock_reason: zopaExists ? '' : 'Reservation constraints do not overlap (negative ZOPA).',
+      summary: {
+        outcome: zopaExists ? 'settled' : 'walk_away_deadlock',
+        settlement_amount_cents: settlement,
+        final_gap_cents: zopaExists ? 0 : Math.max(0, cRes - rRes),
+        rounds_completed: 2,
+        zopa_exists: zopaExists,
+        zopa_width_cents: Math.max(0, rRes - cRes),
+        currency,
+      },
+      timeline: [
+        { round: 1, claimant_offer_cents: cOpen, respondent_offer_cents: rOpen, gap_cents: Math.max(0, cOpen - rOpen), status: 'negotiating' },
+        { round: 2, claimant_offer_cents: settlement ?? cRes, respondent_offer_cents: settlement ?? rRes, gap_cents: zopaExists ? 0 : Math.max(0, cRes - rRes), status: zopaExists ? 'settled' : 'walk_away_deadlock' },
+      ],
+      turns: [
+        { turn_id: 'neg_demo_1', round: 1, side: 'claimant', speaker_name: 'Tom Alvarez (Northwind Product VP)', action: 'opening_demand', offer_cents: cOpen, rationale: 'Opens at proposed Pro tier pricing.', evidence_citations: [] },
+        { turn_id: 'neg_demo_2', round: 2, side: 'mediator', speaker_name: 'Hana Sato (OSS Community Moderator)', action: zopaExists ? 'accept' : 'walk_away', offer_cents: settlement ?? rRes, rationale: zopaExists ? 'Parties converge inside ZOPA on bridge renewal pricing.' : 'Walk-away triggered because no overlapping ZOPA exists.', evidence_citations: [] },
+      ],
+      honest_note: 'Static demo Negotiation Arena — deterministic offline snapshot with zero live LLM calls.',
+    }
+  }
+  const challenges = Array.isArray(params.red_team_challenges) ? params.red_team_challenges : []
+  const turns = [
+    {
+      turn_id: 'turn_demo_1',
+      round: 1,
+      phase: 'opening_brief',
+      team: 'blue',
+      speaker_name: 'Priya Nair (Enterprise Security Lead)',
+      speaker_type: 'Stakeholder',
+      statement: 'Bundling offline audit exports inside the $49 tier replaces an $18/seat compliance add-on.',
+      display_text: 'Bundling offline audit exports inside the $49 tier replaces an $18/seat compliance add-on.',
+      citation_status: 'supported',
+      flagged_unsupported: false,
+      flag_tag: '',
+      guard_reason: 'Backed by 1 source-extracted graph fact(s).',
+      evidence_citations: edges[1] ? [{ edge_uuid: edges[1].uuid, relation: edges[1].name, fact: edges[1].fact }] : [],
+    },
+    {
+      turn_id: 'turn_demo_2',
+      round: 1,
+      phase: 'rebuttal',
+      team: 'red',
+      speaker_name: 'Maya Lin (Indie Maintainer)',
+      speaker_type: 'Stakeholder',
+      statement: 'A 69% monthly increase from $29 to $49 without a solo tier risks migration to HarborCLI.',
+      display_text: 'A 69% monthly increase from $29 to $49 without a solo tier risks migration to HarborCLI.',
+      citation_status: 'supported',
+      flagged_unsupported: false,
+      flag_tag: '',
+      guard_reason: 'Backed by 1 source-extracted graph fact(s).',
+      evidence_citations: edges[2] ? [{ edge_uuid: edges[2].uuid, relation: edges[2].name, fact: edges[2].fact }] : [],
+    },
+  ]
+  const unsupportedFlags = []
+  challenges.forEach((stmt, idx) => {
+    const turnId = `turn_demo_challenge_${idx + 1}`
+    turns.push({
+      turn_id: turnId,
+      round: 2,
+      phase: 'user_challenge',
+      team: 'red',
+      speaker_name: 'Red-Team Challenge',
+      speaker_type: 'Challenge',
+      statement: stmt,
+      display_text: `${stmt} [UNSUPPORTED BY SOURCES]`,
+      citation_status: 'unsupported',
+      flagged_unsupported: true,
+      flag_tag: '[UNSUPPORTED BY SOURCES]',
+      guard_reason: 'Custom challenge statement was not matched to a verbatim source graph fact in static demo mode.',
+      evidence_citations: [],
+    })
+    unsupportedFlags.push({
+      turn_id: turnId,
+      round: 2,
+      team: 'red',
+      speaker: 'Red-Team Challenge',
+      reason: 'Custom challenge statement was not matched to a verbatim source graph fact in static demo mode.',
+    })
+  })
+  const supportedCount = turns.filter(t => !t.flagged_unsupported).length
+  return {
+    arena_run_id: `arena_demo_war_${runCounter}`,
+    simulation_id: simulationId,
+    arena_type: 'red_team_war_room',
+    created_at: nowIso,
+    motion: params.motion || state.project?.simulation_requirement || 'Evaluate Atlas Pro $49 pricing change.',
+    rounds: Number(params.rounds) || 3,
+    teams: {
+      blue: [{ entity_uuid: 'node_priya_sec', name: 'Priya Nair (Enterprise Security Lead)', entity_type: 'Stakeholder', stance: 'supportive' }],
+      red: [{ entity_uuid: 'node_maya_indie', name: 'Maya Lin (Indie Maintainer)', entity_type: 'Stakeholder', stance: 'opposing' }],
+      arbiter: [{ entity_uuid: 'node_hana_oss', name: 'Hana Sato (OSS Community Moderator)', entity_type: 'Stakeholder', stance: 'neutral' }],
+    },
+    team_balance_warnings: [],
+    summary: {
+      total_turns: turns.length,
+      supported_turns: supportedCount,
+      partial_turns: 0,
+      unsupported_turns: unsupportedFlags.length,
+      grounding_rate_pct: Math.round((supportedCount / Math.max(1, turns.length)) * 1000) / 10,
+      blue_team_count: 1,
+      red_team_count: 1,
+      arbiter_count: 1,
+    },
+    turns,
+    surviving_objections: [
+      { speaker: 'Maya Lin (Indie Maintainer)', statement: 'Objects to the 69% monthly increase from $29 to $49 without a solo bridge tier.' },
+    ],
+    unsupported_flags: unsupportedFlags,
+    honest_note: 'Static demo Red-Team War Room — deterministic offline snapshot grounded in Project Atlas with zero live LLM calls.',
+  }
+}
+
+function buildDemoCalibrationSummary(outcomes = [], totalCases = 1) {
+  const scored = outcomes.filter(o => o.scored && typeof o.metrics?.brier_score === 'number')
+  if (!scored.length) {
+    return {
+      total_cases: totalCases,
+      resolved_cases_count: 0,
+      total_recorded_outcomes: outcomes.length,
+      total_scored_outcomes: 0,
+      mean_brier_score: null,
+      mean_brier_skill_score: null,
+      hit_rate_pct: 0,
+      calibration_buckets: [],
+      top_recurring_blind_spots: [],
+      honest_note: 'Static demo calibration ledger (in-browser session only; no real-world outcomes scored yet).',
+    }
+  }
+  const meanBrier = scored.reduce((s, o) => s + o.metrics.brier_score, 0) / scored.length
+  const meanSkill = scored.reduce((s, o) => s + (o.metrics.brier_skill_score ?? 0), 0) / scored.length
+  const hits = scored.filter(o => o.metrics.hit).length
+  return {
+    total_cases: totalCases,
+    resolved_cases_count: 1,
+    total_recorded_outcomes: outcomes.length,
+    total_scored_outcomes: scored.length,
+    mean_brier_score: Number(meanBrier.toFixed(4)),
+    mean_brier_skill_score: Number(meanSkill.toFixed(4)),
+    hit_rate_pct: Math.round((hits / scored.length) * 1000) / 10,
+    calibration_buckets: [
+      { label: '40–60%', count: scored.length, mean_predicted_pct: 52, observed_rate_pct: Math.round((hits / scored.length) * 100) },
+    ],
+    top_recurring_blind_spots: [],
+    honest_note: 'Static demo calibration ledger — recorded outcomes stay in your browser session only and reset on reload.',
+  }
+}
+
 export function createDemoApiAdapter(initialState = createInitialDemoState()) {
   const state = initialState
+  state.arenas ||= [buildDemoArenaRun(state, DEMO_IDS.simulationId, 'red_team_war_room', {}, 1)]
+  state.arenaCounter ||= 2
+  state.caseOutcomes ||= {}
 
   function getReportMarkdown(reportId) {
     const report = state.reports[reportId] || state.reports[DEMO_IDS.evidenceReportId]
@@ -329,6 +741,9 @@ export function createDemoApiAdapter(initialState = createInitialDemoState()) {
         })
       )
     }
+    if (method === 'get' && /^\/api\/graph\/[^/]+\/evidence-radar$/.test(pathname)) {
+      return Promise.resolve(okResponse(config, buildDemoEvidenceRadar(state)))
+    }
     if (method === 'post' && /^\/api\/graph\/[^/]+\/benchmark-embeddings$/.test(pathname)) {
       return Promise.resolve(
         okResponse(config, {
@@ -363,6 +778,84 @@ export function createDemoApiAdapter(initialState = createInitialDemoState()) {
           result: { graph_id: state.graph.graph_id },
         })
       )
+    }
+
+    // Calibration ledger & per-case outcomes
+    if (method === 'get' && pathname === '/api/graph/calibration/ledger') {
+      const allOutcomes = Object.values(state.caseOutcomes).flat()
+      return Promise.resolve(
+        okResponse(config, {
+          summary: buildDemoCalibrationSummary(allOutcomes, state.cases.length),
+          outcomes: clone(allOutcomes),
+        })
+      )
+    }
+    const caseCalibrationMatch = pathname.match(/^\/api\/graph\/case\/([^/]+)\/calibration$/)
+    if (method === 'get' && caseCalibrationMatch) {
+      const caseId = decodeURIComponent(caseCalibrationMatch[1])
+      const outcomes = state.caseOutcomes[caseId] || []
+      return Promise.resolve(
+        okResponse(config, {
+          case_id: caseId,
+          summary: buildDemoCalibrationSummary(outcomes, 1),
+          outcomes: clone(outcomes),
+        })
+      )
+    }
+    const caseOutcomesMatch = pathname.match(/^\/api\/graph\/case\/([^/]+)\/outcomes$/)
+    if (method === 'post' && caseOutcomesMatch) {
+      const caseId = decodeURIComponent(caseOutcomesMatch[1])
+      const caseObj = state.cases.find(c => c.case_id === caseId) || state.cases[0]
+      const actualOutcome = String(body.actual_outcome || '').trim()
+      if (!actualOutcome) {
+        return errorResponse(config, 400, 'Please enter an observed outcome label.')
+      }
+      const targetVer = (caseObj?.versions || []).find(v => v.version_id === body.version_id)
+        || caseObj?.versions?.[caseObj.versions.length - 1]
+      const snap = targetVer?.prediction_snapshots?.[targetVer.prediction_snapshots.length - 1] || {}
+      const probs = Array.isArray(snap._meta?.probabilities) && snap._meta.probabilities.length
+        ? snap._meta.probabilities.map(p => ({ outcome: p.outcome, probability: Number(p.probability || 0) }))
+        : Object.entries(snap)
+          .filter(([k, v]) => !k.startsWith('_') && k !== 'confidence' && k !== 'point_estimate' && typeof v === 'number')
+          .map(([outcome, probability]) => ({ outcome, probability: Number(probability) }))
+      const sorted = [...probs].sort((a, b) => b.probability - a.probability)
+      const top = sorted[0] || { outcome: actualOutcome, probability: 0.5 }
+      const matched = probs.find(p => p.outcome.toLowerCase() === actualOutcome.toLowerCase())
+      const predProb = matched ? matched.probability : 0
+      const hit = top.outcome.toLowerCase() === actualOutcome.toLowerCase()
+      const brier = probs.length
+        ? Number((probs.reduce((acc, p) => acc + ((p.outcome.toLowerCase() === actualOutcome.toLowerCase() ? 1 : 0) - p.probability) ** 2, 0) / probs.length).toFixed(4))
+        : 0.25
+      const skill = Number((1 - brier / 0.25).toFixed(4))
+      const outcomeRecord = {
+        outcome_id: `out_demo_${Date.now().toString(36)}`,
+        version_number: targetVer?.version_number || 1,
+        horizon: body.horizon || '30d',
+        observed_at: new Date().toISOString(),
+        observed_summary: body.observed_summary || '',
+        scored: probs.length > 0,
+        demo_mode: true,
+        metrics: {
+          actual_outcome: actualOutcome,
+          top_predicted_outcome: top.outcome,
+          top_predicted_probability: top.probability,
+          predicted_probability_for_actual: predProb,
+          hit,
+          brier_score: brier,
+          brier_skill_score: skill,
+          calibration_band: brier <= 0.1 ? 'excellent' : brier <= 0.2 ? 'good' : 'moderate',
+        },
+        postmortem: {
+          headline: `[Static Demo] Recorded "${actualOutcome}" in browser session (Brier ${brier.toFixed(3)}). Reloading resets demo edits.`,
+          aligned_personas: [{ name: 'Priya Nair (Enterprise Security Lead)', stance: 'supportive', rationale: 'Highlighted bundled compliance value.' }],
+          missed_personas: [{ name: 'Maya Lin (Indie Maintainer)', stance: 'opposing', rationale: 'Flagged solo renewal churn risk.' }],
+          root_cause_gaps: body.missing_evidence_notes ? [body.missing_evidence_notes] : [],
+        },
+      }
+      state.caseOutcomes[caseId] ||= []
+      state.caseOutcomes[caseId].unshift(outcomeRecord)
+      const calibration = buildDemoCalibrationSummary(state.caseOutcomes[caseId], 1)
+      return Promise.resolve(okResponse(config, { demo_mode: true, outcome: clone(outcomeRecord), calibration }))
     }
 
     // Cases
@@ -468,7 +961,15 @@ export function createDemoApiAdapter(initialState = createInitialDemoState()) {
       return Promise.resolve(okResponse(config, { ...clone(state.runStatus), stopped: true }))
     }
     if (method === 'post' && pathname === '/api/simulation/env-status') {
-      return Promise.resolve(okResponse(config, { env_alive: false, status: 'completed' }))
+      return Promise.resolve(
+        okResponse(config, {
+          env_alive: false,
+          interview_available: true,
+          interview_mode: 'stateless',
+          status: 'completed',
+          message: 'Static demo stateless persona interview mode.',
+        })
+      )
     }
     if (method === 'post' && pathname === '/api/simulation/run-ensemble') {
       return Promise.resolve(okResponse(config, { task_id: 'task_demo_ensemble' }))
@@ -550,6 +1051,69 @@ export function createDemoApiAdapter(initialState = createInitialDemoState()) {
     }
     if (method === 'get' && /^\/api\/simulation\/[^/]+\/economy\/events$/.test(pathname)) {
       return Promise.resolve(okResponse(config, { events: [] }))
+    }
+    if (method === 'get' && pathname === '/api/simulation/compare') {
+      return Promise.resolve(
+        okResponse(config, buildDemoBranchDiff(params.baseline_id, params.branch_id))
+      )
+    }
+    const simBranchesMatch = pathname.match(/^\/api\/simulation\/([^/]+)\/branches$/)
+    if (method === 'get' && simBranchesMatch) {
+      const simId = decodeURIComponent(simBranchesMatch[1])
+      return Promise.resolve(
+        okResponse(config, {
+          simulation_id: simId,
+          project_simulations: [
+            { simulation_id: DEMO_IDS.simulationId, branch_label: 'Baseline ($49 Pro)', is_counterfactual: false, status: 'completed' },
+            { simulation_id: DEMO_BRANCH_ID, branch_label: 'Add $39/seat bridge tier + monthly lock', is_counterfactual: true, status: 'completed' },
+          ],
+        })
+      )
+    }
+    const arenaAuditMatch = pathname.match(/^\/api\/simulation\/([^/]+)\/arenas\/audit-claim$/)
+    if (method === 'post' && arenaAuditMatch) {
+      const statement = String(body.statement || '').trim()
+      const lower = statement.toLowerCase()
+      const matched = (state.graph?.edges || []).filter(e => {
+        const fact = String(e.fact || '').toLowerCase()
+        return lower && (fact.includes(lower.slice(0, 20)) || lower.includes('49') || lower.includes('harborcli') || lower.includes('maya') || lower.includes('priya'))
+      })
+      const supported = matched.length > 0 && !/\b(90%|99%|1000)\b/.test(lower)
+      return Promise.resolve(
+        okResponse(config, {
+          statement,
+          display_text: supported ? statement : `${statement} [UNSUPPORTED BY SOURCES]`,
+          citation_status: supported ? 'supported' : 'unsupported',
+          flagged_unsupported: !supported,
+          flag_tag: supported ? '' : '[UNSUPPORTED BY SOURCES]',
+          unverified_numbers: supported ? [] : (statement.match(/\b\d+(?:\.\d+)?%?/g) || []),
+          evidence_citations: supported
+            ? matched.slice(0, 2).map(e => ({ edge_uuid: e.uuid, relation: e.name, fact: e.fact }))
+            : [],
+          reason: supported
+            ? `Backed by ${Math.min(matched.length, 2)} Project Atlas source fact(s) in static demo mode.`
+            : 'Statement not substantiated by the preloaded Project Atlas graph facts.',
+        })
+      )
+    }
+    const arenaRunMatch = pathname.match(/^\/api\/simulation\/([^/]+)\/arenas\/run$/)
+    if (method === 'post' && arenaRunMatch) {
+      const simId = decodeURIComponent(arenaRunMatch[1])
+      const run = buildDemoArenaRun(state, simId, body.arena_type || 'red_team_war_room', body.params || {}, state.arenaCounter++)
+      state.arenas.unshift(run)
+      return Promise.resolve(okResponse(config, clone(run)))
+    }
+    const arenaGetMatch = pathname.match(/^\/api\/simulation\/([^/]+)\/arenas\/([^/]+)$/)
+    if (method === 'get' && arenaGetMatch) {
+      const runId = decodeURIComponent(arenaGetMatch[2])
+      const found = state.arenas.find(r => r.arena_run_id === runId)
+      if (!found) return errorResponse(config, 404, 'arena_run_not_found')
+      return Promise.resolve(okResponse(config, clone(found)))
+    }
+    const arenaListMatch = pathname.match(/^\/api\/simulation\/([^/]+)\/arenas$/)
+    if (method === 'get' && arenaListMatch) {
+      const simId = decodeURIComponent(arenaListMatch[1])
+      return Promise.resolve(okResponse(config, { simulation_id: simId, runs: clone(state.arenas) }))
     }
     if (method === 'get' && /^\/api\/simulation\/[^/]+$/.test(pathname)) {
       return Promise.resolve(okResponse(config, clone(state.simulation)))

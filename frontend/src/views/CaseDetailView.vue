@@ -189,7 +189,7 @@
             <span>Case version</span>
             <select v-model="outcomeVersionId" @change="syncOutcomeChoiceFromVersion">
               <option v-for="v in versions" :key="v.version_id" :value="v.version_id">
-                v{{ v.version_number }} ({{ v.status }}{{ v.prediction_snapshots?.length ? ' · forecast' : '' }})
+                v{{ v.version_number }} ({{ v.status }}{{ prediction(v) ? ' · forecast' : '' }})
               </option>
               <option v-if="!versions.length" value="">No versions yet (unscored)</option>
             </select>
@@ -333,7 +333,7 @@ watch([addFiles,effectiveRequirement],async () => {
 },{deep:true})
 
 const versions = computed(() => caseData.value?.versions || [])
-const canCompare = computed(() => versions.value.filter(v => v.prediction_snapshots?.length).length >= 2)
+const canCompare = computed(() => versions.value.filter(v => Boolean(prediction(v))).length >= 2)
 
 const selectedOutcomeVersion = computed(() =>
   versions.value.find(v => v.version_id === outcomeVersionId.value) || null
@@ -365,7 +365,7 @@ const syncOutcomeChoiceFromVersion = () => {
 
 const openOutcomeModal = () => {
   outcomeError.value = ''
-  const withSnap = [...versions.value].reverse().find(v => v.prediction_snapshots?.length)
+  const withSnap = [...versions.value].reverse().find(v => Boolean(prediction(v)))
   const targetVer = withSnap || versions.value[versions.value.length - 1]
   outcomeVersionId.value = targetVer?.version_id || ''
   syncOutcomeChoiceFromVersion()
@@ -452,27 +452,42 @@ const formatSkill = (val) => {
   return `${n >= 0 ? '+' : ''}${n.toFixed(2)}`
 }
 
-// Latest prediction snapshot summarized for display, preferring the ordered
+// Latest non-empty prediction snapshot summarized for display, preferring the ordered
 // `_meta.probabilities` list, falling back to the flat outcome→probability keys.
-const prediction = (version) => {
-  const snap = version.prediction_snapshots?.[version.prediction_snapshots.length - 1]
-  if (!snap) return null
+const extractSnapshotPrediction = (snap) => {
+  if (!snap || typeof snap !== 'object') return null
   const meta = snap._meta || {}
   let rows = []
   if (Array.isArray(meta.probabilities) && meta.probabilities.length) {
-    rows = meta.probabilities.map(p => ({ outcome: p.outcome, prob: Number(p.probability || 0) }))
+    rows = meta.probabilities
+      .filter(p => p && p.outcome !== undefined && Number.isFinite(Number(p.probability)))
+      .map(p => ({ outcome: p.outcome, prob: Number(p.probability) }))
   } else {
     rows = Object.entries(snap)
-      .filter(([k, val]) => !k.startsWith('_') && k !== 'confidence' && k !== 'point_estimate' && typeof val === 'number')
+      .filter(([k, val]) => !k.startsWith('_') && k !== 'confidence' && k !== 'point_estimate' && typeof val === 'number' && Number.isFinite(val))
       .map(([outcome, prob]) => ({ outcome, prob: Number(prob) }))
   }
+  const hasPointEstimate = snap.point_estimate !== null
+    && snap.point_estimate !== undefined
+    && snap.point_estimate !== ''
+    && Number.isFinite(Number(snap.point_estimate))
+  if (rows.length === 0 && !hasPointEstimate) return null
   rows.sort((a, b) => b.prob - a.prob)
   return {
     confidence: snap.confidence,
-    pointEstimate: snap.point_estimate ?? null,
+    pointEstimate: hasPointEstimate ? Number(snap.point_estimate) : null,
     all: rows.map(r => ({ outcome: r.outcome, pct: Math.round(r.prob * 100) })),
     top: rows.slice(0, 3).map(r => ({ outcome: r.outcome, pct: Math.round(r.prob * 100) }))
   }
+}
+
+const prediction = (version) => {
+  const snaps = Array.isArray(version?.prediction_snapshots) ? version.prediction_snapshots : []
+  for (let i = snaps.length - 1; i >= 0; i -= 1) {
+    const parsed = extractSnapshotPrediction(snaps[i])
+    if (parsed) return parsed
+  }
+  return null
 }
 
 const goCompare = () => router.push({ name: 'CaseCompare', params: { caseId: props.caseId } })
@@ -491,7 +506,9 @@ const startAddVersion = () => {
 
 const statusClass = (status) => {
   if (status === 'reported') return 'reported'
-  if (status === 'built' || status === 'ready') return 'ready'
+  if (status === 'graph_completed' || status === 'built' || status === 'ready') return 'ready'
+  if (status === 'failed') return 'failed'
+  if (status === 'ontology_generated') return 'pending'
   return 'pending'
 }
 const formatDate = (iso) => {
@@ -532,6 +549,7 @@ onMounted(loadCase)
 .version-status { font-size: 10px; font-weight: 700; text-transform: uppercase; padding: 2px 8px; border-radius: 999px; }
 .version-status.reported { color: #065F46; background: #D1FAE5; }
 .version-status.ready { color: #1E40AF; background: #DBEAFE; }
+.version-status.failed { color: #991B1B; background: #FEE2E2; }
 .version-status.pending { color: #92400E; background: #FEF3C7; }
 .version-date { font-size: 12px; color: #9CA3AF; }
 .version-docs { font-size: 12px; color: #6B7280; }

@@ -1,7 +1,8 @@
 import { mount, flushPromises } from '@vue/test-utils'
-import { afterEach, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import Step5Interaction from './Step5Interaction.vue'
-import { chatWithReport, getReport } from '../api/report'
+import { chatWithReport, getAgentLog, getReport } from '../api/report'
+import { getEnvStatus, getSimulationProfilesRealtime } from '../api/simulation'
 
 vi.mock('../api/report', () => ({
   chatWithReport: vi.fn(),
@@ -11,9 +12,17 @@ vi.mock('../api/report', () => ({
 vi.mock('../api/simulation', () => ({
   interviewAgents: vi.fn(),
   getSimulationProfilesRealtime: vi.fn().mockResolvedValue({ success: true, data: { profiles: [] } }),
+  getEnvStatus: vi.fn().mockResolvedValue({ success: true, data: { env_alive: true, interview_available: true, interview_mode: 'ipc' } }),
 }))
 
 let wrapper
+beforeEach(() => {
+  vi.clearAllMocks()
+  getReport.mockRejectedValue(new Error('Network Error'))
+  getAgentLog.mockResolvedValue({ success: true, data: { logs: [] } })
+  getSimulationProfilesRealtime.mockResolvedValue({ success: true, data: { profiles: [] } })
+  getEnvStatus.mockResolvedValue({ success: true, data: { env_alive: true, interview_available: true, interview_mode: 'ipc' } })
+})
 afterEach(() => wrapper?.unmount())
 
 it('shows a load failure on the page, not only in the hidden log', async () => {
@@ -98,4 +107,109 @@ it.each(['reply', 'error'])('discards a pending Report Agent %s when the report 
   expect(wrapper.vm.chatHistory).toEqual([])
   expect(wrapper.vm.chatHistoryCache.report_agent).toBeUndefined()
   expect(wrapper.vm.isSending).toBe(false)
+})
+
+it('populates outline and sections directly from getReport without duplicate fetches or agent-log dependency', async () => {
+  getReport.mockResolvedValue({
+    success: true,
+    data: {
+      outline: {
+        title: 'Saved Revision Title',
+        summary: 'Revision summary.',
+        sections: [{ title: 'Findings', content: 'Fresh regenerated section content.' }]
+      }
+    }
+  })
+  getSimulationProfilesRealtime.mockResolvedValue({
+    success: true,
+    data: { profiles: [{ username: 'Maya Lin', profession: 'Maintainer' }] }
+  })
+
+  wrapper = mount(Step5Interaction, {
+    props: { reportId: 'report_rev', simulationId: 'sim_rev' },
+    global: { stubs: { SafeMarkdown: { props: ['content'], template: '<div>{{ content }}</div>' } } },
+  })
+  await flushPromises()
+
+  expect(getReport).toHaveBeenCalledTimes(1)
+  expect(getAgentLog).not.toHaveBeenCalled()
+  expect(getSimulationProfilesRealtime).toHaveBeenCalledTimes(1)
+  expect(wrapper.text()).toContain('Saved Revision Title')
+  expect(wrapper.text()).toContain('Fresh regenerated section content.')
+  expect(wrapper.text()).not.toContain('Waiting for Report Agent...')
+})
+
+it('falls back to markdown_content when outline is missing and logs are empty', async () => {
+  getReport.mockResolvedValue({
+    success: true,
+    data: {
+      title: 'Imported Bundle Report',
+      markdown_content: 'Markdown body from imported bundle.'
+    }
+  })
+  wrapper = mount(Step5Interaction, {
+    props: { reportId: 'report_imported', simulationId: 'sim_imported' },
+    global: { stubs: { SafeMarkdown: { props: ['content'], template: '<div>{{ content }}</div>' } } },
+  })
+  await flushPromises()
+
+  expect(getAgentLog).toHaveBeenCalledTimes(1)
+  expect(wrapper.text()).toContain('Imported Bundle Report')
+  expect(wrapper.text()).toContain('Markdown body from imported bundle.')
+})
+
+it('falls back to twitter profiles when reddit profiles are empty', async () => {
+  getReport.mockResolvedValue({ success: true, data: { outline: { title: 'Twitter Run', summary: '', sections: [] } } })
+  getSimulationProfilesRealtime
+    .mockResolvedValueOnce({ success: true, data: { profiles: [] } })
+    .mockResolvedValueOnce({ success: true, data: { profiles: [{ username: 'Alex_X', profession: 'Analyst' }] } })
+
+  wrapper = mount(Step5Interaction, {
+    props: { reportId: 'report_tw', simulationId: 'sim_tw' },
+    global: { stubs: { SafeMarkdown: true } },
+  })
+  await flushPromises()
+
+  expect(getSimulationProfilesRealtime).toHaveBeenNthCalledWith(1, 'sim_tw', 'reddit')
+  expect(getSimulationProfilesRealtime).toHaveBeenNthCalledWith(2, 'sim_tw', 'twitter')
+  expect(wrapper.text()).toContain('1 agents available')
+})
+
+it('shows stateless persona mode badge and disables individual chat and survey only when interview_mode is unavailable', async () => {
+  getReport.mockResolvedValue({ success: true, data: { outline: { title: 'Fast Run', summary: '', sections: [] } } })
+  getSimulationProfilesRealtime.mockResolvedValue({
+    success: true,
+    data: { profiles: [{ username: 'Maya Lin', profession: 'Maintainer' }] }
+  })
+  getEnvStatus.mockResolvedValueOnce({
+    success: true,
+    data: { env_alive: false, interview_available: true, interview_mode: 'stateless' }
+  })
+
+  wrapper = mount(Step5Interaction, {
+    props: { reportId: 'report_fast', simulationId: 'sim_fast' },
+    global: { stubs: { SafeMarkdown: true } },
+  })
+  await flushPromises()
+
+  expect(wrapper.text()).toContain('Stateless persona mode')
+  expect(wrapper.get('.survey-pill').attributes('disabled')).toBeUndefined()
+  expect(wrapper.get('.agent-pill').attributes('disabled')).toBeUndefined()
+  wrapper.unmount()
+
+  getSimulationProfilesRealtime.mockResolvedValue({ success: true, data: { profiles: [] } })
+  getEnvStatus.mockResolvedValueOnce({
+    success: true,
+    data: { env_alive: false, interview_available: false, interview_mode: 'unavailable', message: 'No personas generated on fast-track evidence run.' }
+  })
+  wrapper = mount(Step5Interaction, {
+    props: { reportId: 'report_ev', simulationId: 'sim_ev' },
+    global: { stubs: { SafeMarkdown: true } },
+  })
+  await flushPromises()
+
+  expect(wrapper.get('.interview-mode-note.unavailable').text()).toContain('No personas generated on fast-track evidence run.')
+  expect(wrapper.get('.survey-pill').attributes('disabled')).toBeDefined()
+  expect(wrapper.get('.agent-pill').attributes('disabled')).toBeDefined()
+  expect(wrapper.get('.chat-input').attributes('disabled')).toBeUndefined()
 })

@@ -56,13 +56,69 @@
       <button class="workflow-stop" :disabled="busy || status.state === 'stopped' || status.state === 'runtime_limit'" @click="stop">Stop workflow</button>
       <p>Stop blocks new calls. In-flight provider requests may still finish and be billed.</p>
     </template>
-    <p v-else-if="!authorize && resource">No workflow allowance is attached. Viewing artifacts does not authorize generation.</p>
+    <div v-else-if="!authorize && resource" class="attach-existing">
+      <div class="attach-existing-bar">
+        <p>No workflow allowance is attached. Viewing artifacts does not authorize generation.</p>
+        <button
+          v-if="!attachingExisting"
+          type="button"
+          class="attach-workflow-toggle"
+          :disabled="busy"
+          @click="openAttachForm"
+        >
+          Attach workflow allowance
+        </button>
+      </div>
+      <div v-if="attachingExisting" class="attach-workflow-form">
+        <p>Provider: <strong>{{ configuration?.provider || 'Loading' }}</strong> · Model: <strong>{{ configuration?.model || 'Loading' }}</strong></p>
+        <p v-if="displayedFallback" class="fallback-provider">Backup when rate limited: <strong>{{ displayedFallback.provider }}</strong> · Model: <strong>{{ displayedFallback.model }}</strong>. Backup calls count toward the same limits.</p>
+        <p>Authorize generation for: {{ attachInputDescription }}</p>
+        <div class="allowance-inputs">
+          <label>Maximum requests <input v-model.number="maxRequests" type="number" min="1" max="100000" /></label>
+          <label>Maximum minutes <input v-model.number="maxMinutes" type="number" min="1" max="1440" /></label>
+        </div>
+        <p v-if="configuration?.quotas?.managed">Shared quotas and pricing are controlled by the administrator. These workflow limits can restrict your run; starting or renewing a workflow does not increase your shared quota.</p>
+        <label v-else class="spend-toggle"><input v-model="spendEnabled" type="checkbox" :disabled="busy || !!workflowId" /> Add an estimated USD admission budget</label>
+        <fieldset v-if="spendEnabled && !configuration?.quotas?.managed" :disabled="busy || !!workflowId">
+          <legend>Pricing assumptions for {{ configuration?.model }}</legend>
+          <div class="allowance-inputs">
+            <label>Total budget (USD) <input v-model="budgetUsd" inputmode="decimal" /></label>
+            <label>Reserve per request (USD) <input v-model="reserveUsd" inputmode="decimal" /></label>
+            <label>Input USD per million tokens <input v-model="inputRate" inputmode="decimal" /></label>
+            <label>Output USD per million tokens <input v-model="outputRate" inputmode="decimal" /></label>
+            <label>Pricing source and version <input v-model="priceReference" maxlength="500" /></label>
+          </div>
+          <p>Enter pricing for this exact model and plan, including cache-write premiums and service tier. Rates are saved with this authorization. No model prices are assumed.</p>
+          <p>Every attempt, including retries, reserves the amount above. Complete token usage replaces its reservation with an estimate; unknown usage keeps the reservation. Calls stop when the next reservation cannot fit or an estimate exceeds its reservation. This limits admission using your assumptions; it cannot cap the provider invoice or subscription quota. In-flight costs can exceed a reservation.</p>
+          <p v-if="!spendValid" role="status">Enter all pricing fields with up to six decimal places. The positive reservation must fit within the total budget.</p>
+        </fieldset>
+        <label class="attach-confirm">
+          <input v-model="attachConfirmed" type="checkbox" :disabled="busy || !!workflowId" />
+          I explicitly authorize generation for {{ resource }} within these limits.
+        </label>
+        <div class="allowance-inputs">
+          <button
+            type="button"
+            class="attach-workflow-submit"
+            :aria-describedby="authorizationHelpId"
+            :disabled="busy || !attachConfirmed || !configuration?.controls_available || !configuration?.configured || !!configuration?.authorization_blocker || !!workflowId || !spendValid"
+            @click="confirmAuthorization"
+          >
+            Authorize this workflow
+          </button>
+          <button type="button" :disabled="busy" @click="cancelAttachForm">Cancel</button>
+        </div>
+        <p :id="authorizationHelpId" role="status">{{ attachAuthorizationHelp }}</p>
+        <p>These are total limits across all generation stages and retries. Authorization may incur provider charges. Token usage and unknown attempts will be recorded; a request limit is not a monetary ceiling.</p>
+      </div>
+    </div>
     <p v-if="error || pollError" role="alert">{{ error || pollError }}</p>
   </section>
 </template>
 
 <script setup>
 import { ref, computed, useId, watch, onMounted, onUnmounted } from 'vue'
+import { noOverlap } from '../utils/poller'
 import { getExecutionConfiguration, authorizeWorkflow, resolveWorkflow, getWorkflow, stopWorkflow, reauthorizeWorkflow } from '../api/execution'
 const props = defineProps({ authorize: Boolean, inputDescription: String, inputFingerprint: String, resource: String, pendingId: String })
 const authorizationHelpId = useId()
@@ -71,6 +127,22 @@ const configuration = ref(null), status = ref(null), workflowId = ref(null), err
 const maxRequests = ref(60), maxMinutes = ref(30)
 const spendEnabled = ref(false), budgetUsd = ref(''), reserveUsd = ref(''), inputRate = ref(''), outputRate = ref(''), priceReference = ref('')
 const renewBudget = ref('')
+const attachingExisting = ref(false), attachConfirmed = ref(false)
+const attachInputDescription = computed(() => props.inputDescription || (props.resource ? `Authorize generation for ${props.resource}` : ''))
+const generateRequestKey = () => {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID()
+  }
+  if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+    const bytes = new Uint8Array(16)
+    crypto.getRandomValues(bytes)
+    bytes[6] = (bytes[6] & 0x0f) | 0x40
+    bytes[8] = (bytes[8] & 0x3f) | 0x80
+    const hex = Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('')
+    return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`
+  }
+  return `wf-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`
+}
 const usd = micros => new Intl.NumberFormat('en-US', { style:'currency', currency:'USD', minimumFractionDigits:2, maximumFractionDigits:6 }).format(micros / 1e6)
 const hasMetricSeconds = value => value !== null && value !== undefined && value !== '' && Number.isFinite(Number(value))
 const validUsd = value => /^(0|[1-9][0-9]{0,6})(\.[0-9]{1,6})?$/.test(value) && Number(value) <= 1000000
@@ -83,8 +155,9 @@ const displayedFallback = computed(() => {
 })
 const renewSpendValid = computed(() => !status.value?.spend || (validUsd(renewBudget.value) && Math.round(Number(renewBudget.value) * 1e6) >= status.value.spend.estimated_micro_usd + status.value.spend.reserved_micro_usd + status.value.spend.reserve_micro_usd))
 const renewRequests = ref(60), renewMinutes = ref(30), acknowledgeUnknown = ref(false)
-let renewalKey = crypto.randomUUID()
-let timer, generation = 0, authorizationKey = crypto.randomUUID()
+let isUnmounted = false
+let renewalKey = generateRequestKey()
+let timer, generation = 0, authorizationKey = generateRequestKey()
 const readableError = code => ({
   quota_not_configured: 'Shared quotas are not configured. Ask the administrator to set account and global limits.',
   quota_admission_closed: 'New work is paused by the administrator. Existing output is retained; contact the administrator before continuing.',
@@ -108,6 +181,32 @@ const authorizationHelp = computed(() => {
   if (!props.inputFingerprint) return 'Preparing your sources for authorization…'
   return 'Review the provider and limits, then authorize this workflow.'
 })
+const attachAuthorizationHelp = computed(() => {
+  if (busy.value) return 'Submitting your request…'
+  if (workflowId.value) return 'Workflow authorized.'
+  if (!configuration.value) return error.value ? 'Provider settings could not be loaded. Try refreshing the page.' : 'Loading provider settings…'
+  if (!configuration.value.controls_available || !configuration.value.configured) return 'Authorization is unavailable until the AI provider and workflow controls are configured.'
+  if (configuration.value.authorization_blocker) return readableError(configuration.value.authorization_blocker)
+  if (!attachConfirmed.value) return 'Confirm the limits and check the authorization box before submitting.'
+  return 'Review the provider and limits, then authorize this workflow.'
+})
+const openAttachForm = async () => {
+  attachingExisting.value = true
+  attachConfirmed.value = false
+  error.value = ''
+  if (!configuration.value) {
+    try {
+      const res = await getExecutionConfiguration()
+      if (!isUnmounted) configuration.value = res.data
+    } catch (exc) {
+      if (!isUnmounted) error.value = errorMessage(exc)
+    }
+  }
+}
+const cancelAttachForm = () => {
+  attachingExisting.value = false
+  attachConfirmed.value = false
+}
 const applyStatus = data => {
   if (!status.value?.admission_closed && data.admission_closed) {
     renewRequests.value = Math.max(data.max_requests, data.admitted + 1)
@@ -120,37 +219,52 @@ const applyStatus = data => {
   }
 }
 const refresh = async () => {
+  if (isUnmounted) return
   const token = generation
   try {
     if (!workflowId.value) {
       if (props.pendingId) workflowId.value = props.pendingId
       else if (props.resource) {
         const response = await resolveWorkflow(props.resource)
-        if (token !== generation) return
+        if (isUnmounted || token !== generation) return
         workflowId.value = response.data.workflow_id
       }
     }
     if (workflowId.value) {
       const response = await getWorkflow(workflowId.value)
-      if (token !== generation) return
+      if (isUnmounted || token !== generation) return
       applyStatus(response.data)
     }
-    if (token === generation) pollError.value = ''
-  } catch (exc) { if (token === generation) pollError.value = errorMessage(exc) }
+    if (!isUnmounted && token === generation) pollError.value = ''
+  } catch (exc) { if (!isUnmounted && token === generation) pollError.value = errorMessage(exc) }
 }
+const pollRefresh = noOverlap(refresh)
 const confirmAuthorization = async () => {
+  const isAttachMode = !props.authorize && !!props.resource
   if (busy.value || workflowId.value || !spendValid.value) return
+  if (isAttachMode && !attachConfirmed.value) return
   const token = generation
-  const terms = { ...configuration.value,
-      request_key: authorizationKey, input_description: props.inputDescription, input_fingerprint:props.inputFingerprint,
-      max_requests: maxRequests.value, max_seconds: maxMinutes.value * 60, confirmed: true }
+  const terms = {
+    ...configuration.value,
+    request_key: authorizationKey,
+    input_description: isAttachMode ? attachInputDescription.value : props.inputDescription,
+    ...(isAttachMode
+      ? { resources: [props.resource] }
+      : { input_fingerprint: props.inputFingerprint }),
+    max_requests: maxRequests.value,
+    max_seconds: maxMinutes.value * 60,
+    confirmed: true
+  }
   if (spendEnabled.value && !configuration.value?.quotas?.managed) terms.spend = { currency:'USD', budget_usd:budgetUsd.value, reserve_usd:reserveUsd.value, input_usd_per_million:inputRate.value, output_usd_per_million:outputRate.value, price_reference:priceReference.value.trim() }
   busy.value = true; error.value = ''
   try {
     const response = await authorizeWorkflow(terms)
-    if (token !== generation) return
-    workflowId.value = response.data.workflow_id; applyStatus(response.data)
-  } catch (exc) { if(token === generation) error.value = errorMessage(exc) } finally { busy.value = false }
+    if (isUnmounted || token !== generation) return
+    workflowId.value = response.data.workflow_id
+    attachingExisting.value = false
+    attachConfirmed.value = false
+    applyStatus(response.data)
+  } catch (exc) { if (!isUnmounted && token === generation) error.value = errorMessage(exc) } finally { if (!isUnmounted) busy.value = false }
 }
 const renew = async () => {
   if (busy.value || !status.value?.admission_closed || !renewSpendValid.value) return
@@ -162,30 +276,56 @@ const renew = async () => {
       confirmed: true, acknowledge_unknown: acknowledgeUnknown.value, request_key: renewalKey,
       ...(status.value.spend ? {budget_usd:renewBudget.value} : {})
     })
-    if (token !== generation) return
-    applyStatus(response.data); renewalKey = crypto.randomUUID(); acknowledgeUnknown.value = false
-  } catch (exc) { if (token === generation) error.value = errorMessage(exc) }
-  finally { busy.value = false }
+    if (isUnmounted || token !== generation) return
+    applyStatus(response.data); renewalKey = generateRequestKey(); acknowledgeUnknown.value = false
+  } catch (exc) { if (!isUnmounted && token === generation) error.value = errorMessage(exc) }
+  finally { if (!isUnmounted) busy.value = false }
 }
 const stop = async () => {
   const token = generation, id = workflowId.value
   busy.value = true; error.value = ''
-  try { const response = await stopWorkflow(id); if(token !== generation) return; applyStatus(response.data); emit('stopped') }
-  catch (exc) { if(token === generation) error.value = errorMessage(exc) } finally { busy.value = false }
+  try { const response = await stopWorkflow(id); if (isUnmounted || token !== generation) return; applyStatus(response.data); emit('stopped') }
+  catch (exc) { if (!isUnmounted && token === generation) error.value = errorMessage(exc) } finally { if (!isUnmounted) busy.value = false }
 }
-watch([renewRequests, renewMinutes, acknowledgeUnknown, renewBudget], () => { renewalKey = crypto.randomUUID() })
+watch([renewRequests, renewMinutes, acknowledgeUnknown, renewBudget], () => { renewalKey = generateRequestKey() })
 watch([maxRequests, maxMinutes, spendEnabled, budgetUsd, reserveUsd, inputRate, outputRate, priceReference], () => {
-  if (!workflowId.value) { generation++; authorizationKey = crypto.randomUUID() }
+  if (!workflowId.value) { generation++; authorizationKey = generateRequestKey() }
 })
-watch(() => props.resource, () => { generation++; workflowId.value = null; status.value = null; renewalKey = crypto.randomUUID(); acknowledgeUnknown.value = false; refresh() })
+watch(() => props.resource, () => {
+  generation++
+  workflowId.value = null
+  status.value = null
+  attachingExisting.value = false
+  attachConfirmed.value = false
+  renewalKey = generateRequestKey()
+  authorizationKey = generateRequestKey()
+  acknowledgeUnknown.value = false
+  pollRefresh()
+})
 watch(() => [props.inputDescription,props.inputFingerprint], () => {
-  generation++; workflowId.value = null; status.value = null; authorizationKey = crypto.randomUUID(); emit('authorized', null)
+  generation++; workflowId.value = null; status.value = null; authorizationKey = generateRequestKey(); emit('authorized', null)
 })
 onMounted(async () => {
-  try { configuration.value = (await getExecutionConfiguration()).data } catch (exc) { error.value = errorMessage(exc) }
-  await refresh(); timer = setInterval(refresh, 2000)
+  try {
+    const res = await getExecutionConfiguration()
+    if (isUnmounted) return
+    configuration.value = res.data
+  } catch (exc) {
+    if (isUnmounted) return
+    error.value = errorMessage(exc)
+  }
+  await pollRefresh()
+  if (isUnmounted) return
+  timer = setInterval(pollRefresh, 2000)
 })
-onUnmounted(() => { generation++; clearInterval(timer) })
+onUnmounted(() => {
+  isUnmounted = true
+  generation++
+  if (timer) {
+    clearInterval(timer)
+    timer = null
+  }
+})
 </script>
 
 <style scoped>
@@ -199,4 +339,7 @@ input { width: 9rem; padding: .3rem; }
 button { min-height: 44px; padding: .4rem .8rem; cursor: pointer; }
 button:disabled { cursor: default; opacity: .6; }
 .workflow-stop { background: #772b24; border: 1px solid #772b24; color: white; }
+.attach-existing-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .6rem 1rem; }
+.attach-workflow-form { margin-top: .8rem; padding-top: .8rem; border-top: 1px solid #d4dde7; display: grid; gap: .5rem; }
+.attach-confirm { display: flex; align-items: center; gap: .45rem; font-weight: 600; }
 </style>

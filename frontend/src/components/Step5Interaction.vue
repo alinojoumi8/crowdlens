@@ -94,7 +94,10 @@
           </svg>
           <div class="action-bar-text">
             <span class="action-bar-title">Interactive Tools</span>
-            <span class="action-bar-subtitle mono">{{ profiles.length }} agents available</span>
+            <span class="action-bar-subtitle mono">
+              {{ profiles.length }} agents available
+              <span v-if="isStatelessMode" class="interview-mode-badge">Stateless persona mode</span>
+            </span>
           </div>
         </div>
           <div class="action-bar-tabs">
@@ -108,10 +111,11 @@
               </svg>
               <span>Chat with Report Agent</span>
             </button>
-            <div class="agent-dropdown" v-if="profiles.length > 0">
+            <div class="agent-dropdown" v-if="profiles.length > 0 || interviewsUnavailable">
               <button 
                 class="tab-pill agent-pill"
                 :class="{ active: activeTab === 'chat' && chatTarget === 'agent' }"
+                :disabled="interviewsUnavailable || profiles.length === 0"
                 @click="toggleAgentDropdown"
               >
                 <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2">
@@ -123,7 +127,7 @@
                   <polyline points="6 9 12 15 18 9"></polyline>
                 </svg>
               </button>
-              <div v-if="showAgentDropdown" class="dropdown-menu">
+              <div v-if="showAgentDropdown && !interviewsUnavailable" class="dropdown-menu">
                 <div class="dropdown-header">Select conversation target</div>
                 <div 
                   v-for="(agent, idx) in profiles" 
@@ -143,6 +147,7 @@
             <button 
               class="tab-pill survey-pill"
               :class="{ active: activeTab === 'survey' }"
+              :disabled="interviewsUnavailable"
               @click="selectSurveyTab"
             >
               <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2">
@@ -152,6 +157,13 @@
               <span>Send survey to the world</span>
             </button>
           </div>
+        </div>
+
+        <div v-if="isStatelessMode" class="interview-mode-note stateless" role="status">
+          Stateless persona interview mode — replies are generated from saved agent profiles without a live simulation loop.
+        </div>
+        <div v-else-if="interviewsUnavailable" class="interview-mode-note unavailable" role="status">
+          {{ envStatusMessage || 'Individual chat and world survey are unavailable because no simulated personas were generated for this run. Chat with Report Agent remains available.' }}
         </div>
 
         <!-- Chat Mode -->
@@ -302,14 +314,14 @@
               class="chat-input"
               placeholder="Type your question..."
               @keydown.enter.exact.prevent="sendMessage"
-              :disabled="isSending || (!selectedAgent && chatTarget === 'agent')"
+              :disabled="isSending || (chatTarget === 'agent' && (interviewsUnavailable || !selectedAgent))"
               rows="1"
               ref="chatInputRef"
             ></textarea>
             <button 
               class="send-btn"
               @click="sendMessage"
-              :disabled="!chatInput.trim() || isSending || (!selectedAgent && chatTarget === 'agent')"
+              :disabled="!chatInput.trim() || isSending || (chatTarget === 'agent' && (interviewsUnavailable || !selectedAgent))"
             >
               <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2">
                 <line x1="22" y1="2" x2="11" y2="13"></line>
@@ -373,7 +385,7 @@
 
             <button 
               class="survey-submit-btn"
-              :disabled="selectedAgents.size === 0 || !surveyQuestion.trim() || isSurveying"
+              :disabled="interviewsUnavailable || selectedAgents.size === 0 || !surveyQuestion.trim() || isSurveying"
               @click="submitSurvey"
             >
               <span v-if="isSurveying" class="loading-spinner"></span>
@@ -421,7 +433,7 @@
 <script setup>
 import { ref, computed, watch, onMounted, onUnmounted, nextTick } from 'vue'
 import { chatWithReport, getReport, getAgentLog } from '../api/report'
-import { interviewAgents, getSimulationProfilesRealtime } from '../api/simulation'
+import { interviewAgents, getSimulationProfilesRealtime, getEnvStatus } from '../api/simulation'
 import { renderSafeMarkdown as renderMarkdown } from '../utils/markdown'
 import SafeMarkdown from './SafeMarkdown.vue'
 
@@ -461,6 +473,17 @@ const generatedSections = ref({})
 const collapsedSections = ref(new Set())
 const currentSectionIndex = ref(null)
 const profiles = ref([])
+const interviewMode = ref(null)
+const interviewAvailable = ref(true)
+const envStatusMessage = ref('')
+
+const isStatelessMode = computed(() => interviewMode.value === 'stateless')
+const interviewsUnavailable = computed(() => interviewMode.value === 'unavailable')
+
+let isUnmounted = false
+let reportLoadGeneration = 0
+let profilesLoadGeneration = 0
+let envLoadGeneration = 0
 
 // Helper Methods
 const isSectionCompleted = (sectionIndex) => {
@@ -535,7 +558,7 @@ const selectReportAgentChat = () => {
 }
 
 const selectSurveyTab = () => {
-  if (replyPending()) return
+  if (replyPending() || interviewsUnavailable.value) return
   activeTab.value = 'survey'
   selectedAgent.value = null
   selectedAgentIndex.value = null
@@ -543,7 +566,7 @@ const selectSurveyTab = () => {
 }
 
 const toggleAgentDropdown = () => {
-  if (replyPending()) return
+  if (replyPending() || interviewsUnavailable.value || profiles.value.length === 0) return
   showAgentDropdown.value = !showAgentDropdown.value
   if (showAgentDropdown.value) {
     activeTab.value = 'chat'
@@ -552,7 +575,7 @@ const toggleAgentDropdown = () => {
 }
 
 const selectAgent = (agent, idx) => {
-  if (replyPending()) return
+  if (replyPending() || interviewsUnavailable.value) return
   // Save current chat history
   saveChatHistory()
 
@@ -691,22 +714,9 @@ const sendToAgent = async (message) => {
     const resultData = res.data.result || res.data
     const resultsDict = resultData.results || resultData
 
-    // Convert object dictionary to array, prefer reddit platform response
-    let responseContent = null
     const agentId = selectedAgentIndex.value
-
-    if (typeof resultsDict === 'object' && !Array.isArray(resultsDict)) {
-      // Prefer reddit platform response, then twitter
-      const redditKey = `reddit_${agentId}`
-      const twitterKey = `twitter_${agentId}`
-      const agentResult = resultsDict[redditKey] || resultsDict[twitterKey] || Object.values(resultsDict)[0]
-      if (agentResult) {
-        responseContent = agentResult.response || agentResult.answer
-      }
-    } else if (Array.isArray(resultsDict) && resultsDict.length > 0) {
-      // Compatible with array format
-      responseContent = resultsDict[0].response || resultsDict[0].answer
-    }
+    const agentResult = findAgentInterviewResult(resultsDict, agentId, true)
+    const responseContent = agentResult ? (agentResult.response || agentResult.answer) : null
 
     if (responseContent) {
       chatHistory.value.push({
@@ -782,23 +792,8 @@ const submitSurvey = async () => {
         const agentIdx = interview.agent_id
         const agent = profiles.value[agentIdx]
 
-        // Prefer reddit platform response, then twitter
-        let responseContent = 'No response'
-
-        if (typeof resultsDict === 'object' && !Array.isArray(resultsDict)) {
-          const redditKey = `reddit_${agentIdx}`
-          const twitterKey = `twitter_${agentIdx}`
-          const agentResult = resultsDict[redditKey] || resultsDict[twitterKey]
-          if (agentResult) {
-            responseContent = agentResult.response || agentResult.answer || 'No response'
-          }
-        } else if (Array.isArray(resultsDict)) {
-          // Compatible with array format
-          const matchedResult = resultsDict.find(r => r.agent_id === agentIdx)
-          if (matchedResult) {
-            responseContent = matchedResult.response || matchedResult.answer || 'No response'
-          }
-        }
+        const agentResult = findAgentInterviewResult(resultsDict, agentIdx, false)
+        const responseContent = agentResult?.response || agentResult?.answer || 'No response'
 
         surveyResultsList.push({
           agent_id: agentIdx,
@@ -821,30 +816,107 @@ const submitSurvey = async () => {
   }
 }
 
+const findAgentInterviewResult = (resultsDict, agentIdx, allowSingleFallback = false) => {
+  if (typeof resultsDict === 'object' && !Array.isArray(resultsDict)) {
+    const direct = resultsDict[`reddit_${agentIdx}`]
+      || resultsDict[`twitter_${agentIdx}`]
+      || resultsDict[`stateless_${agentIdx}`]
+      || resultsDict[`agent_${agentIdx}`]
+      || resultsDict[String(agentIdx)]
+    if (direct) return direct
+    const byField = Object.values(resultsDict).find(item => item && Number(item.agent_id) === Number(agentIdx))
+    if (byField) return byField
+    if (allowSingleFallback) return Object.values(resultsDict)[0] || null
+    return null
+  }
+  if (Array.isArray(resultsDict)) {
+    const matched = resultsDict.find(r => r && Number(r.agent_id) === Number(agentIdx))
+    if (matched) return matched
+    return allowSingleFallback ? (resultsDict[0] || null) : null
+  }
+  return null
+}
+
+const populateSectionsFromReport = (report) => {
+  const nextSections = {}
+  const outlineSections = report?.outline?.sections
+  if (Array.isArray(outlineSections)) {
+    outlineSections.forEach((section, idx) => {
+      if (section?.content) {
+        nextSections[idx + 1] = section.content
+      }
+    })
+  }
+  if (Array.isArray(report?.sections)) {
+    report.sections.forEach((sec, idx) => {
+      if (typeof sec === 'string' && sec) {
+        nextSections[idx + 1] = sec
+      } else if (sec && typeof sec === 'object') {
+        const secIdx = Number(sec.section_index) || (idx + 1)
+        const body = sec.content || sec.markdown || sec.text
+        if (body) nextSections[secIdx] = body
+      }
+    })
+  } else if (report?.sections && typeof report.sections === 'object') {
+    Object.entries(report.sections).forEach(([key, val]) => {
+      const secIdx = Number(key)
+      if (Number.isFinite(secIdx) && secIdx > 0 && typeof val === 'string' && val) {
+        nextSections[secIdx] = val
+      }
+    })
+  }
+  if (Object.keys(nextSections).length === 0 && report?.markdown_content) {
+    nextSections[1] = report.markdown_content
+  }
+  return nextSections
+}
+
 // Load Report Data
 const loadReportData = async () => {
   if (!props.reportId) return
+  const token = ++reportLoadGeneration
 
   try {
     addLog(`Loading report data: ${props.reportId}`)
+    reportOutline.value = null
+    generatedSections.value = {}
 
     // Get report info
     const reportRes = await getReport(props.reportId)
-    if (reportRes.success && reportRes.data) {
-      // Load agent logs to get report outline and sections
-      await loadAgentLogs()
+    if (isUnmounted || token !== reportLoadGeneration) return
+    if (reportRes?.success && reportRes.data) {
+      const report = reportRes.data
+      if (report.outline) {
+        reportOutline.value = report.outline
+        generatedSections.value = populateSectionsFromReport(report)
+        addLog('Report data loading completed')
+      } else {
+        // Fallback to agent logs when outline is missing on report snapshot
+        await loadAgentLogs(token)
+        if (isUnmounted || token !== reportLoadGeneration) return
+        if (!reportOutline.value && report.markdown_content) {
+          reportOutline.value = {
+            title: report.title || 'Prediction Report',
+            summary: report.summary || '',
+            sections: [{ title: 'Report Content' }]
+          }
+          generatedSections.value = { 1: report.markdown_content }
+        }
+      }
     }
   } catch (err) {
+    if (isUnmounted || token !== reportLoadGeneration) return
     addError(`Failed to load report: ${err.message}`)
   }
 }
 
-const loadAgentLogs = async () => {
+const loadAgentLogs = async (token = reportLoadGeneration) => {
   if (!props.reportId) return
 
   try {
     const res = await getAgentLog(props.reportId, 0)
-    if (res.success && res.data) {
+    if (isUnmounted || token !== reportLoadGeneration) return
+    if (res?.success && res.data) {
       const logs = res.data.logs || []
 
       logs.forEach(log => {
@@ -860,21 +932,65 @@ const loadAgentLogs = async () => {
       addLog('Report data loading completed')
     }
   } catch (err) {
+    if (isUnmounted || token !== reportLoadGeneration) return
     addError(`Failed to load report logs: ${err.message}`)
   }
 }
 
 const loadProfiles = async () => {
   if (!props.simulationId) return
+  const token = ++profilesLoadGeneration
 
   try {
-    const res = await getSimulationProfilesRealtime(props.simulationId, 'reddit')
-    if (res.success && res.data) {
-      profiles.value = res.data.profiles || []
+    let loaded = []
+    let lastErr = null
+    for (const platform of ['reddit', 'twitter']) {
+      try {
+        const res = await getSimulationProfilesRealtime(props.simulationId, platform)
+        if (isUnmounted || token !== profilesLoadGeneration) return
+        if (res?.success && Array.isArray(res.data?.profiles) && res.data.profiles.length > 0) {
+          loaded = res.data.profiles
+          break
+        }
+      } catch (err) {
+        lastErr = err
+      }
+    }
+    if (isUnmounted || token !== profilesLoadGeneration) return
+    profiles.value = loaded
+    if (loaded.length === 0 && lastErr) {
+      addError(`Failed to load simulated individuals: ${lastErr.message}`)
+    } else {
       addLog(`Loaded ${profiles.value.length} simulated individuals`)
     }
   } catch (err) {
+    if (isUnmounted || token !== profilesLoadGeneration) return
     addError(`Failed to load simulated individuals: ${err.message}`)
+  }
+}
+
+const loadEnvStatus = async () => {
+  if (!props.simulationId || typeof getEnvStatus !== 'function') return
+  const token = ++envLoadGeneration
+
+  try {
+    const res = await getEnvStatus({ simulation_id: props.simulationId })
+    if (isUnmounted || token !== envLoadGeneration) return
+    if (res?.success && res.data) {
+      const data = res.data
+      interviewAvailable.value = Boolean(data.interview_available ?? data.env_alive ?? true)
+      interviewMode.value = data.interview_mode || null
+      envStatusMessage.value = data.message || ''
+      if (interviewMode.value === 'unavailable' && (activeTab.value === 'survey' || chatTarget.value === 'agent')) {
+        activeTab.value = 'chat'
+        chatTarget.value = 'report_agent'
+        selectedAgent.value = null
+        selectedAgentIndex.value = null
+        showAgentDropdown.value = false
+      }
+    }
+  } catch {
+    // Non-fatal: keep default interview UI state if env-status check fails
   }
 }
 
@@ -889,12 +1005,11 @@ const handleClickOutside = (e) => {
 // Lifecycle
 onMounted(() => {
   addLog('Step5 Interaction initialized')
-  loadReportData()
-  loadProfiles()
   document.addEventListener('click', handleClickOutside)
 })
 
 onUnmounted(() => {
+  isUnmounted = true
   document.removeEventListener('click', handleClickOutside)
 })
 
@@ -910,8 +1025,12 @@ watch(() => props.reportId, (newId, oldId) => {
 }, { immediate: true })
 
 watch(() => props.simulationId, (newId) => {
+  interviewMode.value = null
+  interviewAvailable.value = true
+  envStatusMessage.value = ''
   if (newId) {
     loadProfiles()
+    loadEnvStatus()
   }
 }, { immediate: true })
 </script>
@@ -1346,6 +1465,39 @@ watch(() => props.simulationId, (newId) => {
 .tab-pill:hover {
   background: #E5E7EB;
   color: #374151;
+}
+
+.tab-pill:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.interview-mode-badge {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: #EEF2FF;
+  color: #3730A3;
+  font-size: 10px;
+  font-weight: 600;
+}
+
+.interview-mode-note {
+  padding: 8px 20px;
+  font-size: 12px;
+  line-height: 1.45;
+  border-bottom: 1px solid #E5E7EB;
+}
+
+.interview-mode-note.stateless {
+  background: #F5F7FF;
+  color: #3730A3;
+}
+
+.interview-mode-note.unavailable {
+  background: #FFFBEB;
+  color: #92400E;
 }
 
 .tab-pill.active {

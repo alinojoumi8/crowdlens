@@ -1,7 +1,7 @@
 import { mount, flushPromises } from '@vue/test-utils'
 import { afterEach, expect, it, vi } from 'vitest'
 import WorkflowControls from './WorkflowControls.vue'
-import { authorizeWorkflow, getExecutionConfiguration, getWorkflow, reauthorizeWorkflow, stopWorkflow } from '../api/execution'
+import { authorizeWorkflow, getExecutionConfiguration, getWorkflow, reauthorizeWorkflow, resolveWorkflow, stopWorkflow } from '../api/execution'
 vi.mock('../api/execution', () => ({
   getExecutionConfiguration: vi.fn().mockResolvedValue({success:true,data:{provider:'synthetic',model:'synthetic',controls_available:true,configured:true}}),
   authorizeWorkflow: vi.fn(), resolveWorkflow:vi.fn().mockResolvedValue({data:{workflow_id:null}}),
@@ -319,4 +319,70 @@ it('displays active_seconds alongside wall-clock total when reported and stays b
   await flushPromises()
   expect(wrapper.text()).toContain('96 seconds elapsed')
   expect(wrapper.text()).not.toContain('seconds active')
+})
+
+it('lets the user explicitly attach a workflow allowance to an unbound imported resource', async () => {
+  resolveWorkflow.mockResolvedValueOnce({ data: { workflow_id: null } })
+  authorizeWorkflow.mockResolvedValueOnce({
+    data: { workflow_id: 'wf_attached', state: 'authorized', admission_closed: false, admitted: 0, max_requests: 60, in_flight: 0, elapsed_seconds: 0 }
+  })
+  wrapper = mount(WorkflowControls, { props: { resource: 'project:proj_imported' } })
+  await flushPromises()
+
+  expect(wrapper.text()).toContain('No workflow allowance is attached')
+  await wrapper.get('.attach-workflow-toggle').trigger('click')
+  await flushPromises()
+
+  const submitBtn = wrapper.get('.attach-workflow-submit')
+  expect(submitBtn.attributes('disabled')).toBeDefined()
+  expect(authorizeWorkflow).not.toHaveBeenCalled()
+
+  await wrapper.get('.attach-confirm input[type="checkbox"]').setValue(true)
+  expect(submitBtn.attributes('disabled')).toBeUndefined()
+
+  await submitBtn.trigger('click')
+  await flushPromises()
+
+  expect(authorizeWorkflow).toHaveBeenCalledWith(expect.objectContaining({
+    resources: ['project:proj_imported'],
+    input_description: expect.stringContaining('project:proj_imported'),
+    confirmed: true,
+    max_requests: 60,
+    max_seconds: 1800
+  }))
+  expect(wrapper.text()).toContain('authorized')
+})
+
+it('does not leak the polling interval if unmounted before onMounted awaits settle', async () => {
+  vi.useFakeTimers()
+  let resolveConfig
+  getExecutionConfiguration.mockReturnValueOnce(new Promise(resolve => { resolveConfig = resolve }))
+  wrapper = mount(WorkflowControls, { props: { pendingId: 'wf_unmount_test' } })
+  wrapper.unmount()
+
+  resolveConfig({ data: { provider: 'synthetic', model: 'synthetic', controls_available: true, configured: true } })
+  await flushPromises()
+  await vi.advanceTimersByTimeAsync(6000)
+  await flushPromises()
+
+  expect(getWorkflow).not.toHaveBeenCalled()
+})
+
+it('generates request keys safely when crypto.randomUUID is unavailable', async () => {
+  const originalRandomUUID = crypto.randomUUID
+  Object.defineProperty(crypto, 'randomUUID', { value: undefined, configurable: true })
+  try {
+    authorizeWorkflow.mockResolvedValueOnce({
+      data: { workflow_id: 'wf_lan_http', state: 'authorized', admitted: 0, max_requests: 60, in_flight: 0 }
+    })
+    wrapper = mount(WorkflowControls, { props: { authorize: true, inputDescription: 'LAN test', inputFingerprint: 'abc' } })
+    await flushPromises()
+    await wrapper.get('button').trigger('click')
+    await flushPromises()
+    expect(authorizeWorkflow).toHaveBeenCalledWith(expect.objectContaining({
+      request_key: expect.stringMatching(/^.{8,}$/)
+    }))
+  } finally {
+    Object.defineProperty(crypto, 'randomUUID', { value: originalRandomUUID, configurable: true })
+  }
 })

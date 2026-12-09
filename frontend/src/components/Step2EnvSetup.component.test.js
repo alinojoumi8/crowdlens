@@ -1,7 +1,7 @@
 import { mount, flushPromises } from '@vue/test-utils'
 import { afterEach, expect, it, vi } from 'vitest'
 import Step2EnvSetup from './Step2EnvSetup.vue'
-import { prepareSimulation, getSimulation, getPrepareStatus, getSimulationProfilesRealtime } from '../api/simulation'
+import { prepareSimulation, getSimulation, getPrepareStatus, getSimulationProfilesRealtime, getSimulationConfigRealtime } from '../api/simulation'
 import { generateReport } from '../api/report'
 const mockPush = vi.fn()
 vi.mock('vue-router', () => ({ useRouter: () => ({ push: mockPush }) }))
@@ -257,4 +257,53 @@ it('surfaces an inline alert if Skip to Evidence Report fails in Step 2', async 
 
   expect(wrapper.get('section[aria-label="Fast-track actions"] [role="alert"]').text()).toContain('allowance_exhausted')
   expect(mockPush).not.toHaveBeenCalled()
+})
+
+it('sends derived max_rounds matching user-edited Duration and Min/Round so Quick preset does not silently truncate', async () => {
+  getSimulation.mockResolvedValue({ success: true, data: {} })
+  getPrepareStatus.mockResolvedValue({ success: true, data: { status: 'not_started' } })
+  prepareSimulation.mockResolvedValue({ success: false, error: 'stop_after_capture' })
+
+  wrapper = mount(Step2EnvSetup, { props: { simulationId: 'sim_rounds', systemLogs: [] } })
+  await flushPromises()
+
+  await fieldSelect(wrapper, 'Preset').setValue('quick_legal_read')
+  const durationInput = wrapper.findAll('label').find(l => l.find('.forecast-label').exists() && l.find('.forecast-label').text() === 'Duration').get('input')
+  const minPerRoundInput = wrapper.findAll('label').find(l => l.find('.forecast-label').exists() && l.find('.forecast-label').text() === 'Min/Round').get('input')
+  await durationInput.setValue(48)
+  await minPerRoundInput.setValue(30)
+
+  await wrapper.findAll('button').find(b => b.text() === 'Prepare environment →').trigger('click')
+  await flushPromises()
+
+  expect(prepareSimulation).toHaveBeenCalledWith(expect.objectContaining({
+    simulation_duration: 48,
+    minutes_per_round: 30,
+    max_rounds: 96,
+    prediction_settings: expect.objectContaining({
+      simulation_duration: 48,
+      minutes_per_round: 30,
+      max_rounds: 96
+    })
+  }))
+})
+
+it('stops config polling on preparation failure and never leaks intervals after unmount', async () => {
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+  getSimulation.mockResolvedValue({ success: true, data: {} })
+  getPrepareStatus
+    .mockResolvedValueOnce({ success: true, data: { status: 'processing', task_id: 'task_cfg', progress: 50, progress_detail: { current_stage_name: 'generating_config' } } })
+    .mockResolvedValueOnce({ success: true, data: { status: 'processing', task_id: 'task_cfg', progress: 55, progress_detail: { current_stage_name: 'generating_config' } } })
+    .mockResolvedValue({ success: true, data: { status: 'failed', error: 'runtime_limit' } })
+  getSimulationProfilesRealtime.mockResolvedValue({ success: true, data: { profiles: [], total_expected: 4 } })
+  getSimulationConfigRealtime.mockResolvedValue({ success: true, data: { config_generated: false, generation_stage: 'generating_config' } })
+
+  wrapper = mount(Step2EnvSetup, { props: { simulationId: 'sim_cfg_stop', systemLogs: [] } })
+  await flushPromises()
+  await vi.advanceTimersByTimeAsync(2000)
+  await flushPromises()
+  const callsAtFail = getSimulationConfigRealtime.mock.calls.length
+  await vi.advanceTimersByTimeAsync(6000)
+  await flushPromises()
+  expect(getSimulationConfigRealtime).toHaveBeenCalledTimes(callsAtFail)
 })

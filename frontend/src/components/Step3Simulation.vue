@@ -138,8 +138,25 @@
 
       <label class="report-option"><input v-model="evidenceOnly" type="checkbox" :disabled="isGeneratingReport"> Evidence-only report (no forecast percentages)</label>
       <div class="action-controls">
-        <button v-if="phase === 0" class="action-btn primary start" :disabled="isStarting" @click="doStartSimulation">Start simulation</button>
+        <button
+          type="button"
+          class="action-btn secondary back-step2"
+          :disabled="isStarting || isStopping"
+          @click="emit('go-back')"
+        >
+          ← Step 2 Setup
+        </button>
+        <button v-if="phase === 0" class="action-btn primary start" :disabled="isStarting" @click="doStartSimulation()">Start simulation</button>
         <button v-if="phase === 1 || isStarting" class="action-btn stop" :disabled="isStopping" @click="handleStopSimulation">{{ isStopping ? 'Stopping…' : 'Stop workflow' }}</button>
+        <button
+          v-if="phase === 2"
+          type="button"
+          class="action-btn secondary rerun"
+          :disabled="isStarting || ensemble.active || isGeneratingReport"
+          @click="doStartSimulation({ force: true })"
+        >
+          Re-run simulation
+        </button>
         <button
           v-if="canRunEnsemble"
           class="action-btn ensemble"
@@ -625,6 +642,18 @@ const redditActionsCount = computed(() => {
 
 const runTiming = computed(() => runStatus.value.timing?.run || null)
 const economyMetrics = computed(() => economySummary.value?.latest_metrics || {})
+const isEconomyEnabled = computed(() => Boolean(
+  props.economySettings?.enabled
+  || effectiveConfig.value?.economy?.enabled
+  || effectiveConfig.value?.prediction_settings?.economy?.enabled
+))
+const effectiveEconomyInput = () => {
+  if (props.economySettings?.enabled) return props.economySettings
+  return effectiveConfig.value?.economy
+    || effectiveConfig.value?.prediction_settings?.economy
+    || props.economySettings
+}
+let isUnmounted = false
 
 const formatCurrency = (cents) => {
   const currency = economySummary.value?.settings?.currency || 'USD'
@@ -752,8 +781,9 @@ const resetAllState = () => {
 }
 
 // Start simulation
-const doStartSimulation = async () => {
-  if (isStarting.value || phase.value !== 0) return
+const doStartSimulation = async (options = {}) => {
+  const shouldForce = options?.force === true
+  if (isStarting.value || (!shouldForce && phase.value !== 0)) return
   if (!props.simulationId) {
     addLog('Error: Missing simulationId')
     return
@@ -764,19 +794,20 @@ const doStartSimulation = async () => {
 
   isStarting.value = true
   startError.value = null
-  addLog(`Starting ${selectedPlatforms.value.join(' + ')} simulation...`)
+  addLog(`${shouldForce ? 'Re-running' : 'Starting'} ${selectedPlatforms.value.join(' + ')} simulation...`)
   emit('update-status', 'starting')
 
   try {
     const realistic = props.runtimeMode !== 'fast'
     const configResponse = await getSimulationConfig(props.simulationId)
+    if (isUnmounted) return
     effectiveConfig.value = configResponse.data
     const selected = configResponse.data?.prediction_settings || {}
-    const economy = normalizeEconomySettings(props.economySettings)
+    const economy = normalizeEconomySettings(effectiveEconomyInput())
     const params = {
       simulation_id: props.simulationId,
       platform: selected.platform || 'parallel',
-      force: false,
+      force: shouldForce,
       // Realistic mode grounds agents each round (forecast target + their graph-derived
       // stance) and writes activity back to the graph; fast mode skips both for speed.
       enable_graph_memory_update: realistic && selected.memory_mode !== 'off',
@@ -802,6 +833,7 @@ const doStartSimulation = async () => {
     )
 
     const res = await startSimulation(params)
+    if (isUnmounted) return
 
     if (res?.success && res.data) {
       if (res.data.force_restarted) {
@@ -823,11 +855,12 @@ const doStartSimulation = async () => {
       emit('update-status', 'error')
     }
   } catch (err) {
+    if (isUnmounted) return
     startError.value = err.message
     addLog(`✗ Start exception: ${err.message}`)
     emit('update-status', 'error')
   } finally {
-    isStarting.value = false
+    if (!isUnmounted) isStarting.value = false
   }
 }
 
@@ -891,13 +924,19 @@ const doRunEnsemble = async () => {
   addLog(`Starting ${props.ensembleRuns}-seed ensemble (each seed re-runs the simulation and grounds the forecast)…`)
 
   try {
+    const realistic = props.runtimeMode !== 'fast'
+    const selected = effectiveConfig.value?.prediction_settings || {}
+    const memoryMode = realistic ? (selected.memory_mode || 'practical') : 'off'
     const res = await runEnsemble({
       simulation_id: props.simulationId,
       runs: props.ensembleRuns,
       max_rounds: props.maxRounds || undefined,
-      economy: normalizeEconomySettings(props.economySettings),
-      enable_graph_memory_update: props.runtimeMode !== 'fast'
+      platform: selected.platform || 'parallel',
+      memory_mode: memoryMode,
+      economy: normalizeEconomySettings(effectiveEconomyInput()),
+      enable_graph_memory_update: realistic && memoryMode !== 'off'
     })
+    if (isUnmounted) return
 
     if (res.success && res.data?.task_id) {
       ensemble.value.taskId = res.data.task_id
@@ -907,6 +946,7 @@ const doRunEnsemble = async () => {
       throw new Error(res.error || 'Failed to start ensemble')
     }
   } catch (err) {
+    if (isUnmounted) return
     ensemble.value.active = false
     const reason = err.response?.data?.error || err.message
     ensemble.value.message = reason === 'runtime_limit'
@@ -920,15 +960,16 @@ const doRunEnsemble = async () => {
 
 const startEnsemblePolling = () => {
   stopEnsemblePolling()
+  if (isUnmounted) return
   ensembleTimer = setInterval(noOverlap(fetchEnsembleStatus), 4000)
 }
 
 const fetchEnsembleStatus = async () => {
-  if (!ensemble.value.taskId) return
+  if (isUnmounted || !ensemble.value.taskId) return
 
   try {
     const res = await getEnsembleStatus({ task_id: ensemble.value.taskId })
-    if (!res.success || !res.data) return
+    if (isUnmounted || !res?.success || !res.data) return
 
     const task = res.data
     ensemble.value.progress = task.progress || 0
@@ -938,7 +979,7 @@ const fetchEnsembleStatus = async () => {
       stopEnsemblePolling()
       ensemble.value.active = false
       ensemble.value.done = true
-      ensemble.value.result = task.result?.ensemble || null
+      ensemble.value.result = task.result?.ensemble || task.ensemble || null
       phase.value = 2
 
       const agg = ensemble.value.result
@@ -959,6 +1000,7 @@ const fetchEnsembleStatus = async () => {
       ensemble.value.active = false
       ensemble.value.message = `Ensemble failed: ${task.error || 'Unknown error'}. Partial activity is retained.`
       await fetchRunStatus()
+      if (isUnmounted) return
       phase.value = 2
       addLog(`✗ Ensemble failed: ${task.error || 'Unknown error'}`)
       emit('update-status', 'error')
@@ -979,14 +1021,29 @@ let detailTimer = null
 let economyTimer = null
 
 const startStatusPolling = () => {
+  if (statusTimer) {
+    clearInterval(statusTimer)
+    statusTimer = null
+  }
+  if (isUnmounted) return
   statusTimer = setInterval(noOverlap(fetchRunStatus), 2000)
 }
 
 const startDetailPolling = () => {
+  if (detailTimer) {
+    clearInterval(detailTimer)
+    detailTimer = null
+  }
+  if (isUnmounted) return
   detailTimer = setInterval(noOverlap(fetchRunStatusDetail), 3000)
 }
 
 const startEconomyPolling = () => {
+  if (economyTimer) {
+    clearInterval(economyTimer)
+    economyTimer = null
+  }
+  if (isUnmounted) return
   const poll = noOverlap(loadEconomy)
   poll()
   economyTimer = setInterval(poll, 5000)
@@ -1012,10 +1069,11 @@ const prevTwitterRound = ref(0)
 const prevRedditRound = ref(0)
 
 const fetchRunStatus = async () => {
-  if (!props.simulationId) return
+  if (isUnmounted || !props.simulationId) return
 
   try {
     const res = await getRunStatus(props.simulationId)
+    if (isUnmounted) return
 
     if (res?.success && res.data) {
       const data = res.data
@@ -1058,23 +1116,25 @@ const fetchRunStatus = async () => {
 }
 
 const loadEconomy = async () => {
-  if (!props.simulationId || !props.economySettings?.enabled) return
+  if (isUnmounted || !props.simulationId || !isEconomyEnabled.value) return
   try {
     const [summaryRes, eventsRes] = await Promise.all([
       getEconomySummary(props.simulationId),
       getEconomyEvents(props.simulationId, { limit: 8 })
     ])
-    if (summaryRes.success && summaryRes.data) economySummary.value = summaryRes.data
-    if (eventsRes.success && eventsRes.data) economyEvents.value = eventsRes.data.events || []
+    if (isUnmounted) return
+    if (summaryRes?.success && summaryRes.data) economySummary.value = summaryRes.data
+    if (eventsRes?.success && eventsRes.data) economyEvents.value = eventsRes.data.events || []
   } catch (err) {
     if (err?.response?.status !== 404) console.warn('Failed to fetch economic twin:', err)
   }
 }
 
 const loadDiagnostics = async () => {
-  if (!props.simulationId) return
+  if (isUnmounted || !props.simulationId) return
   try {
     const res = await getRunDiagnostics(props.simulationId)
+    if (isUnmounted) return
     if (res?.success && res.data) {
       diagnostics.value = res.data
       const quality = res.data.quality_report || {}
@@ -1113,10 +1173,11 @@ const checkPlatformsCompleted = (data) => {
 }
 
 const fetchRunStatusDetail = async () => {
-  if (!props.simulationId) return
+  if (isUnmounted || !props.simulationId) return
 
   try {
     const res = await getRunStatusDetail(props.simulationId)
+    if (isUnmounted) return
 
     if (res?.success && res.data) {
       // Use all_actions to get complete action list
@@ -1211,6 +1272,7 @@ const handleNextStep = async () => {
   }
 
   isGeneratingReport.value = true
+  startError.value = null
   addLog('Starting report generation...')
 
   try {
@@ -1220,6 +1282,7 @@ const handleNextStep = async () => {
       strict_antirepetition: true,
       evidence_only: evidenceOnly.value
     })
+    if (isUnmounted) return
 
     if (res?.success && res.data) {
       const reportId = res.data.report_id
@@ -1228,14 +1291,64 @@ const handleNextStep = async () => {
       // Navigate to report page
       router.push({ name: 'Report', params: { reportId } })
     } else {
-      addLog(`✗ Failed to start report generation: ${res.error || 'Unknown error'}`)
+      const errMsg = res?.error || 'Failed to start report generation'
+      startError.value = errMsg
+      addLog(`✗ Failed to start report generation: ${errMsg}`)
       isGeneratingReport.value = false
     }
   } catch (err) {
-    addLog(`✗ Report generation exception: ${err.message}`)
+    if (isUnmounted) return
+    const errMsg = err?.response?.data?.error || err?.message || 'Failed to start report generation'
+    startError.value = errMsg
+    addLog(`✗ Report generation exception: ${errMsg}`)
     isGeneratingReport.value = false
   }
 }
+
+const recoverEnsembleState = async () => {
+  if (isUnmounted || !props.simulationId || typeof getEnsembleStatus !== 'function') return
+  try {
+    const ensRes = await getEnsembleStatus({ simulation_id: props.simulationId })
+    if (isUnmounted || !ensRes?.success || !ensRes.data) return
+    const ensData = ensRes.data
+    if (ensData.status === 'completed') {
+      const agg = ensData.ensemble || ensData.result?.ensemble || null
+      if (agg) {
+        ensemble.value = {
+          active: false,
+          done: true,
+          taskId: ensData.task_id || null,
+          progress: 100,
+          message: ensData.message || `Loaded ${agg.completed_runs ?? agg.runs}/${agg.runs} ensemble runs.`,
+          result: agg
+        }
+      }
+    } else if (['pending', 'processing', 'running'].includes(ensData.status) && ensData.task_id) {
+      ensemble.value = {
+        active: true,
+        done: false,
+        taskId: ensData.task_id,
+        progress: ensData.progress || 0,
+        message: ensData.message || 'Resumed ensemble monitoring…',
+        result: null
+      }
+      phase.value = 1
+      emit('update-status', 'processing')
+      startEnsemblePolling()
+    }
+  } catch {
+    // Non-fatal: ensemble recovery is best-effort
+  }
+}
+
+watch(() => props.economySettings?.enabled, (enabled) => {
+  if (!enabled || isUnmounted) return
+  if (phase.value === 1 && !economyTimer) {
+    startEconomyPolling()
+  } else if (phase.value === 2 && !economySummary.value) {
+    loadEconomy()
+  }
+})
 
 // Scroll log to bottom
 const logContent = ref(null)
@@ -1251,27 +1364,37 @@ onMounted(async () => {
   addLog('Step3 Simulation initialization')
   if (props.simulationId) {
     try {
-      effectiveConfig.value = (await getSimulationConfig(props.simulationId)).data
+      const cfgRes = await getSimulationConfig(props.simulationId)
+      if (isUnmounted) return
+      effectiveConfig.value = cfgRes?.data || null
       const response = await getRunStatus(props.simulationId)
-      if (response.success && response.data) {
+      if (isUnmounted) return
+      if (response?.success && response.data) {
         runStatus.value = response.data
         emit('update-status', response.data.runner_status || 'idle')
         await fetchRunStatusDetail()
+        if (isUnmounted) return
         if (['running', 'starting', 'stopping'].includes(response.data.runner_status)) {
           phase.value = 1
           startStatusPolling()
           startDetailPolling()
+          if (isEconomyEnabled.value) startEconomyPolling()
         } else if (['completed', 'stopped', 'failed'].includes(response.data.runner_status)) {
           phase.value = 2
           loadDiagnostics()
+          if (isEconomyEnabled.value) loadEconomy()
           emit('update-status', response.data.runner_status)
         }
       }
-    } catch (err) { startError.value = err.message }
+      await recoverEnsembleState()
+    } catch (err) {
+      if (!isUnmounted) startError.value = err.message
+    }
   }
 })
 
 onUnmounted(() => {
+  isUnmounted = true
   stopPolling()
   stopEnsemblePolling()
 })
@@ -1296,11 +1419,13 @@ onUnmounted(() => {
   background: #FFF;
   padding: 12px 24px;
   display: flex;
+  flex-wrap: wrap;
   justify-content: space-between;
   align-items: center;
+  gap: 10px 14px;
   border-bottom: 1px solid #EAEAEA;
   z-index: 10;
-  height: 64px;
+  min-height: 64px;
 }
 
 .status-group {
@@ -1478,6 +1603,16 @@ onUnmounted(() => {
   background: #333;
 }
 
+.action-btn.secondary {
+  background: #FFF;
+  color: #111827;
+  border: 1px solid #D1D5DB;
+}
+
+.action-btn.secondary:hover:not(:disabled) {
+  background: #F3F4F6;
+}
+
 .action-btn:disabled {
   opacity: 0.3;
   cursor: not-allowed;
@@ -1485,6 +1620,7 @@ onUnmounted(() => {
 
 .action-controls {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 10px;
 }

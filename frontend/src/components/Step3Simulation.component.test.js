@@ -3,10 +3,24 @@ import { mount, flushPromises } from '@vue/test-utils'
 import { afterEach, expect, it, vi } from 'vitest'
 import Step3Simulation from './Step3Simulation.vue'
 import SimulationRunView from '../views/SimulationRunView.vue'
-import { runEnsemble, startSimulation, stopSimulation, getRunStatus, getSimulationConfig, getRunStatusDetail, getRunDiagnostics, getDiagnosticsExportUrl } from '../api/simulation'
+import {
+  runEnsemble,
+  startSimulation,
+  stopSimulation,
+  getRunStatus,
+  getSimulationConfig,
+  getRunStatusDetail,
+  getRunDiagnostics,
+  getDiagnosticsExportUrl,
+  getEconomySummary,
+  getEconomyEvents,
+  getEnsembleStatus,
+  getSimulation
+} from '../api/simulation'
 
 const mockPush = vi.fn()
-vi.mock('vue-router', () => ({ useRoute:()=>({params:{simulationId:'sim_test'},query:{}}),useRouter: () => ({ push: mockPush }) }))
+let mockRoute = { params: { simulationId: 'sim_test' }, query: {} }
+vi.mock('vue-router', () => ({ useRoute: () => mockRoute, useRouter: () => ({ push: mockPush }) }))
 vi.mock('../api/graph',()=>({getProject:vi.fn(),getGraphData:vi.fn()}))
 vi.mock('../api/report', () => ({ generateReport: vi.fn() }))
 vi.mock('../api/simulation', () => ({
@@ -29,6 +43,7 @@ afterEach(() => {
   wrapper?.unmount()
   vi.useRealTimers()
   vi.clearAllMocks()
+  mockRoute = { params: { simulationId: 'sim_test' }, query: {} }
 })
 
 it('retains detail accounting when a basic terminal poll omits the fields', async () => {
@@ -136,7 +151,11 @@ it('shows a usable Stop control and preserves the stopped state', async () => {
   expect(wrapper.emitted('update-status').flat()).toContain('stopped')
 })
 
-it('passes the selected round cap and economic settings when running an ensemble', async () => {
+it('passes the selected round cap, platform, memory mode, and economic settings when running an ensemble', async () => {
+  getSimulationConfig.mockResolvedValueOnce({
+    success: true,
+    data: { prediction_settings: { platform: 'twitter', memory_mode: 'practical', seed: 42 } }
+  })
   getRunStatus.mockResolvedValueOnce({success:true,data:{runner_status:'completed'}})
   wrapper = mount(Step3Simulation, {
     props: {
@@ -154,9 +173,30 @@ it('passes the selected round cap and economic settings when running an ensemble
     simulation_id: 'sim_test',
     runs: 3,
     max_rounds: 17,
+    platform: 'twitter',
+    memory_mode: 'practical',
     economy: { enabled: true, initial_balance_cents: 2500, currency: 'CAD', max_decisions_per_tick: 8 },
     enable_graph_memory_update: true
   })
+})
+
+it('disables graph memory update in doRunEnsemble when selected memory_mode is off', async () => {
+  getSimulationConfig.mockResolvedValueOnce({
+    success: true,
+    data: { prediction_settings: { platform: 'reddit', memory_mode: 'off', seed: 42 } }
+  })
+  getRunStatus.mockResolvedValueOnce({ success: true, data: { runner_status: 'completed' } })
+  wrapper = mount(Step3Simulation, {
+    props: { simulationId: 'sim_test', ensembleRuns: 3, runtimeMode: 'realistic' }
+  })
+  await flushPromises()
+  await wrapper.get('button.ensemble').trigger('click')
+  await flushPromises()
+  expect(runEnsemble).toHaveBeenCalledWith(expect.objectContaining({
+    platform: 'reddit',
+    memory_mode: 'off',
+    enable_graph_memory_update: false
+  }))
 })
 
 it('does not offer an ensemble before the first simulation completes', async () => {
@@ -346,4 +386,104 @@ it('forwards runtime_mode in the startSimulation payload', async () => {
     platform: 'twitter',
     runtime_mode: 'realistic'
   }))
+})
+
+it('shows Re-run simulation when completed (with force: true) and Back to Step 2 Setup button', async () => {
+  getRunStatus.mockResolvedValueOnce({ success: true, data: { runner_status: 'completed' } })
+  startSimulation.mockResolvedValueOnce({ success: true, data: { runner_status: 'running', force_restarted: true } })
+  wrapper = mount(Step3Simulation, { props: { simulationId: 'sim_test' } })
+  await flushPromises()
+
+  await wrapper.get('button.back-step2').trigger('click')
+  expect(wrapper.emitted('go-back')).toHaveLength(1)
+
+  await wrapper.get('button.rerun').trigger('click')
+  await flushPromises()
+  expect(startSimulation).toHaveBeenCalledWith(expect.objectContaining({
+    simulation_id: 'sim_test',
+    force: true
+  }))
+})
+
+it('loads economy summary on mount when enabled via config and recovers persisted ensemble status', async () => {
+  getSimulationConfig.mockResolvedValueOnce({
+    success: true,
+    data: {
+      prediction_settings: { platform: 'twitter', memory_mode: 'practical' },
+      economy: { enabled: true, initial_balance_cents: 50000, currency: 'USD', max_decisions_per_tick: 20 }
+    }
+  })
+  getRunStatus.mockResolvedValueOnce({ success: true, data: { runner_status: 'completed' } })
+  getEconomySummary.mockResolvedValueOnce({
+    success: true,
+    data: { status: 'completed', latest_metrics: { total_supply_cents: 50000, employed_count: 2, open_jobs: 1, trade_volume_cents: 1200, gini: '0.100' }, settings: { currency: 'USD' } }
+  })
+  getEconomyEvents.mockResolvedValueOnce({ success: true, data: { events: [] } })
+  getEnsembleStatus.mockResolvedValueOnce({
+    success: true,
+    data: { status: 'completed', ensemble: { runs: 5, completed_runs: 5, mean_net: 0.25, std_net: 0.08, total_actions: 40 } }
+  })
+
+  wrapper = mount(Step3Simulation, { props: { simulationId: 'sim_test', ensembleRuns: 5 } })
+  await flushPromises()
+
+  expect(getEconomySummary).toHaveBeenCalledWith('sim_test')
+  expect(getEnsembleStatus).toHaveBeenCalledWith({ simulation_id: 'sim_test' })
+  expect(wrapper.text()).toContain('Economic Twin')
+  expect(wrapper.text()).toContain('5/5')
+  expect(wrapper.text()).toContain('Re-run ensemble')
+})
+
+it('surfaces generateReport errors in startError near the action buttons', async () => {
+  getRunStatus.mockResolvedValueOnce({ success: true, data: { runner_status: 'completed' } })
+  generateReport.mockResolvedValueOnce({ success: false, error: 'workflow_allowance_exhausted' })
+  wrapper = mount(Step3Simulation, { props: { simulationId: 'sim_test' } })
+  await flushPromises()
+
+  const reportBtn = wrapper.findAll('button').find(b => b.attributes('aria-describedby') === 'simulation-next-help')
+  await reportBtn.trigger('click')
+  await flushPromises()
+
+  expect(wrapper.get('[role="alert"].start-error').text()).toContain('workflow_allowance_exhausted')
+})
+
+it('hydrates runtimeMode, maxRounds, and economySettings from simulation config in SimulationRunView when omitted from query', async () => {
+  getSimulation.mockResolvedValueOnce({ success: true, data: { simulation_id: 'sim_fork_1' } })
+  getSimulationConfig.mockResolvedValueOnce({
+    success: true,
+    data: {
+      runtime_mode: 'fast',
+      max_rounds: 12,
+      time_config: { minutes_per_round: 15 },
+      economy: { enabled: true, initial_balance_cents: 75000, currency: 'EUR', max_decisions_per_tick: 15 }
+    }
+  })
+  mockRoute = { params: { simulationId: 'sim_fork_1' }, query: {} }
+  wrapper = mount(SimulationRunView, { global: { stubs: { GraphPanel: true, Step3Simulation: true } } })
+  await flushPromises()
+
+  const step3 = wrapper.getComponent({ name: 'Step3Simulation' })
+  expect(step3.props('runtimeMode')).toBe('fast')
+  expect(step3.props('maxRounds')).toBe(12)
+  expect(step3.props('economySettings')).toEqual({
+    enabled: true,
+    initial_balance_cents: 75000,
+    currency: 'EUR',
+    max_decisions_per_tick: 15
+  })
+})
+
+it('does not leak Step3 polling intervals if unmounted before onMounted resolves', async () => {
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+  let resolveConfig
+  getSimulationConfig.mockReturnValueOnce(new Promise(resolve => { resolveConfig = resolve }))
+  wrapper = mount(Step3Simulation, { props: { simulationId: 'sim_unmount' } })
+  wrapper.unmount()
+
+  resolveConfig({ success: true, data: { prediction_settings: { platform: 'twitter' } } })
+  await flushPromises()
+  await vi.advanceTimersByTimeAsync(10000)
+  await flushPromises()
+
+  expect(getRunStatus).not.toHaveBeenCalled()
 })

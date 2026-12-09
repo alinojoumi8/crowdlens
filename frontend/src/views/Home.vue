@@ -129,7 +129,7 @@
             <div :style="s.consoleSection">
               <div class="console-header" :style="s.consoleHeader">
                 <span>1 / Upload documents</span>
-                <span>Supported: PDF, MD, TXT</span>
+                <span>Supported: PDF, MD, MARKDOWN, TXT</span>
               </div>
               <div
                 class="upload-zone"
@@ -139,7 +139,7 @@
                 @drop.prevent="handleDrop"
                 @click="triggerFileInput"
               >
-                <input ref="fileInput" type="file" multiple accept=".pdf,.md,.txt" @change="handleFileSelect" style="display: none" :disabled="loading" />
+                <input ref="fileInput" type="file" multiple accept=".pdf,.md,.markdown,.txt" @change="handleFileSelect" style="display: none" :disabled="loading" />
                 <div v-if="files.length === 0" :style="s.uploadPlaceholder">
                   <div :style="s.uploadIcon">↑</div>
                   <div :style="s.uploadTitle">Drag & drop files here</div>
@@ -183,6 +183,7 @@
             <div :style="s.btnSection">
               <h2 class="setup-heading">3 / Authorize and start</h2>
               <WorkflowControls authorize :input-description="authorizationInput" :input-fingerprint="inputFingerprint" @authorized="workflowId = $event" />
+              <p v-if="error" class="setup-error" role="alert" :style="{ color: '#B91C1C', fontSize: '0.85rem', margin: '8px 0' }">{{ error }}</p>
               <p id="start-help" class="setup-help" role="status">{{ startHelp }}</p>
               <button class="start-scenario" aria-describedby="start-help" :style="s.startEngineBtn" @click="startSimulation" :disabled="!canSubmit || loading">
                 <span v-if="!loading">Explore Scenario</span>
@@ -317,7 +318,10 @@ watch([files, () => formData.value.simulationRequirement, parsedUrls], async () 
   workflowId.value = null; inputFingerprint.value = ''
   try {
     const value = await workflowInputFingerprint(files.value, formData.value.simulationRequirement, parsedUrls.value)
-    if (token === inputGeneration) inputFingerprint.value = value
+    if (token === inputGeneration) {
+      inputFingerprint.value = value
+      if (error.value.startsWith('Could not fingerprint')) error.value = ''
+    }
   } catch (exc) { if (token === inputGeneration) error.value = 'Could not fingerprint this input: ' + exc.message }
 }, { deep:true })
 
@@ -340,8 +344,13 @@ const handleDragLeave = (e) => { isDragOver.value = false }
 const handleDrop = (e) => { isDragOver.value = false; addFiles(Array.from(e.dataTransfer.files)) }
 
 const addFiles = (newFiles) => {
-  const allowed = ['.pdf', '.md', '.txt']
+  const allowed = ['.pdf', '.md', '.markdown', '.txt']
   const valid = newFiles.filter(f => allowed.some(ext => f.name.toLowerCase().endsWith(ext)))
+  if (valid.length < newFiles.length) {
+    error.value = 'Some files were skipped. Supported formats: PDF, MD, MARKDOWN, TXT.'
+  } else {
+    error.value = ''
+  }
   files.value = [...files.value, ...valid]
 }
 

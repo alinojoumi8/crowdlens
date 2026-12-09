@@ -188,4 +188,75 @@ describe('Phase 4 Outcome Calibration & Ledger Views', () => {
     expect(wrapper.find('svg.reliability-svg polyline').exists()).toBe(true)
     wrapper.unmount()
   })
+
+  it('ignores empty evidence-only prediction snapshots and styles graph_completed, failed, and ontology_generated statuses', async () => {
+    getCase.mockResolvedValue({
+      success: true,
+      data: {
+        case_id: 'case_empty_snaps',
+        name: 'Evidence-Only Case',
+        simulation_requirement: 'Review evidence without probabilities.',
+        versions: [
+          {
+            version_id: 'ver_1',
+            version_number: 1,
+            project_id: 'proj_1',
+            status: 'graph_completed',
+            created_at: '2026-12-01T10:00:00Z',
+            prediction_snapshots: [{ _meta: { probabilities: [] } }],
+          },
+          {
+            version_id: 'ver_2',
+            version_number: 2,
+            project_id: 'proj_2',
+            status: 'failed',
+            created_at: '2026-12-02T10:00:00Z',
+            prediction_snapshots: [{ confidence: null, point_estimate: null }],
+          },
+          {
+            version_id: 'ver_3',
+            version_number: 3,
+            project_id: 'proj_3',
+            status: 'ontology_generated',
+            created_at: '2026-12-03T10:00:00Z',
+            prediction_snapshots: [],
+          },
+        ],
+        outcomes: [],
+      },
+    })
+    getCaseCalibration.mockResolvedValue({ success: true, data: { summary: null, outcomes: [] } })
+
+    const wrapper = mount(CaseDetailView, {
+      props: { caseId: 'case_empty_snaps' },
+      global: { stubs: { WorkflowControls: true } },
+    })
+    await flushPromises()
+
+    expect(wrapper.find('.version-prediction').exists()).toBe(false)
+    expect(wrapper.text()).not.toContain('— confidence')
+    expect(wrapper.text()).not.toContain('Compare versions')
+    const statuses = wrapper.findAll('.version-status')
+    expect(statuses[0].classes()).toContain('ready')
+    expect(statuses[1].classes()).toContain('failed')
+    expect(statuses[2].classes()).toContain('pending')
+    wrapper.unmount()
+
+    listCases.mockResolvedValue({
+      success: true,
+      data: [
+        { case_id: 'c1', name: 'Graph Done', versions: [{}], latest_version: { status: 'graph_completed' } },
+        { case_id: 'c2', name: 'Failed Run', versions: [{}], latest_version: { status: 'failed' } },
+        { case_id: 'c3', name: 'Ontology', versions: [{}], latest_version: { status: 'ontology_generated' } },
+      ],
+    })
+    getCalibrationLedger.mockResolvedValue({ success: false })
+    const casesWrapper = mount(CasesView)
+    await flushPromises()
+    const caseStatuses = casesWrapper.findAll('.case-status')
+    expect(caseStatuses[0].classes()).toContain('ready')
+    expect(caseStatuses[1].classes()).toContain('failed')
+    expect(caseStatuses[2].classes()).toContain('pending')
+    casesWrapper.unmount()
+  })
 })
