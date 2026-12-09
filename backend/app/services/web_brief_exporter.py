@@ -195,25 +195,43 @@ def _extract_evidence(report: Report) -> List[Dict[str, Any]]:
     grounding = report.source_grounding if isinstance(report.source_grounding, dict) else {}
     revision = report.revision if isinstance(report.revision, dict) else {}
     raw_items: List[Dict[str, Any]] = []
-    for key in ("source_excerpts", "excerpts", "sources", "documents"):
+    for key in (
+        "original_sources",
+        "authority_sources",
+        "source_excerpts",
+        "excerpts",
+        "sources",
+        "documents",
+    ):
         val = grounding.get(key)
         if isinstance(val, list):
             raw_items.extend(item for item in val if isinstance(item, dict))
     for item in (revision.get("summary_sources") or []):
-        if isinstance(item, dict):
+        if not isinstance(item, dict):
+            continue
+        nested_sources = item.get("sources")
+        if isinstance(nested_sources, list):
+            raw_items.extend(src for src in nested_sources if isinstance(src, dict))
+        elif "sources" not in item:
             raw_items.append(item)
 
     evidence: List[Dict[str, Any]] = []
     seen = set()
     for item in raw_items:
-        excerpt = _safe_str(item.get("excerpt") or item.get("text") or item.get("quote") or "", 4000).strip()
+        excerpt = _safe_str(
+            item.get("excerpt") or item.get("window") or item.get("text") or item.get("quote") or "",
+            4000,
+        ).strip()
         if not excerpt:
             continue
         source_hash = _safe_str(
             item.get("source_hash") or hashlib.sha256(excerpt.encode("utf-8")).hexdigest(),
             128,
         )
-        filename = _safe_basename(item.get("filename") or item.get("source_filename") or item.get("document_name"))
+        filename = (
+            _safe_basename(item.get("filename") or item.get("source_filename") or item.get("document_name"))
+            or (_safe_str(item.get("citation"), 200).strip() or None)
+        )
         locator = item.get("locator") if isinstance(item.get("locator"), dict) else {}
         page = locator.get("page", item.get("page"))
         chunk_index = locator.get("chunk_index", item.get("chunk_index"))
@@ -251,7 +269,18 @@ def _extract_activity(report: Report) -> Tuple[Dict[str, Any], List[Dict[str, An
     for row in (sim_act.get("actions") or [])[:MAX_ACTIONS]:
         if not isinstance(row, dict):
             continue
-        content = _safe_str(row.get("content") or row.get("text") or row.get("summary") or "", 1200).strip()
+        action_args = row.get("action_args") if isinstance(row.get("action_args"), dict) else {}
+        content = _safe_str(
+            action_args.get("quote_content")
+            or action_args.get("content")
+            or action_args.get("text")
+            or action_args.get("comment")
+            or row.get("content")
+            or row.get("text")
+            or row.get("summary")
+            or "",
+            1200,
+        ).strip()
         actions.append({
             "reference": _safe_str(row.get("reference") or "", 120),
             "agent_name": _safe_str(row.get("agent_name") or row.get("username") or "Participant", 120),

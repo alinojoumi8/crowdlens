@@ -180,9 +180,11 @@ def test_worker_timeout_kills_descendant_process(tmp_path, monkeypatch):
 
 
 def test_upload_stream_limit_removes_rejected_original(tmp_path, monkeypatch):
+    from app.config import Config
     from app.models.project import ProjectManager
     from app.utils import ingestion_limits
     from werkzeug.datastructures import FileStorage
+    monkeypatch.setattr(Config, 'UPLOAD_FOLDER', str(tmp_path))
     monkeypatch.setattr(ProjectManager, '_repository', None)
     monkeypatch.setattr(ProjectManager, 'PROJECTS_DIR', str(tmp_path / 'projects'))
     monkeypatch.setattr(ingestion_limits, 'MAX_FILE_BYTES', 8)
@@ -195,11 +197,15 @@ def test_upload_stream_limit_removes_rejected_original(tmp_path, monkeypatch):
 @pytest.mark.parametrize('existing_case', [False, True])
 def test_upload_endpoint_rejects_mixed_batch_without_model_or_version(tmp_path, monkeypatch, existing_case):
     from flask import Flask
+    from app.config import Config
     from app.api import graph_bp
     from app.models.project import ProjectManager
     from app.models.case import CaseManager
     from app.api import graph
+    monkeypatch.setattr(Config, 'UPLOAD_FOLDER', str(tmp_path))
+    monkeypatch.setattr(Config, 'CONTROL_DB_PATH', str(tmp_path / 'crowdlens.db'))
     monkeypatch.setattr(ProjectManager, '_repository', None)
+    monkeypatch.setattr(CaseManager, '_repository', None)
     monkeypatch.setattr(ProjectManager, 'PROJECTS_DIR', str(tmp_path / 'projects'))
     monkeypatch.setattr(CaseManager, 'CASES_DIR', str(tmp_path / 'cases'))
     calls = []

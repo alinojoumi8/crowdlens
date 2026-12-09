@@ -7,6 +7,7 @@ import copy
 import os
 import hashlib
 import json
+import math
 import re
 import traceback
 import threading
@@ -79,7 +80,30 @@ def _record_case_snapshot(report):
     Best-effort: a storage error here must never fail an otherwise-successful report.
     """
     try:
-        if not report or not getattr(report, "forecast", None):
+        if not report or getattr(report, "evidence_only", False):
+            return
+        forecast = getattr(report, "forecast", None)
+        if not isinstance(forecast, dict) or not forecast:
+            return
+        if forecast.get("status") == "unavailable":
+            return
+        raw_probs = forecast.get("probabilities")
+        has_probs = isinstance(raw_probs, list) and any(
+            isinstance(row, dict)
+            and str(row.get("outcome") or "").strip()
+            and isinstance(row.get("probability"), (int, float))
+            and not isinstance(row.get("probability"), bool)
+            and math.isfinite(float(row.get("probability")))
+            for row in raw_probs
+        )
+        numeric = forecast.get("numeric") if isinstance(forecast.get("numeric"), dict) else {}
+        pe = numeric.get("point_estimate")
+        has_numeric = (
+            isinstance(pe, (int, float))
+            and not isinstance(pe, bool)
+            and math.isfinite(float(pe))
+        )
+        if not has_probs and not has_numeric:
             return
         state = SimulationManager().get_simulation(report.simulation_id)
         if not state or not getattr(state, "project_id", None):
@@ -89,7 +113,7 @@ def _record_case_snapshot(report):
             return
         from ..models.case import CaseManager, build_prediction_snapshot
         snapshot = build_prediction_snapshot(
-            report.forecast,
+            forecast,
             report_id=report.report_id,
             simulation_id=report.simulation_id,
         )
@@ -245,7 +269,23 @@ def generate_report():
 
         embedding_status = storage.get_embedding_status(graph_id)
         allow_degraded = _json_bool(data.get("allow_degraded"), False)
-        if not embedding_status.get("safe_to_report") and not allow_degraded:
+        project_build_settings = getattr(project, "graph_build_settings", None)
+        if not isinstance(project_build_settings, dict):
+            project_build_settings = {}
+        keyword_only_graph = (
+            embedding_status.get("mode") == "keyword_only"
+            or embedding_status.get("provider") == "none"
+            or project_build_settings.get("embedding_mode") == "keyword_only"
+        )
+        total_graph_items = int(embedding_status.get("node_count") or 0) + int(
+            embedding_status.get("relationship_count") or 0
+        )
+        safe_to_report = bool(embedding_status.get("safe_to_report")) or (
+            keyword_only_graph
+            and bool(embedding_status.get("compatible", True))
+            and total_graph_items > 0
+        )
+        if not safe_to_report and not allow_degraded:
             return jsonify({
                 "success": False,
                 "error": "Graph is not ready for semantic report generation. Rebuild or re-embed the graph first.",

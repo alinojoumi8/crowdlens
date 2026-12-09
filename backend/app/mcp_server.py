@@ -23,7 +23,13 @@ import os
 import sys
 from typing import Any, BinaryIO, Dict, List, Optional, Tuple
 
-from .cli import _route_logs_to_stderr, load_local_sources, run_headless_audit, run_headless_claim_audit
+from .cli import (
+    _route_logs_to_stderr,
+    load_local_sources,
+    load_workspace_calibration_ledger,
+    run_headless_audit,
+    run_headless_claim_audit,
+)
 from .models.case import CaseManager
 from .services.arena_engine import SUPPORTED_ARENA_TYPES
 from .services.benchmark_packs import (
@@ -247,17 +253,7 @@ def execute_tool(name: str, arguments: Optional[Dict[str, Any]]) -> Dict[str, An
         return run_benchmark_pack(pack_id)
 
     if name == "crowdlens_calibration_ledger":
-        uploads_dir = args.get("uploads_dir")
-        saved_cases_dir = CaseManager.CASES_DIR
-        saved_repo = CaseManager._repository
-        try:
-            if uploads_dir:
-                CaseManager.CASES_DIR = os.path.join(os.path.abspath(str(uploads_dir)), "cases")
-                CaseManager.configure_repository(None)
-            return get_workspace_calibration_ledger()
-        finally:
-            CaseManager.CASES_DIR = saved_cases_dir
-            CaseManager.configure_repository(saved_repo)
+        return load_workspace_calibration_ledger(args.get("uploads_dir"))
 
     raise KeyError(f"Unknown tool: {name}")
 
