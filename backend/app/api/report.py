@@ -189,7 +189,9 @@ def generate_report():
                 or (simulation_config.get("prediction_settings") or {}).get("report_mode")
                 or infer_report_mode_from_forecast(forecast_settings.forecast_mode)
             )
-        default_disable_interviews = bool(evidence_only and not simulation_config)
+        default_disable_interviews = bool(
+            evidence_only and (not simulation_config or simulation_config.get("_unprepared_shell"))
+        )
         disable_interviews = _json_bool(data.get("disable_interviews"), default_disable_interviews)
 
         request_key = data.get('request_key')

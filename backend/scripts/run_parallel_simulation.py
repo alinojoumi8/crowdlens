@@ -1764,7 +1764,9 @@ async def main():
     
     # Create log manager
     log_manager = SimulationLogManager(simulation_dir)
-    disable_oasis_logging(getattr(log_manager, "_main_logger", None))
+    _configure_oasis_logging = globals().get("disable_oasis_logging")
+    if callable(_configure_oasis_logging):
+        _configure_oasis_logging(getattr(log_manager, "_main_logger", None))
     twitter_logger = log_manager.get_twitter_logger() if not args.reddit_only else None
     reddit_logger = log_manager.get_reddit_logger() if not args.twitter_only else None
     
