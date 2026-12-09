@@ -333,7 +333,22 @@ def _export_case_payload(project: Project) -> Optional[Dict[str, Any]]:
         "created_at": case_obj.created_at,
         "updated_at": case_obj.updated_at,
         "tags": list(case_obj.tags or []),
-        "outcomes": _sanitize_nested(list(case_obj.outcomes or [])),
+        "outcomes": _sanitize_nested(
+            [
+                out for out in (case_obj.outcomes or [])
+                if not matched_version
+                or (
+                    isinstance(out, dict)
+                    and (
+                        out.get("version_id") == matched_version.version_id
+                        or (
+                            not out.get("version_id")
+                            and out.get("version_number") == matched_version.version_number
+                        )
+                    )
+                )
+            ]
+        ),
         "version": _sanitize_nested(matched_version.to_dict()) if matched_version else None,
     }
 
@@ -1018,6 +1033,16 @@ def import_project_bundle(zip_bytes: bytes, storage=None) -> Dict[str, Any]:
                     art_payload["simulation_id"] = new_sim_id
                     art_payload["process_pid"] = None
                     art_payload["process_identity"] = None
+                    raw_runner_status = str(art_payload.get("runner_status") or "").strip().lower()
+                    if raw_runner_status in {"running", "starting", "stopping"}:
+                        art_payload["runner_status"] = "stopped"
+                        art_payload["twitter_running"] = False
+                        art_payload["reddit_running"] = False
+                        if not art_payload.get("error"):
+                            art_payload["error"] = "Interrupted during bundle export"
+                        if state.status in {SimulationStatus.RUNNING, SimulationStatus.PREPARING}:
+                            state.status = SimulationStatus.STOPPED
+                            sim_manager._save_simulation_state(state)
                     try:
                         from ..services.simulation_runner import SimulationRunner
 
@@ -1172,9 +1197,21 @@ def import_project_bundle(zip_bytes: bytes, storage=None) -> Dict[str, Any]:
             if case_data and isinstance(case_data.get("outcomes"), list) and case_data["outcomes"]:
                 case_obj = CaseManager.get_case(created_case_id)
                 if case_obj is not None:
+                    exported_ver_id = (imported_version_payload or {}).get("version_id")
+                    exported_ver_num = (imported_version_payload or {}).get("version_number")
                     remapped_outcomes = []
                     for out in case_data["outcomes"]:
                         if not isinstance(out, dict):
+                            continue
+                        out_ver_id = out.get("version_id")
+                        if exported_ver_id and out_ver_id and out_ver_id != exported_ver_id:
+                            continue
+                        if (
+                            exported_ver_num is not None
+                            and not out_ver_id
+                            and out.get("version_number") is not None
+                            and out.get("version_number") != exported_ver_num
+                        ):
                             continue
                         out_copy = copy.deepcopy(out)
                         out_copy["case_id"] = created_case_id

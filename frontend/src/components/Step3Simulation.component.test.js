@@ -487,3 +487,32 @@ it('does not leak Step3 polling intervals if unmounted before onMounted resolves
 
   expect(getRunStatus).not.toHaveBeenCalled()
 })
+
+it('honors explicitly disabled economySettings even when simulation_config.json previously had economy enabled', async () => {
+  getSimulationConfig.mockResolvedValue({
+    success: true,
+    data: {
+      prediction_settings: { platform: 'twitter', memory_mode: 'practical' },
+      economy: { enabled: true, initial_balance_cents: 50000, currency: 'USD', max_decisions_per_tick: 20 }
+    }
+  })
+  getRunStatus.mockResolvedValueOnce({ success: true, data: { runner_status: 'idle' } })
+  startSimulation.mockResolvedValueOnce({ success: true, data: { runner_status: 'running' } })
+
+  wrapper = mount(Step3Simulation, {
+    props: {
+      simulationId: 'sim_econ_off',
+      economySettings: { enabled: false, initial_balance_cents: 1000000, currency: 'USD', max_decisions_per_tick: 50 }
+    }
+  })
+  await flushPromises()
+  expect(getEconomySummary).not.toHaveBeenCalled()
+
+  await wrapper.get('button.start').trigger('click')
+  await flushPromises()
+  expect(startSimulation).toHaveBeenCalledWith(expect.objectContaining({
+    simulation_id: 'sim_econ_off',
+    economy: expect.objectContaining({ enabled: false })
+  }))
+})
+

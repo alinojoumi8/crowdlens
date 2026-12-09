@@ -178,6 +178,8 @@ def resolve_oasis_llm_config(
         transport = (transport or _infer_transport(provider, raw_base)).lower()
         base_url = _normalise_base_url(raw_base, transport=transport)
 
+    if not api_key and (provider == "ollama" or _is_ollama_url(base_url)):
+        api_key = "ollama"
     if not api_key:
         raise ValueError("Missing API key: set LLM_API_KEY or OPENAI_API_KEY")
 

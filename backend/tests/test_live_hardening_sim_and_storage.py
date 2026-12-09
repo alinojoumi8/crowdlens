@@ -1347,3 +1347,48 @@ def test_get_simulation_reconciles_stale_running_status_against_terminal_run_sta
     assert resp.status_code == 200
     assert resp.get_json()["data"]["status"] == "completed"
 
+
+def test_fast_sim_runner_does_not_overwrite_state_json_on_ownership_lost(tmp_path):
+    """Codex P1: OwnershipLost must propagate without overwriting replacement state.json."""
+    from app.services.task_execution import OwnershipLost
+
+    sim_dir = tmp_path / "sim_own_lost"
+    sim_dir.mkdir()
+    (sim_dir / "state.json").write_text(
+        json.dumps({"simulation_id": "sim_own_lost", "project_id": "p", "graph_id": "g", "status": "ready", "config_generated": True})
+    )
+    (sim_dir / "twitter_profiles.csv").write_text(
+        "user_id,name,username,user_char,description\n0,Alice,alice,Analyst,Bio\n",
+        encoding="utf-8",
+    )
+
+    class OwnershipLosingLLM:
+        def chat_json(self, messages, **kwargs):
+            raise OwnershipLost("lease superseded")
+
+    config = {
+        "simulation_id": "sim_own_lost",
+        "time_config": {"total_simulation_hours": 1, "minutes_per_round": 60, "peak_hours": [9]},
+        "prediction_settings": {"runtime_mode": "fast", "active_agents_per_round": 1, "max_rounds": 1},
+        "agent_configs": [{"agent_id": 0, "entity_name": "Alice", "active_hours": [9]}],
+        "event_config": {"initial_posts": [], "scheduled_events": []},
+    }
+    with pytest.raises(OwnershipLost):
+        run_fast_twitter_simulation(str(sim_dir), config, llm_client=OwnershipLosingLLM(), max_rounds=1)
+    assert json.loads((sim_dir / "state.json").read_text())["status"] == "ready"
+
+
+def test_resolve_oasis_llm_config_supports_keyless_ollama(monkeypatch):
+    """Codex P2: Keyless Ollama must work in OASIS subprocess resolver too."""
+    for var in ("LLM_API_KEY", "OPENAI_API_KEY", "LLM_BOOST_API_KEY", "LLM_TRANSPORT"):
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.setenv("LLM_DEFAULT_PROVIDER", "ollama")
+    monkeypatch.setenv("LLM_BASE_URL", "http://127.0.0.1:11434/v1")
+    monkeypatch.setenv("LLM_MODEL_NAME", "qwen3:8b")
+
+    resolved = resolve_oasis_llm_config({})
+    assert resolved.provider == "ollama"
+    assert resolved.api_key == "ollama"
+    assert resolved.model == "qwen3:8b"
+
+

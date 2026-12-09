@@ -526,7 +526,7 @@ const props = defineProps({
   maxRounds: Number, // Max rounds passed from Step2
   economySettings: {
     type: Object,
-    default: () => ({ ...DEFAULT_ECONOMY_SETTINGS })
+    default: null
   },
   minutesPerRound: {
     type: Number,
@@ -642,17 +642,15 @@ const redditActionsCount = computed(() => {
 
 const runTiming = computed(() => runStatus.value.timing?.run || null)
 const economyMetrics = computed(() => economySummary.value?.latest_metrics || {})
-const isEconomyEnabled = computed(() => Boolean(
-  props.economySettings?.enabled
-  || effectiveConfig.value?.economy?.enabled
-  || effectiveConfig.value?.prediction_settings?.economy?.enabled
-))
 const effectiveEconomyInput = () => {
-  if (props.economySettings?.enabled) return props.economySettings
+  if (props.economySettings !== null && props.economySettings !== undefined) {
+    return props.economySettings
+  }
   return effectiveConfig.value?.economy
     || effectiveConfig.value?.prediction_settings?.economy
-    || props.economySettings
+    || { ...DEFAULT_ECONOMY_SETTINGS }
 }
+const isEconomyEnabled = computed(() => Boolean(effectiveEconomyInput()?.enabled))
 let isUnmounted = false
 
 const formatCurrency = (cents) => {

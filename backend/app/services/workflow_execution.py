@@ -415,7 +415,7 @@ class WorkflowLedger:
                     return False
                 if task_id in task_cache:
                     return task_cache[task_id]
-                row = db.execute('SELECT payload_json FROM tasks WHERE task_id=?', (task_id,)).fetchone()
+                row = db.execute('SELECT payload_json FROM tasks WHERE record_id=?', (task_id,)).fetchone()
                 live = False
                 if row:
                     task = json.loads(row[0])

@@ -1170,3 +1170,60 @@ def test_domain_arenas_fast_track_requirement_fallback_and_distinct_negotiation_
         r = res["parties"]["respondent"]
         assert c["entity_uuid"] != r["entity_uuid"], f"Same party chosen for stances ({s0}, {s1}): {c} vs {r}"
         assert c["name"] != r["name"]
+
+
+def test_bundle_import_normalizes_active_running_status_and_filters_other_version_outcomes(monkeypatch, tmp_path):
+    """Codex P2: Mid-run bundle imports normalize active status to stopped and scope outcomes to the exported version."""
+    _app_a, storage_a, uploads_a = _setup_isolated_app(monkeypatch, tmp_path / "bundle_p2_src")
+    graph_id = storage_a.create_graph("Bundle P2 Graph")
+    storage_a.add_text(graph_id, "Alpha opposes policy.")
+    project = ProjectManager.create_project("Bundle P2 Project")
+    project.graph_id = graph_id
+    project.status = ProjectStatus.GRAPH_COMPLETED
+
+    case = CaseManager.create_case("Multi-Version Case", simulation_requirement="Check versions")
+    v1 = CaseManager.create_version(case.case_id, project_id=project.project_id, graph_id=graph_id)
+    v2 = CaseManager.create_version(case.case_id, project_id="proj_other", graph_id="graph_other")
+    project.case_id = case.case_id
+    project.case_version_id = v1.version_id
+    ProjectManager.save_project(project)
+
+    case_obj = CaseManager.get_case(case.case_id)
+    case_obj.outcomes = [
+        {"outcome_id": "out_v1", "case_id": case.case_id, "version_id": v1.version_id, "version_number": 1, "actual_outcome": "Yes"},
+        {"outcome_id": "out_v2", "case_id": case.case_id, "version_id": v2.version_id, "version_number": 2, "actual_outcome": "No"},
+    ]
+    CaseManager.save_case(case_obj)
+
+    sim_mgr = SimulationManager()
+    sim = sim_mgr.create_simulation(project.project_id, graph_id)
+    sim.status = SimulationStatus.RUNNING
+    sim.config_generated = True
+    sim_mgr._save_simulation_state(sim)
+    sim_dir = Path(sim_mgr._get_simulation_dir(sim.simulation_id))
+    (sim_dir / "simulation_config.json").write_text(json.dumps({"simulation_id": sim.simulation_id, "project_id": project.project_id, "graph_id": graph_id}))
+    (sim_dir / "run_state.json").write_text(json.dumps({
+        "simulation_id": sim.simulation_id,
+        "runner_status": "running",
+        "twitter_running": True,
+        "reddit_running": False,
+        "process_pid": 42424,
+    }))
+
+    bundle_bytes, _manifest = export_project_bundle(project.project_id, storage=storage_a)
+
+    _app_b, storage_b, _uploads_b = _setup_isolated_app(monkeypatch, tmp_path / "bundle_p2_dst")
+    imported = import_project_bundle(bundle_bytes, storage=storage_b)
+    imp_sim_id = imported["simulation_ids"][0]
+    imp_sim_dir = Path(SimulationManager()._get_simulation_dir(imp_sim_id))
+    imp_run = json.loads((imp_sim_dir / "run_state.json").read_text())
+    assert imp_run["runner_status"] == "stopped"
+    assert imp_run["twitter_running"] is False
+    assert imp_run["reddit_running"] is False
+    assert SimulationManager().get_simulation(imp_sim_id).status == SimulationStatus.STOPPED
+
+    imp_case = CaseManager.get_case(imported["case_id"])
+    assert len(imp_case.outcomes) == 1
+    assert imp_case.outcomes[0]["outcome_id"] == "out_v1"
+    assert imp_case.outcomes[0]["version_id"] == imported["case_version_id"]
+

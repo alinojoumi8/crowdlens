@@ -925,3 +925,52 @@ def test_config_load_dotenv_does_not_override_explicit_process_env(tmp_path):
     assert result["graph_backend"] == "sqlite"
     assert result["frontend_dist_dir"] == "/explicit/cli/dist"
     assert result["model"] == "from-dotenv-model"
+
+
+def test_reconcile_abandoned_requests_queries_tasks_by_record_id_primary_key(tmp_path):
+    """Codex P1: ControlDatabase tasks table uses record_id (not task_id) as primary key."""
+    from app.storage.control_db import ControlDatabase
+    from app.services.workflow_execution import WorkflowLedger
+
+    db_path = tmp_path / "upgrade_control.db"
+    ControlDatabase(str(db_path))  # Creates real `tasks(record_id TEXT PRIMARY KEY, payload_json ...)`
+    ledger = WorkflowLedger(str(db_path))
+    wf = ledger.authorize(
+        request_key="rk-legacy-task-id",
+        provider="openai",
+        model="gpt-4o-mini",
+        base_url="https://api.openai.com/v1",
+        input_description="legacy upgrade",
+        max_requests=5,
+        max_seconds=60,
+        confirmed=True,
+    )
+    wid = wf["workflow_id"]
+    now = ledger.clock()
+    # Insert a pre-upgrade unfinished request referencing a dead task with NO owner_process
+    with ledger.transaction() as db:
+        db.execute(
+            "INSERT INTO tasks(record_id, payload_json, created_at, updated_at) VALUES(?,?,?,?)",
+            (
+                "task_dead_legacy",
+                json.dumps({"task_id": "task_dead_legacy", "status": "processing", "execution": {"owner": {"pid": 99999999, "process_start": 1}}}),
+                "2026-01-01T00:00:00Z",
+                "2026-01-01T00:00:00Z",
+            ),
+        )
+        db.execute(
+            "INSERT INTO workflow_requests(request_id, workflow_id, payload) VALUES(?,?,?)",
+            (
+                "req_legacy_1",
+                wid,
+                json.dumps({"request_id": "req_legacy_1", "workflow_id": wid, "epoch": 1, "sequence": 1, "stage": "graph_build", "task_id": "task_dead_legacy", "finished_at": None}),
+            ),
+        )
+        row = json.loads(db.execute("SELECT payload FROM workflows WHERE workflow_id=?", (wid,)).fetchone()[0])
+        row["active_since"] = now - 30.0
+        db.execute("UPDATE workflows SET payload=? WHERE workflow_id=?", (json.dumps(row), wid))
+
+    reconciled = ledger.reconcile_abandoned_requests()
+    assert reconciled == 1
+    assert ledger.status(wid)["active_since"] is None
+

@@ -101,7 +101,7 @@ const currentSimulationId = ref(route.params.simulationId)
 const maxRounds = ref(hasQueryMaxRounds ? parseInt(route.query.maxRounds) : null)
 // Runtime mode ('realistic' default, 'fast' for cheap preview) from query param
 const runtimeMode = ref(route.query.runtimeMode === 'fast' ? 'fast' : 'realistic')
-const economySettings = ref(economySettingsFromQuery(route.query))
+const economySettings = ref(hasQueryEconomy ? economySettingsFromQuery(route.query) : null)
 let isUnmounted = false
 const minutesPerRound = ref(30) // Default 30 minutes per round
 // Number of seeded ensemble runs configured in Step 2 (>1 enables the ensemble action)
@@ -362,7 +362,7 @@ onMounted(() => {
   if (maxRounds.value) {
     addLog(`Custom simulation rounds: ${maxRounds.value}`)
   }
-  addLog(`Economic twin ${economySettings.value.enabled ? 'enabled' : 'disabled'}`)
+  addLog(`Economic twin ${economySettings.value?.enabled ? 'enabled' : 'disabled'}`)
   
   loadSimulationData()
 })

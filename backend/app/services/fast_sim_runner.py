@@ -1011,6 +1011,7 @@ class FastTwitterSimRunner:
                     self.state.runner_status = RunnerStatus.COMPLETED
                     self.state.completed_at = datetime.now().isoformat()
                     self._persist_state()
+                self._check_control_boundaries()
                 _sync_state_json_status(
                     self.simulation_dir,
                     "completed",
@@ -1028,6 +1029,7 @@ class FastTwitterSimRunner:
                         self.state.runner_status = RunnerStatus.STOPPED
                         self.state.completed_at = self.state.completed_at or datetime.now().isoformat()
                         self._persist_state()
+                self._check_control_boundaries()
                 _sync_state_json_status(
                     self.simulation_dir,
                     "stopped",
@@ -1042,7 +1044,13 @@ class FastTwitterSimRunner:
                 "db_path": self.db_path,
                 "actions_log_path": self.actions_log_path,
             }
+        except OwnershipLost:
+            raise
         except Exception as exc:
+            try:
+                self._check_control_boundaries()
+            except OwnershipLost:
+                raise exc
             _sync_state_json_status(
                 self.simulation_dir,
                 "failed",
