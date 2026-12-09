@@ -257,11 +257,90 @@ def infer_report_mode_from_forecast(forecast_mode: str) -> str:
 
 
 def load_simulation_config(simulation_id: str) -> Dict[str, Any]:
-    config_path = os.path.join(Config.OASIS_SIMULATION_DATA_DIR, simulation_id, "simulation_config.json")
-    if not os.path.exists(config_path):
+    if not isinstance(simulation_id, str) or not simulation_id or "/" in simulation_id or "\\" in simulation_id or ".." in simulation_id:
         return {}
-    with open(config_path, "r", encoding="utf-8") as f:
-        return json.load(f)
+    config_path = os.path.join(Config.OASIS_SIMULATION_DATA_DIR, simulation_id, "simulation_config.json")
+    if os.path.exists(config_path):
+        with open(config_path, "r", encoding="utf-8") as f:
+            return json.load(f)
+
+    # Fast-Track unprepared shell fallback: read state.json without ever writing a fake simulation_config.json.
+    from .simulation_manager import SimulationManager
+    from .workspace import require
+
+    config_state_path = os.path.join(Config.OASIS_SIMULATION_DATA_DIR, simulation_id, "state.json")
+    manager_state_path = os.path.join(SimulationManager.SIMULATION_DATA_DIR, simulation_id, "state.json")
+    if not os.path.exists(config_state_path) and not os.path.exists(manager_state_path):
+        return {}
+
+    state = None
+    if os.path.exists(manager_state_path):
+        try:
+            state = SimulationManager().get_simulation(simulation_id)
+        except Exception:
+            state = None
+    if state is None and os.path.exists(config_state_path):
+        require("simulation", simulation_id)
+        try:
+            with open(config_state_path, "r", encoding="utf-8") as f:
+                state = json.load(f)
+        except (OSError, json.JSONDecodeError):
+            return {}
+    if not state:
+        return {}
+
+    project_id = state.get("project_id") if isinstance(state, dict) else getattr(state, "project_id", None)
+    graph_id = state.get("graph_id") if isinstance(state, dict) else getattr(state, "graph_id", None)
+    if not isinstance(project_id, str) or not project_id or not isinstance(graph_id, str) or not graph_id:
+        return {}
+
+    fallback: Dict[str, Any] = {
+        "simulation_id": simulation_id,
+        "project_id": project_id,
+        "graph_id": graph_id,
+        "_unprepared_shell": True,
+    }
+
+    project = None
+    try:
+        from ..models.project import ProjectManager
+        project = ProjectManager.get_project(project_id)
+    except Exception:
+        project = None
+
+    if project is not None:
+        requirement = getattr(project, "simulation_requirement", None)
+        if isinstance(requirement, str) and requirement:
+            fallback["simulation_requirement"] = requirement
+        case_id = getattr(project, "case_id", None)
+        if isinstance(case_id, str) and case_id:
+            case = None
+            try:
+                from ..models.case import CaseManager
+                case = CaseManager.get_case(case_id)
+            except Exception:
+                case = None
+            if case is not None:
+                matches = [
+                    version
+                    for version in getattr(case, "versions", [])
+                    if getattr(version, "project_id", None) == project_id
+                    and getattr(version, "graph_id", None) == graph_id
+                ]
+                if len(matches) == 1:
+                    fallback["case_id"] = case.case_id
+                    fallback["case_version_id"] = matches[0].version_id
+            else:
+                proj_ver = getattr(project, "case_version_id", None)
+                if (
+                    isinstance(proj_ver, str)
+                    and proj_ver
+                    and getattr(project, "graph_id", None) == graph_id
+                ):
+                    fallback["case_id"] = case_id
+                    fallback["case_version_id"] = proj_ver
+
+    return fallback
 
 
 def forecast_settings_from_simulation(simulation_id: str) -> ForecastSettings:

@@ -38,7 +38,20 @@ def endpoint_identity(base_url):
     return hashlib.sha256(value.encode()).hexdigest()
 
 
-from .workspace import require, require_resource, register, current_workspace, child_environment
+from .workspace import require, require_resource, register, current_workspace, child_environment, maintenance
+
+
+def _process_owner(pid=None):
+    from ..utils.process_identity import process_identity
+    identity = process_identity(pid or os.getpid())
+    return f"{identity['pid']}-{identity['start_ticks']}-{identity['boot_id'][:8]}" if identity else None
+
+
+def _owner_alive(owner):
+    if not isinstance(owner, str) or '-' not in owner:
+        return False
+    pid = owner.split('-', 1)[0]
+    return pid.isdigit() and _process_owner(int(pid)) == owner
 
 
 class WorkflowLedger:
@@ -296,7 +309,8 @@ class WorkflowLedger:
                 record['admitted'] += 1
                 ticket = dict(request_id='req_' + uuid.uuid4().hex, workflow_id=wid, epoch=epoch,
                     sequence=record['admitted'], stage=stage, model=model, task_id=task_id,
-                    owner_attempt=owner_attempt, attempt_number=attempt_number, admitted_at=now,
+                    owner_attempt=owner_attempt, owner_process=_process_owner(),
+                    attempt_number=attempt_number, admitted_at=now,
                     finished_at=None, status='in_flight', usage=None, http_status=None)
                 quotas.admit(db, current_workspace(), now, ticket, provider, model, endpoint_identity(base_url))
                 if spend:
@@ -380,6 +394,85 @@ class WorkflowLedger:
                     workflow_dirty = True
             if workflow_dirty:
                 self._save(db, workflow)
+
+    @maintenance
+    def reconcile_abandoned_requests(self):
+        """Close orphaned in_flight requests left by ended processes and settle stuck active_since.
+
+        Conservative: never touches requests owned by a live process or active live task,
+        never refunds admitted counts, and never releases spend reservations.
+        """
+        reconciled = 0
+        now = self.clock()
+        with self.transaction() as db:
+            has_tasks_table = bool(
+                db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='tasks'").fetchone()
+            )
+            task_cache = {}
+
+            def _task_is_live(task_id):
+                if not task_id or not has_tasks_table:
+                    return False
+                if task_id in task_cache:
+                    return task_cache[task_id]
+                row = db.execute('SELECT payload_json FROM tasks WHERE task_id=?', (task_id,)).fetchone()
+                live = False
+                if row:
+                    task = json.loads(row[0])
+                    if task.get('status') in {'pending', 'processing'}:
+                        owner = (task.get('execution') or {}).get('owner') or {}
+                        pid, start = owner.get('pid'), owner.get('process_start')
+                        if pid and start:
+                            from .task_execution import process_start
+                            live = process_start(pid) == start
+                task_cache[task_id] = live
+                return live
+
+            for req_id, _wid, payload in db.execute(
+                'SELECT request_id, workflow_id, payload FROM workflow_requests'
+            ).fetchall():
+                record = json.loads(payload)
+                if record.get('finished_at') is not None:
+                    continue
+                owner_proc = record.get('owner_process')
+                if owner_proc is not None:
+                    if _owner_alive(owner_proc):
+                        continue
+                elif _task_is_live(record.get('task_id')):
+                    continue
+                record.update(
+                    finished_at=now,
+                    status='delivery_or_usage_unknown',
+                    usage=None,
+                    http_status=None,
+                    elapsed_seconds=max(0, now - record.get('admitted_at', now)),
+                )
+                quotas.finish(db, record, None)
+                db.execute(
+                    'UPDATE workflow_requests SET payload=? WHERE request_id=?',
+                    (json.dumps(record), req_id),
+                )
+                reconciled += 1
+
+            for wid, payload in db.execute('SELECT workflow_id, payload FROM workflows').fetchall():
+                workflow = json.loads(payload)
+                if workflow.get('active_since') is None:
+                    continue
+                remaining_in_flight = sum(
+                    1
+                    for (req_payload,) in db.execute(
+                        'SELECT payload FROM workflow_requests WHERE workflow_id=?',
+                        (wid,),
+                    ).fetchall()
+                    if (item := json.loads(req_payload))['finished_at'] is None
+                    and item.get('epoch') == workflow.get('epoch')
+                )
+                if remaining_in_flight == 0:
+                    self._settle_active_span(workflow, now)
+                    if workflow.get('session_deadline_at') is not None:
+                        workflow['deadline_at'] = workflow['session_deadline_at']
+                    self._save(db, workflow)
+        return reconciled
 
     def stop(self, wid):
         with self.transaction() as db:
