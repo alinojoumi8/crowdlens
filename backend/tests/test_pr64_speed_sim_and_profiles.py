@@ -766,7 +766,8 @@ def test_fast_runner_triggers_for_explicit_runtime_mode_or_report_depth_and_star
     assert SimulationRunner._should_use_fast_runner(standard_cfg, "twitter", runtime_mode="fast") is True
     assert SimulationRunner._should_use_no_wait(standard_cfg, runtime_mode="fast") is True
     assert SimulationRunner._should_use_fast_runner(depth_fast_cfg, "twitter") is True
-    assert SimulationRunner._should_use_fast_runner(depth_fast_cfg, "twitter", runtime_mode="realistic") is True
+    assert SimulationRunner._should_use_fast_runner(depth_fast_cfg, "twitter", runtime_mode="realistic") is False
+    assert SimulationRunner._should_use_no_wait(depth_fast_cfg, runtime_mode="realistic") is False
     assert SimulationRunner._should_use_fast_runner(nested_depth_fast_cfg, "twitter") is True
     assert SimulationRunner._should_use_fast_runner(depth_fast_cfg, "parallel", runtime_mode="fast") is False
     assert SimulationRunner._should_use_fast_runner(

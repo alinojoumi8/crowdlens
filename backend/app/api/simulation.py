@@ -3,6 +3,10 @@ Simulation-related API routes
 Step2: Entity reading and filtering, OASIS simulation preparation and execution (fully automated)
 """
 
+import concurrent.futures
+import csv
+from contextvars import copy_context
+from datetime import datetime
 import os
 import json
 import traceback
@@ -361,7 +365,7 @@ def _check_simulation_prepared(simulation_id: str) -> tuple:
         
         # Files may belong to an earlier preparation. Only a published usable
         # state establishes readiness; status inspection never promotes it.
-        prepared_statuses = ["ready", "running", "completed", "stopped"]
+        prepared_statuses = ["ready", "running", "completed", "stopped", "paused"]
         if status in prepared_statuses and config_generated:
             # Get file statistics
             profiles_file = os.path.join(simulation_dir, "reddit_profiles.json")
@@ -905,6 +909,22 @@ def run_ensemble():
         economy = data.get('economy')
         if economy is not None and not isinstance(economy, dict):
             return jsonify({'success': False, 'error': 'economy must be an object'}), 400
+        sim_config = EnsembleRunner._load_config(simulation_id) or {}
+        pred_cfg = sim_config.get('prediction_settings') or {}
+        platform = (
+            data.get('platform')
+            or pred_cfg.get('platform')
+            or sim_config.get('platform')
+            or 'parallel'
+        )
+        if platform not in ('twitter', 'reddit', 'parallel'):
+            return jsonify({'success': False, 'error': 'Invalid platform'}), 400
+        memory_mode = (
+            data.get('memory_mode')
+            or sim_config.get('memory_mode')
+            or pred_cfg.get('memory_mode')
+            or 'practical'
+        )
         storage = None
         if data.get('enable_graph_memory_update', True):
             storage = current_app.extensions.get('neo4j_storage')
@@ -929,6 +949,8 @@ def run_ensemble():
                     simulation_id,
                     runs=runs,
                     max_rounds=max_rounds,
+                    platform=platform,
+                    memory_mode=memory_mode,
                     economy=economy,
                     storage=storage,
                     progress_callback=progress,
@@ -946,6 +968,8 @@ def run_ensemble():
                 "simulation_id": simulation_id,
                 "task_id": task_id,
                 "runs": runs,
+                "platform": platform,
+                "memory_mode": memory_mode,
                 "message": "Ensemble started. Poll progress via /api/simulation/run-ensemble/status",
             }
         })
@@ -956,15 +980,15 @@ def run_ensemble():
         return jsonify({"success": False, "error": str(e), "traceback": traceback.format_exc()}), 500
 
 
-@simulation_bp.route('/run-ensemble/status', methods=['POST'])
+@simulation_bp.route('/run-ensemble/status', methods=['GET', 'POST'])
 def get_ensemble_status():
-    """Query ensemble progress by task_id, or read the latest persisted ensemble_signal
-    by simulation_id."""
+    """Query ensemble progress by task_id, or locate an active task / persisted
+    ensemble_signal by simulation_id."""
     from ..models.task import TaskManager
     try:
-        data = request.get_json() or {}
-        task_id = data.get('task_id')
-        simulation_id = data.get('simulation_id')
+        data = request.get_json(silent=True) or {}
+        task_id = data.get('task_id') or request.args.get('task_id')
+        simulation_id = data.get('simulation_id') or request.args.get('simulation_id')
 
         if task_id:
             task = TaskManager().get_task(task_id)
@@ -973,6 +997,17 @@ def get_ensemble_status():
             return jsonify({"success": True, "data": task.to_dict()})
 
         if simulation_id:
+            tasks = TaskManager().list_tasks(task_type='ensemble_run')
+            active_task = next(
+                (
+                    item for item in tasks
+                    if (item.get('metadata') or {}).get('simulation_id') == simulation_id
+                    and item.get('status') in {'pending', 'processing'}
+                ),
+                None,
+            )
+            if active_task:
+                return jsonify({"success": True, "data": active_task})
             path = os.path.join(Config.OASIS_SIMULATION_DATA_DIR, simulation_id, "ensemble_signal.json")
             if os.path.exists(path):
                 with open(path, "r", encoding="utf-8") as handle:
@@ -1233,10 +1268,17 @@ def get_simulation_history():
         for sim in simulations:
             sim_dict = sim.to_dict()
             
-            # Get simulation configuration information（From simulation_config.json Read simulation_requirement）
+            # Load associated project for fallback requirement and complete file list
+            project = ProjectManager.get_project(sim.project_id)
+
+            # Get simulation configuration information (read simulation_requirement from simulation_config.json)
             config = manager.get_simulation_config(sim.simulation_id)
             if config:
-                sim_dict["simulation_requirement"] = config.get("simulation_requirement", "")
+                sim_dict["simulation_requirement"] = (
+                    config.get("simulation_requirement")
+                    or (getattr(project, "simulation_requirement", "") if project else "")
+                    or ""
+                )
                 time_config = config.get("time_config", {})
                 sim_dict["total_simulation_hours"] = time_config.get("total_simulation_hours", 0)
                 # Recommended rounds（Fallback value）
@@ -1245,7 +1287,10 @@ def get_simulation_history():
                     max(time_config.get("minutes_per_round", 60), 1)
                 )
             else:
-                sim_dict["simulation_requirement"] = ""
+                sim_dict["simulation_requirement"] = (
+                    (getattr(project, "simulation_requirement", "") if project else "")
+                    or ""
+                )
                 sim_dict["total_simulation_hours"] = 0
                 recommended_rounds = 0
             
@@ -1261,12 +1306,11 @@ def get_simulation_history():
                 sim_dict["runner_status"] = "idle"
                 sim_dict["total_rounds"] = recommended_rounds
             
-            # Get associated project file list（At most3items）
-            project = ProjectManager.get_project(sim.project_id)
+            # Get complete associated project file list
             if project and hasattr(project, 'files') and project.files:
                 sim_dict["files"] = [
                     {"filename": f.get("filename", "Unknown file")} 
-                    for f in project.files[:3]
+                    for f in project.files
                 ]
             else:
                 sim_dict["files"] = []
@@ -2079,7 +2123,7 @@ def stop_simulation():
         manager = SimulationManager()
         state = manager.get_simulation(simulation_id)
         if state and run_state.runner_status == RunnerStatus.STOPPED:
-            state.status = SimulationStatus.PAUSED
+            state.status = SimulationStatus.STOPPED
             manager._save_simulation_state(state)
         
         return jsonify({
@@ -2528,26 +2572,27 @@ def get_simulation_posts(simulation_id: str):
         
         import sqlite3
         conn = sqlite3.connect(db_path)
-        conn.row_factory = sqlite3.Row
-        cursor = conn.cursor()
-        
         try:
-            cursor.execute("""
-                SELECT * FROM post 
-                ORDER BY created_at DESC 
-                LIMIT ? OFFSET ?
-            """, (limit, offset))
-            
-            posts = [dict(row) for row in cursor.fetchall()]
-            
-            cursor.execute("SELECT COUNT(*) FROM post")
-            total = cursor.fetchone()[0]
-            
-        except sqlite3.OperationalError:
-            posts = []
-            total = 0
-        
-        conn.close()
+            conn.row_factory = sqlite3.Row
+            cursor = conn.cursor()
+
+            try:
+                cursor.execute("""
+                    SELECT * FROM post 
+                    ORDER BY created_at DESC 
+                    LIMIT ? OFFSET ?
+                """, (limit, offset))
+
+                posts = [dict(row) for row in cursor.fetchall()]
+
+                cursor.execute("SELECT COUNT(*) FROM post")
+                total = cursor.fetchone()[0]
+
+            except sqlite3.OperationalError:
+                posts = []
+                total = 0
+        finally:
+            conn.close()
         
         return jsonify({
             "success": True,
@@ -2601,30 +2646,31 @@ def get_simulation_comments(simulation_id: str):
         
         import sqlite3
         conn = sqlite3.connect(db_path)
-        conn.row_factory = sqlite3.Row
-        cursor = conn.cursor()
-        
         try:
-            if post_id:
-                cursor.execute("""
-                    SELECT * FROM comment 
-                    WHERE post_id = ?
-                    ORDER BY created_at DESC 
-                    LIMIT ? OFFSET ?
-                """, (post_id, limit, offset))
-            else:
-                cursor.execute("""
-                    SELECT * FROM comment 
-                    ORDER BY created_at DESC 
-                    LIMIT ? OFFSET ?
-                """, (limit, offset))
-            
-            comments = [dict(row) for row in cursor.fetchall()]
-            
-        except sqlite3.OperationalError:
-            comments = []
-        
-        conn.close()
+            conn.row_factory = sqlite3.Row
+            cursor = conn.cursor()
+
+            try:
+                if post_id:
+                    cursor.execute("""
+                        SELECT * FROM comment 
+                        WHERE post_id = ?
+                        ORDER BY created_at DESC 
+                        LIMIT ? OFFSET ?
+                    """, (post_id, limit, offset))
+                else:
+                    cursor.execute("""
+                        SELECT * FROM comment 
+                        ORDER BY created_at DESC 
+                        LIMIT ? OFFSET ?
+                    """, (limit, offset))
+
+                comments = [dict(row) for row in cursor.fetchall()]
+
+            except sqlite3.OperationalError:
+                comments = []
+        finally:
+            conn.close()
         
         return jsonify({
             "success": True,
@@ -2641,6 +2687,360 @@ def get_simulation_comments(simulation_id: str):
             "error": str(e),
             "traceback": traceback.format_exc()
         }), 500
+
+
+# ============== Stateless Persona Interview Fallback ==============
+
+def _resolve_simulation_dir(simulation_id: str) -> str:
+    from ..services.workspace import require
+    require('simulation', simulation_id)
+    primary = os.path.join(SimulationRunner.RUN_STATE_DIR, simulation_id)
+    if os.path.isdir(primary):
+        return primary
+    fallback = os.path.join(Config.OASIS_SIMULATION_DATA_DIR, simulation_id)
+    if os.path.isdir(fallback):
+        return fallback
+    return primary
+
+
+def _profile_availability(simulation_id: str) -> tuple[bool, bool, bool]:
+    sim_dir = _resolve_simulation_dir(simulation_id)
+    has_twitter = os.path.isfile(os.path.join(sim_dir, "twitter_profiles.csv"))
+    has_reddit = os.path.isfile(os.path.join(sim_dir, "reddit_profiles.json"))
+    return (has_twitter or has_reddit), has_twitter, has_reddit
+
+
+def _load_saved_persona_profiles(simulation_id: str) -> tuple[dict[int, dict], dict]:
+    sim_dir = _resolve_simulation_dir(simulation_id)
+    config: dict = {}
+    config_path = os.path.join(sim_dir, "simulation_config.json")
+    if os.path.isfile(config_path):
+        try:
+            with open(config_path, "r", encoding="utf-8") as handle:
+                loaded = json.load(handle)
+            if isinstance(loaded, dict):
+                config = loaded
+        except Exception as exc:
+            logger.warning("Failed to load simulation_config.json for stateless interview (%s): %s", simulation_id, exc)
+
+    profiles: dict[int, dict] = {}
+    for idx, cfg in enumerate(config.get("agent_configs") or []):
+        if not isinstance(cfg, dict):
+            continue
+        raw_id = cfg.get("agent_id", idx)
+        try:
+            agent_id = int(raw_id)
+        except (TypeError, ValueError):
+            agent_id = idx
+        profiles[agent_id] = {
+            "agent_id": agent_id,
+            "name": str(cfg.get("entity_name") or f"Agent_{agent_id}"),
+            "username": f"agent_{agent_id}",
+            "bio": str(cfg.get("entity_type") or ""),
+            "persona": "",
+            "profession": str(cfg.get("entity_type") or ""),
+            "stance": str(cfg.get("stance") or ""),
+            "stance_rationale": str(cfg.get("stance_rationale") or ""),
+        }
+
+    reddit_path = os.path.join(sim_dir, "reddit_profiles.json")
+    if os.path.isfile(reddit_path):
+        try:
+            with open(reddit_path, "r", encoding="utf-8") as handle:
+                reddit_data = json.load(handle)
+            if isinstance(reddit_data, list):
+                for idx, item in enumerate(reddit_data):
+                    if not isinstance(item, dict):
+                        continue
+                    raw_id = item.get("user_id", item.get("agent_id", idx))
+                    try:
+                        agent_id = int(raw_id)
+                    except (TypeError, ValueError):
+                        agent_id = idx
+                    entry = profiles.setdefault(agent_id, {"agent_id": agent_id})
+                    for src_key, dst_key in (
+                        ("name", "name"),
+                        ("realname", "name"),
+                        ("username", "username"),
+                        ("bio", "bio"),
+                        ("persona", "persona"),
+                        ("profession", "profession"),
+                        ("age", "age"),
+                        ("gender", "gender"),
+                        ("mbti", "mbti"),
+                        ("country", "country"),
+                        ("interested_topics", "interested_topics"),
+                    ):
+                        val = item.get(src_key)
+                        if val is not None and val != "":
+                            entry[dst_key] = val
+        except Exception as exc:
+            logger.warning("Failed to read reddit_profiles.json for stateless interview (%s): %s", simulation_id, exc)
+
+    twitter_path = os.path.join(sim_dir, "twitter_profiles.csv")
+    if os.path.isfile(twitter_path):
+        try:
+            with open(twitter_path, "r", encoding="utf-8", newline="") as handle:
+                reader = csv.DictReader(handle)
+                for idx, row in enumerate(reader):
+                    raw_id = row.get("user_id", idx)
+                    try:
+                        agent_id = int(raw_id)
+                    except (TypeError, ValueError):
+                        agent_id = idx
+                    entry = profiles.setdefault(agent_id, {"agent_id": agent_id})
+                    if row.get("name") and not entry.get("name"):
+                        entry["name"] = row["name"]
+                    if row.get("username") and not entry.get("username"):
+                        entry["username"] = row["username"]
+                    if row.get("description") and not entry.get("bio"):
+                        entry["bio"] = row["description"]
+                    if row.get("user_char") and not entry.get("persona"):
+                        entry["persona"] = row["user_char"]
+        except Exception as exc:
+            logger.warning("Failed to read twitter_profiles.csv for stateless interview (%s): %s", simulation_id, exc)
+
+    return profiles, config
+
+
+def _default_stateless_platform(simulation_id: str, requested_platform: str | None) -> str:
+    if requested_platform in ("twitter", "reddit"):
+        return requested_platform
+    sim_dir = _resolve_simulation_dir(simulation_id)
+    has_twitter_log = os.path.isfile(os.path.join(sim_dir, "twitter", "actions.jsonl"))
+    has_reddit_log = os.path.isfile(os.path.join(sim_dir, "reddit", "actions.jsonl"))
+    _, has_twitter, has_reddit = _profile_availability(simulation_id)
+    if has_reddit_log and not has_twitter_log:
+        return "reddit"
+    if has_twitter_log and not has_reddit_log:
+        return "twitter"
+    if has_twitter and not has_reddit:
+        return "twitter"
+    return "reddit" if has_reddit else "twitter"
+
+
+def _stateless_interview_one(
+    simulation_id: str,
+    agent_id: int,
+    prompt: str,
+    platform: str | None,
+    profiles: dict[int, dict],
+    config: dict,
+) -> dict:
+    from ..utils.llm_client import LLMClient
+
+    try:
+        numeric_agent_id = int(agent_id)
+    except (TypeError, ValueError):
+        raise ValueError(f"Invalid agent_id: {agent_id}")
+
+    profile = profiles.get(numeric_agent_id)
+    if profile is None:
+        raise ValueError(f"Agent {numeric_agent_id} not found in saved profiles for simulation {simulation_id}")
+
+    resolved_platform = _default_stateless_platform(simulation_id, platform)
+    recent_actions = SimulationRunner.get_all_actions(
+        simulation_id=simulation_id,
+        agent_id=numeric_agent_id,
+    )
+    action_lines = []
+    for action in recent_actions[:12]:
+        args = action.action_args or {}
+        text = (
+            args.get("content")
+            or args.get("quote_content")
+            or args.get("original_content")
+            or args.get("post_content")
+            or args.get("query")
+            or action.result
+            or ""
+        )
+        snippet = str(text).strip()[:280]
+        if snippet:
+            action_lines.append(f"- Round {action.round_num} ({action.platform} {action.action_type}): {snippet}")
+        elif action.action_type:
+            action_lines.append(f"- Round {action.round_num} ({action.platform} {action.action_type})")
+
+    actions_summary = "\n".join(action_lines) if action_lines else "(No recorded simulation actions yet.)"
+    target = config.get("prediction_target") or {}
+    context_topic = target.get("question") or config.get("simulation_requirement") or ""
+    clean_question = prompt
+    if clean_question.startswith(INTERVIEW_PROMPT_PREFIX):
+        clean_question = clean_question[len(INTERVIEW_PROMPT_PREFIX):].strip()
+
+    persona_parts = [
+        f"Name: {profile.get('name') or f'Agent_{numeric_agent_id}'}",
+    ]
+    if profile.get("username"):
+        persona_parts.append(f"Handle: {profile['username']}")
+    if profile.get("profession"):
+        persona_parts.append(f"Role/Profession: {profile['profession']}")
+    if profile.get("bio"):
+        persona_parts.append(f"Bio: {profile['bio']}")
+    if profile.get("stance"):
+        stance_line = f"Stance: {profile['stance']}"
+        if profile.get("stance_rationale"):
+            stance_line += f" ({profile['stance_rationale']})"
+        persona_parts.append(stance_line)
+    if profile.get("persona"):
+        persona_parts.append(f"Persona: {str(profile['persona'])[:2000]}")
+
+    system_prompt = (
+        "You are roleplaying a simulated participant being interviewed after a social simulation. "
+        "Answer directly in first person, grounded strictly in your saved persona and your recorded simulation actions. "
+        "Do not mention being an AI or call any tools.\n\n"
+        + "\n".join(persona_parts)
+    )
+    user_prompt = (
+        (f"Simulation context: {context_topic}\n\n" if context_topic else "")
+        + f"Your recent actions during the simulation:\n{actions_summary}\n\n"
+        + f"Interview question:\n{clean_question}"
+    )
+
+    answer = LLMClient().chat(
+        messages=[
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": user_prompt},
+        ],
+        temperature=0.7,
+        max_tokens=1024,
+    )
+    now = datetime.now().isoformat()
+    return {
+        "agent_id": numeric_agent_id,
+        "response": answer,
+        "platform": resolved_platform,
+        "timestamp": now,
+        "interview_mode": "stateless",
+    }
+
+
+def _stateless_interview_agent(
+    simulation_id: str,
+    agent_id: int,
+    prompt: str,
+    platform: str | None = None,
+) -> dict:
+    profiles, config = _load_saved_persona_profiles(simulation_id)
+    single = _stateless_interview_one(simulation_id, agent_id, prompt, platform, profiles, config)
+    now = single["timestamp"]
+    resolved_platform = single["platform"]
+    if platform in ("twitter", "reddit"):
+        result_payload = single
+    else:
+        result_payload = {
+            "agent_id": single["agent_id"],
+            "prompt": prompt,
+            "platform": resolved_platform,
+            "response": single["response"],
+            "interview_mode": "stateless",
+            "platforms": {
+                resolved_platform: single,
+            },
+        }
+    return {
+        "success": True,
+        "agent_id": single["agent_id"],
+        "prompt": prompt,
+        "platform": resolved_platform,
+        "response": single["response"],
+        "interview_mode": "stateless",
+        "result": result_payload,
+        "timestamp": now,
+    }
+
+
+def _stateless_interview_batch(
+    simulation_id: str,
+    interviews: list[dict],
+    platform: str | None = None,
+) -> dict:
+    from ..services.workflow_execution import WorkflowHalt
+
+    profiles, config = _load_saved_persona_profiles(simulation_id)
+    results: dict[str, dict] = {}
+
+    if len(interviews) == 1:
+        item = interviews[0]
+        item_platform = item.get("platform") or platform
+        entry = _stateless_interview_one(
+            simulation_id,
+            item["agent_id"],
+            item.get("prompt", ""),
+            item_platform,
+            profiles,
+            config,
+        )
+        results[f"{entry['platform']}_{entry['agent_id']}"] = entry
+    else:
+        workers = max(1, min(5, len(interviews)))
+        ordered_entries: list[dict | None] = [None] * len(interviews)
+        executor = concurrent.futures.ThreadPoolExecutor(max_workers=workers)
+        halted = False
+        try:
+            future_map = {
+                executor.submit(
+                    copy_context().run,
+                    _stateless_interview_one,
+                    simulation_id,
+                    item["agent_id"],
+                    item.get("prompt", ""),
+                    item.get("platform") or platform,
+                    profiles,
+                    config,
+                ): idx
+                for idx, item in enumerate(interviews)
+            }
+            for future in concurrent.futures.as_completed(future_map):
+                idx = future_map[future]
+                try:
+                    ordered_entries[idx] = future.result()
+                except WorkflowHalt:
+                    halted = True
+                    raise
+        finally:
+            executor.shutdown(wait=not halted, cancel_futures=halted)
+
+        for entry in ordered_entries:
+            if entry is not None:
+                results[f"{entry['platform']}_{entry['agent_id']}"] = entry
+
+    now = datetime.now().isoformat()
+    return {
+        "success": True,
+        "interviews_count": len(interviews),
+        "interview_mode": "stateless",
+        "result": {
+            "interviews_count": len(results),
+            "results": results,
+            "interview_mode": "stateless",
+        },
+        "timestamp": now,
+    }
+
+
+def _stateless_interview_all(
+    simulation_id: str,
+    prompt: str,
+    platform: str | None = None,
+) -> dict:
+    profiles, config = _load_saved_persona_profiles(simulation_id)
+    agent_ids: list[int] = []
+    for cfg in config.get("agent_configs") or []:
+        if isinstance(cfg, dict) and cfg.get("agent_id") is not None:
+            try:
+                aid = int(cfg["agent_id"])
+            except (TypeError, ValueError):
+                continue
+            if aid in profiles and aid not in agent_ids:
+                agent_ids.append(aid)
+    if not agent_ids:
+        agent_ids = sorted(profiles.keys())
+    if not agent_ids:
+        raise ValueError(f"No saved agent profiles found for simulation: {simulation_id}")
+
+    interviews = [{"agent_id": aid, "prompt": prompt} for aid in agent_ids]
+    return _stateless_interview_batch(simulation_id, interviews, platform=platform)
 
 
 # ============== Interview Interview interface ==============
@@ -2730,8 +3130,20 @@ def interview_agent():
                 "error": "platform Parameter can only be 'twitter' Or 'reddit'"
             }), 400
         
-        # Check environment status
+        # Check environment status; fall back to stateless persona interview when profiles exist
         if not SimulationRunner.check_env_alive(simulation_id):
+            has_profiles, _, _ = _profile_availability(simulation_id)
+            if has_profiles:
+                result = _stateless_interview_agent(
+                    simulation_id=simulation_id,
+                    agent_id=agent_id,
+                    prompt=prompt,
+                    platform=platform,
+                )
+                return jsonify({
+                    "success": result.get("success", False),
+                    "data": result
+                })
             return jsonify({
                 "success": False,
                 "error": "Simulation environment not running or closed. Please ensure simulation is started and wait for it to progress."
@@ -2747,6 +3159,7 @@ def interview_agent():
             platform=platform,
             timeout=timeout
         )
+        result.setdefault("interview_mode", "ipc")
 
         return jsonify({
             "success": result.get("success", False),
@@ -2865,8 +3278,19 @@ def interview_agents_batch():
                     "error": f"Interview list item {i+1}: platform must be 'twitter' or 'reddit'"
                 }), 400
 
-        # Check environment status
+        # Check environment status; fall back to stateless persona interview when profiles exist
         if not SimulationRunner.check_env_alive(simulation_id):
+            has_profiles, _, _ = _profile_availability(simulation_id)
+            if has_profiles:
+                result = _stateless_interview_batch(
+                    simulation_id=simulation_id,
+                    interviews=interviews,
+                    platform=platform,
+                )
+                return jsonify({
+                    "success": result.get("success", False),
+                    "data": result
+                })
             return jsonify({
                 "success": False,
                 "error": "Simulation environment not running or closed. Please ensure simulation is started and wait for it to progress."
@@ -2885,6 +3309,7 @@ def interview_agents_batch():
             platform=platform,
             timeout=timeout
         )
+        result.setdefault("interview_mode", "ipc")
 
         return jsonify({
             "success": result.get("success", False),
@@ -2972,8 +3397,19 @@ def interview_all_agents():
                 "error": "platform Parameter can only be 'twitter' Or 'reddit'"
             }), 400
 
-        # Check environment status
+        # Check environment status; fall back to stateless persona interview when profiles exist
         if not SimulationRunner.check_env_alive(simulation_id):
+            has_profiles, _, _ = _profile_availability(simulation_id)
+            if has_profiles:
+                result = _stateless_interview_all(
+                    simulation_id=simulation_id,
+                    prompt=prompt,
+                    platform=platform,
+                )
+                return jsonify({
+                    "success": result.get("success", False),
+                    "data": result
+                })
             return jsonify({
                 "success": False,
                 "error": "Simulation environment not running or closed. Please ensure simulation is started and wait for it to progress."
@@ -2988,6 +3424,7 @@ def interview_all_agents():
             platform=platform,
             timeout=timeout
         )
+        result.setdefault("interview_mode", "ipc")
 
         return jsonify({
             "success": result.get("success", False),
@@ -3087,16 +3524,17 @@ def get_interview_history():
         }), 500
 
 
-@simulation_bp.route('/env-status', methods=['POST'])
+@simulation_bp.route('/env-status', methods=['GET', 'POST'])
 def get_env_status():
     """
     Get simulation environment status
 
-    Check if simulation environment is alive (can receive interview requests).
+    Check if simulation environment is alive or if stateless persona interviews
+    are available from saved profiles.
 
-    Request (JSON):
+    Request (JSON or query params):
         {
-            "simulation_id": "sim_xxxx"  // Required，Simulation ID
+            "simulation_id": "sim_xxxx"  // Required, Simulation ID
         }
 
     Returns:
@@ -3107,14 +3545,15 @@ def get_env_status():
                 "env_alive": true,
                 "twitter_available": true,
                 "reddit_available": true,
+                "interview_available": true,
+                "interview_mode": "ipc",
                 "message": "Environment running, ready to receive interview requests"
             }
         }
     """
     try:
-        data = request.get_json() or {}
-        
-        simulation_id = data.get('simulation_id')
+        data = request.get_json(silent=True) or {}
+        simulation_id = data.get('simulation_id') or request.args.get('simulation_id')
         
         if not simulation_id:
             return jsonify({
@@ -3126,9 +3565,14 @@ def get_env_status():
         
         # Get more detailed status information
         env_status = SimulationRunner.get_env_status_detail(simulation_id)
+        has_profiles, _, _ = _profile_availability(simulation_id)
+        interview_available = bool(env_alive or has_profiles)
+        interview_mode = "ipc" if env_alive else ("stateless" if has_profiles else "unavailable")
 
         if env_alive:
             message = "Environment running, ready to receive interview requests"
+        elif has_profiles:
+            message = "Simulation environment closed; stateless persona interviews are available from saved profiles"
         else:
             message = "Environment not running or closed"
 
@@ -3139,6 +3583,8 @@ def get_env_status():
                 "env_alive": env_alive,
                 "twitter_available": env_status.get("twitter_available", False),
                 "reddit_available": env_status.get("reddit_available", False),
+                "interview_available": interview_available,
+                "interview_mode": interview_mode,
                 "message": message
             }
         })

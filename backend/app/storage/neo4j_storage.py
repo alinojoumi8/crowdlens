@@ -533,16 +533,18 @@ class Neo4jStorage(GraphStorage):
 
     @owned('graph', 'graph_id')
     def reembed_graph(self, graph_id: str, batch_size: int = 32) -> Dict[str, Any]:
-        """Backfill entity and relationship embeddings for a graph."""
+        """Backfill or migrate entity and relationship embeddings for a graph."""
         if not getattr(self._embedding, "enabled", True):
             raise EmbeddingError(
                 "Embeddings are disabled (EMBEDDING_PROVIDER=none). Configure an embedding provider before re-embedding."
             )
         status = self.get_embedding_status(graph_id)
-        if not status.get("compatible"):
-            raise EmbeddingError("; ".join(status.get("issues") or ["Graph embedding provider mismatch"]))
-
-        targets = self._read_embedding_targets(graph_id)
+        compatible = bool(status.get("compatible"))
+        targets = (
+            self._read_embedding_targets(graph_id)
+            if compatible
+            else self._read_embedding_targets(graph_id, force_all=True)
+        )
         nodes = targets["nodes"]
         relationships = targets["relationships"]
         texts = [item["text"] for item in nodes] + [item["text"] for item in relationships]
@@ -570,13 +572,15 @@ class Neo4jStorage(GraphStorage):
         }
 
     @owned('graph', 'graph_id')
-    def _read_embedding_targets(self, graph_id: str) -> Dict[str, List[Dict[str, str]]]:
+    def _read_embedding_targets(self, graph_id: str, force_all: bool = False) -> Dict[str, List[Dict[str, str]]]:
         current = self._embedding.info
+        node_where = "" if force_all else "WHERE n.embedding IS NULL OR size(n.embedding) <> $dims"
+        rel_where = "" if force_all else "WHERE r.fact_embedding IS NULL OR size(r.fact_embedding) <> $dims"
         with self._driver.session() as session:
             node_records = session.run(
-                """
-                MATCH (n:Entity {graph_id: $gid})
-                WHERE n.embedding IS NULL OR size(n.embedding) <> $dims
+                f"""
+                MATCH (n:Entity {{graph_id: $gid}})
+                {node_where}
                 RETURN n.uuid AS uuid,
                        trim(coalesce(n.name, '') + ': ' + coalesce(n.summary, '')) AS text
                 """,
@@ -584,9 +588,9 @@ class Neo4jStorage(GraphStorage):
                 dims=current.dimensions,
             )
             rel_records = session.run(
-                """
-                MATCH ()-[r:RELATION {graph_id: $gid}]->()
-                WHERE r.fact_embedding IS NULL OR size(r.fact_embedding) <> $dims
+                f"""
+                MATCH ()-[r:RELATION {{graph_id: $gid}}]->()
+                {rel_where}
                 RETURN r.uuid AS uuid, coalesce(r.fact, r.name, '') AS text
                 """,
                 gid=graph_id,
@@ -1191,13 +1195,39 @@ class Neo4jStorage(GraphStorage):
                         )
                     self._call_with_retry(session.execute_write, _add_labels)
 
+            missing_keys = sorted({
+                key
+                for relation in relation_specs
+                for key in (relation["source_key"], relation["target_key"])
+                if key and key not in entity_uuid_by_key
+            })
+            if missing_keys:
+                def _lookup_existing_entities(tx):
+                    result = tx.run(
+                        """
+                        UNWIND $keys AS name_lower
+                        MATCH (n:Entity {graph_id: $gid, name_lower: name_lower})
+                        RETURN n.name_lower AS name_lower, n.uuid AS uuid
+                        """,
+                        gid=graph_id,
+                        keys=missing_keys,
+                    )
+                    return {
+                        record["name_lower"]: record["uuid"]
+                        for record in result
+                        if record.get("uuid")
+                    }
+                entity_uuid_by_key.update(
+                    self._call_with_retry(session.execute_read, _lookup_existing_entities)
+                )
+
             relation_rows = []
             for relation in relation_specs:
                 source_uuid = entity_uuid_by_key.get(relation["source_key"])
                 target_uuid = entity_uuid_by_key.get(relation["target_key"])
                 if not source_uuid or not target_uuid:
                     logger.warning(
-                        "Skipping relation %s->%s: entity not found in extraction results",
+                        "Skipping relation %s->%s: entity not found in graph",
                         relation["source_key"],
                         relation["target_key"],
                     )
@@ -1330,11 +1360,14 @@ class Neo4jStorage(GraphStorage):
     # ----------------------------------------------------------------
 
     @owned('graph', 'graph_id')
-    def get_all_nodes(self, graph_id: str, limit: int = 2000) -> List[Dict[str, Any]]:
+    def get_all_nodes(self, graph_id: str, limit: int = 2000, include_memories: bool = False) -> List[Dict[str, Any]]:
+        memory_filter = "" if include_memories else "WHERE NOT n:AgentMemory"
+
         def _read(tx):
             result = tx.run(
-                """
-                MATCH (n:Entity {graph_id: $gid})
+                f"""
+                MATCH (n:Entity {{graph_id: $gid}})
+                {memory_filter}
                 RETURN n, labels(n) AS labels
                 ORDER BY n.created_at DESC
                 LIMIT $limit
@@ -1584,16 +1617,20 @@ class Neo4jStorage(GraphStorage):
             return self._call_with_retry(session.execute_read, _read)
 
     @owned('graph', 'graph_id')
-    def get_graph_data(self, graph_id: str) -> Dict[str, Any]:
+    def get_graph_data(self, graph_id: str, include_memories: bool = False) -> Dict[str, Any]:
         """
         Full graph dump with enriched edge format (for frontend).
         Includes derived fields: fact_type, source_node_name, target_node_name.
         """
+        node_filter = "" if include_memories else "WHERE NOT n:AgentMemory"
+        edge_filter = "" if include_memories else "WHERE NOT src:AgentMemory AND NOT tgt:AgentMemory"
+
         def _read(tx):
             # Get all nodes
             node_result = tx.run(
-                """
-                MATCH (n:Entity {graph_id: $gid})
+                f"""
+                MATCH (n:Entity {{graph_id: $gid}})
+                {node_filter}
                 RETURN n, labels(n) AS labels
                 """,
                 gid=graph_id,
@@ -1607,8 +1644,9 @@ class Neo4jStorage(GraphStorage):
 
             # Get all edges with source/target node names (JOIN)
             edge_result = tx.run(
-                """
-                MATCH (src:Entity)-[r:RELATION {graph_id: $gid}]->(tgt:Entity)
+                f"""
+                MATCH (src:Entity)-[r:RELATION {{graph_id: $gid}}]->(tgt:Entity)
+                {edge_filter}
                 RETURN r, src.uuid AS src_uuid, tgt.uuid AS tgt_uuid,
                        src.name AS src_name, tgt.name AS tgt_name
                 """,
@@ -1724,12 +1762,66 @@ class Neo4jStorage(GraphStorage):
 
         nodes = snapshot.get("nodes") if isinstance(snapshot.get("nodes"), list) else []
         edges = snapshot.get("edges") if isinstance(snapshot.get("edges"), list) else []
+        episodes = snapshot.get("episodes") if isinstance(snapshot.get("episodes"), list) else []
         now = datetime.now(timezone.utc).isoformat()
+        episode_uuid_map: Dict[str, str] = {}
         node_uuid_map: Dict[str, str] = {}
         seen_names: Dict[str, str] = {}
         label_re = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,63}$")
 
-        with self._session() as session:
+        with self._driver.session() as session:
+            for ep in episodes:
+                if not isinstance(ep, dict):
+                    continue
+                old_ep_id = str(ep.get("uuid") or "")
+                new_ep_id = str(uuid.uuid4())
+                if old_ep_id:
+                    episode_uuid_map[old_ep_id] = new_ep_id
+                ep_origin = ep.get("origin")
+                if ep_origin is None and ep.get("document_id"):
+                    ep_origin = "source_document"
+                ep_payload = {
+                    "uuid": new_ep_id,
+                    "graph_id": graph_id,
+                    "data": str(ep.get("data") or ""),
+                    "processed": bool(ep.get("processed", True)),
+                    "origin": ep_origin,
+                    "case_id": ep.get("case_id"),
+                    "case_version_id": ep.get("case_version_id"),
+                    "document_id": ep.get("document_id"),
+                    "filename": ep.get("filename"),
+                    "document_type": ep.get("document_type"),
+                    "chunk_index": ep.get("chunk_index"),
+                    "page": ep.get("page"),
+                    "paragraph": ep.get("paragraph"),
+                    "created_at": str(ep.get("created_at") or now),
+                }
+
+                def _create_episode(tx, _row=ep_payload):
+                    tx.run(
+                        """
+                        CREATE (ep:Episode {
+                            uuid: $uuid,
+                            graph_id: $graph_id,
+                            data: $data,
+                            processed: $processed,
+                            origin: $origin,
+                            case_id: $case_id,
+                            case_version_id: $case_version_id,
+                            document_id: $document_id,
+                            filename: $filename,
+                            document_type: $document_type,
+                            chunk_index: $chunk_index,
+                            page: $page,
+                            paragraph: $paragraph,
+                            created_at: $created_at
+                        })
+                        """,
+                        **_row,
+                    )
+
+                self._call_with_retry(session.execute_write, _create_episode)
+
             for node in nodes:
                 if not isinstance(node, dict):
                     continue
@@ -1799,10 +1891,18 @@ class Neo4jStorage(GraphStorage):
                 rel_name = str(edge.get("name") or "RELATES_TO").strip() or "RELATES_TO"
                 fact = str(edge.get("fact") or "")
                 attrs = edge.get("attributes") if isinstance(edge.get("attributes"), dict) else {}
+                prov = edge.get("provenance") if isinstance(edge.get("provenance"), dict) else {}
+                raw_ep_ids = edge.get("episode_ids") if isinstance(edge.get("episode_ids"), list) else []
+                mapped_ep_ids = [
+                    episode_uuid_map.get(str(eid), str(eid))
+                    for eid in raw_ep_ids
+                    if eid
+                ]
                 created_at = str(edge.get("created_at") or now)
 
                 def _create_edge(tx, _uuid=rel_uuid, _src=src_uuid, _tgt=tgt_uuid,
-                                 _name=rel_name, _fact=fact, _attrs=attrs, _created=created_at):
+                                 _name=rel_name, _fact=fact, _attrs=attrs, _prov=prov,
+                                 _ep_ids=mapped_ep_ids, _created=created_at, _edge=edge):
                     tx.run(
                         """
                         MATCH (src:Entity {uuid: $src_uuid, graph_id: $gid})
@@ -1814,11 +1914,19 @@ class Neo4jStorage(GraphStorage):
                             fact: $fact,
                             fact_embedding: [],
                             attributes_json: $attrs_json,
-                            episode_ids: [],
+                            episode_ids: $episode_ids,
+                            case_id: $case_id,
+                            case_version_id: $case_version_id,
+                            document_id: $document_id,
+                            filename: $filename,
+                            document_type: $document_type,
+                            chunk_index: $chunk_index,
+                            page: $page,
+                            paragraph: $paragraph,
                             created_at: $created_at,
-                            valid_at: null,
-                            invalid_at: null,
-                            expired_at: null
+                            valid_at: $valid_at,
+                            invalid_at: $invalid_at,
+                            expired_at: $expired_at
                         }]->(tgt)
                         """,
                         src_uuid=_src,
@@ -1828,7 +1936,19 @@ class Neo4jStorage(GraphStorage):
                         name=_name,
                         fact=_fact,
                         attrs_json=json.dumps(_attrs, ensure_ascii=False),
+                        episode_ids=_ep_ids,
+                        case_id=_prov.get("case_id"),
+                        case_version_id=_prov.get("version_id"),
+                        document_id=_prov.get("document_id"),
+                        filename=_prov.get("filename"),
+                        document_type=_prov.get("document_type"),
+                        chunk_index=_prov.get("chunk_index"),
+                        page=_prov.get("page"),
+                        paragraph=_prov.get("paragraph"),
                         created_at=_created,
+                        valid_at=_edge.get("valid_at"),
+                        invalid_at=_edge.get("invalid_at"),
+                        expired_at=_edge.get("expired_at"),
                     )
 
                 self._call_with_retry(session.execute_write, _create_edge)

@@ -18,6 +18,8 @@ import json
 import math
 import os
 import statistics
+import subprocess
+import threading
 import time
 from contextlib import nullcontext
 from datetime import datetime
@@ -49,9 +51,9 @@ class EnsembleRunner:
         simulation_id: str,
         runs: Optional[int] = None,
         max_rounds: Optional[int] = None,
-        platform: str = "parallel",
+        platform: Optional[str] = None,
         storage: Any = None,
-        memory_mode: str = "practical",
+        memory_mode: Optional[str] = None,
         economy: Optional[Dict[str, Any]] = None,
         per_run_timeout: Optional[float] = None,
         progress_callback: Optional[Callable[[int, int, Optional[Dict[str, Any]]], None]] = None,
@@ -59,6 +61,22 @@ class EnsembleRunner:
         config = cls._load_config(simulation_id)
         if not config:
             raise ValueError(f"Simulation config not found for {simulation_id}; call /prepare first")
+
+        pred_cfg = config.get("prediction_settings") or {}
+        resolved_platform = (
+            platform
+            or pred_cfg.get("platform")
+            or config.get("platform")
+            or "parallel"
+        )
+        if resolved_platform not in ("twitter", "reddit", "parallel"):
+            resolved_platform = "parallel"
+        resolved_memory_mode = (
+            memory_mode
+            or config.get("memory_mode")
+            or pred_cfg.get("memory_mode")
+            or "practical"
+        )
 
         settings = normalize_forecast_settings(
             config, simulation_requirement=config.get("simulation_requirement", "")
@@ -86,14 +104,14 @@ class EnsembleRunner:
                 with publication_guard():
                     SimulationRunner.start_simulation(
                         simulation_id=simulation_id,
-                        platform=platform,
+                        platform=resolved_platform,
                         max_rounds=max_rounds,
                         enable_graph_memory_update=bool(storage),
                         graph_id=graph_id,
                         storage=storage,
                         scenario_id="baseline",
                         seed=seed,
-                        memory_mode=memory_mode,
+                        memory_mode=resolved_memory_mode,
                         economy=economy,
                     )
             except OwnershipLost:
@@ -176,15 +194,43 @@ class EnsembleRunner:
             raise
         except Exception as exc:
             logger.debug("close_simulation_env during reset: %s", exc)
+
+        process = SimulationRunner._processes.get(simulation_id)
+        if process is not None and process.poll() is None:
+            try:
+                process.wait(timeout=5)
+            except (subprocess.TimeoutExpired, Exception):
+                pass
+
         try:
             with publication_guard():
                 state = SimulationRunner.get_run_state(simulation_id)
-                if state and state.runner_status in (RunnerStatus.RUNNING, RunnerStatus.STARTING):
+                still_alive = process is not None and process.poll() is None
+                fast_active = simulation_id in SimulationRunner._fast_stop_events
+                if (
+                    still_alive
+                    or fast_active
+                    or (state and state.runner_status in (RunnerStatus.RUNNING, RunnerStatus.STARTING))
+                ):
                     SimulationRunner.stop_simulation(simulation_id)
         except OwnershipLost:
             raise
         except Exception as exc:
             logger.debug("stop_simulation during reset: %s", exc)
+
+        if process is not None and process.poll() is None:
+            try:
+                process.wait(timeout=5)
+            except (subprocess.TimeoutExpired, Exception):
+                pass
+
+        monitor = SimulationRunner._monitor_threads.get(simulation_id)
+        if monitor is not None and monitor is not threading.current_thread():
+            if getattr(monitor, "is_alive", lambda: True)():
+                try:
+                    monitor.join(timeout=5)
+                except Exception as exc:
+                    logger.debug("monitor join during reset: %s", exc)
 
     @classmethod
     def _run_timeout(cls, config: Dict[str, Any], max_rounds: Optional[int]) -> float:
