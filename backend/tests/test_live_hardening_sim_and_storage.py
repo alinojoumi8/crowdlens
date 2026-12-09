@@ -1329,3 +1329,21 @@ def test_embedding_benchmark_works_under_sqlite_without_neo4j(tmp_path, monkeypa
     res = benchmark_provider("ollama", ["Transit Board"], graph_id, limit=5, storage=sqlite_storage)
     assert res["queries"][0]["error"] is None
     assert res["queries"][0]["top_node_ids"]
+
+
+def test_get_simulation_reconciles_stale_running_status_against_terminal_run_state(monkeypatch):
+    fake_state = SimpleNamespace(
+        simulation_id="sim_stale_running",
+        status=SimulationStatus.RUNNING,
+        to_dict=lambda: {"simulation_id": "sim_stale_running", "status": "running"},
+    )
+    fake_run_state = SimpleNamespace(runner_status=RunnerStatus.COMPLETED)
+    monkeypatch.setattr(SimulationManager, "get_simulation", lambda self, sid: fake_state)
+    monkeypatch.setattr(SimulationRunner, "get_run_state", classmethod(lambda cls, sid: fake_run_state))
+
+    app = Flask(__name__)
+    app.register_blueprint(simulation_bp, url_prefix="/api/simulation")
+    resp = app.test_client().get("/api/simulation/sim_stale_running")
+    assert resp.status_code == 200
+    assert resp.get_json()["data"]["status"] == "completed"
+

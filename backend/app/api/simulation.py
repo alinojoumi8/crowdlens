@@ -1033,6 +1033,11 @@ def get_simulation(simulation_id: str):
             }), 404
         
         result = state.to_dict()
+        if state.status == SimulationStatus.RUNNING:
+            run_state = SimulationRunner.get_run_state(simulation_id)
+            runner_status = getattr(getattr(run_state, "runner_status", None), "value", None)
+            if runner_status in {"completed", "failed", "stopped"}:
+                result["status"] = runner_status
         
         # If simulation is ready，Additional runtime instructions
         if state.status == SimulationStatus.READY:
