@@ -224,6 +224,20 @@ class LLMClient:
         """Check if we're talking to an Ollama server."""
         return '11434' in (self.base_url or '')
 
+    def _is_venice(self) -> bool:
+        """Check if we're talking to the Venice AI OpenAI-compatible API."""
+        return 'api.venice.ai' in (self.base_url or '').lower()
+
+    def _venice_parameters(self, reasoning_effort: Optional[str] = None) -> Dict[str, Any]:
+        params: Dict[str, Any] = {
+            "include_venice_system_prompt": bool(getattr(Config, "VENICE_INCLUDE_SYSTEM_PROMPT", False)),
+            "strip_thinking_response": True,
+        }
+        effort = (reasoning_effort or "").strip().lower()
+        if effort == "none" or getattr(Config, "VENICE_DISABLE_THINKING", True):
+            params["disable_thinking"] = True
+        return params
+
     def _is_anthropic_compatible(self) -> bool:
         """Check if we're talking to an Anthropic Messages compatible endpoint."""
         return 'anthropic' in (self.base_url or '') or (self.base_url or '').rstrip('/').endswith('/coding')
@@ -479,8 +493,20 @@ class LLMClient:
             extra_body = {
                 "options": {"num_ctx": self._num_ctx}
             }
+        elif self._is_venice():
+            venice_params = self._venice_parameters(reasoning_effort=reasoning_effort)
+            extra_body = {"venice_parameters": venice_params}
+            effort = (reasoning_effort or "").strip().lower()
+            if effort and effort != "none" and not venice_params.get("disable_thinking"):
+                extra_body["reasoning_effort"] = effort
         if getattr(self, 'extra_body', None):
-            extra_body = dict(extra_body or {}, **self.extra_body)
+            merged = dict(extra_body or {})
+            for key, val in self.extra_body.items():
+                if key == 'venice_parameters' and isinstance(val, dict) and isinstance(merged.get('venice_parameters'), dict):
+                    merged['venice_parameters'] = {**merged['venice_parameters'], **val}
+                else:
+                    merged[key] = val
+            extra_body = merged
 
         client = self.client
         overrides = {}
