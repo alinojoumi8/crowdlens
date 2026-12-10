@@ -2,7 +2,9 @@
 from functools import wraps
 from urllib.parse import urlparse
 from flask import Blueprint, g, jsonify, request
-from ..config import Config
+from ..config import Config, LOCAL_OPEN_PROVIDERS, normalize_provider_name
+from ..services import readiness
+from ..services.runtime_estimator import estimate_workflow_runtime
 from ..services.workflow_execution import WorkflowLedger, WorkflowHalt, ExecutionScope, _SCOPE, without_execution_scope
 from ..services import administrator_quotas as quotas
 from ..services.workspace import current_workspace
@@ -57,7 +59,7 @@ def install_workflow_controls(app):
     bp = Blueprint('execution', __name__)
 
     def configured_identity():
-        return dict(provider=Config.LLM_DEFAULT_PROVIDER, model=Config.LLM_MODEL_NAME,
+        return dict(provider=normalize_provider_name(Config.LLM_DEFAULT_PROVIDER), model=Config.LLM_MODEL_NAME,
                     base_url=Config.LLM_BASE_URL)
 
     def configured_fallback():
@@ -114,9 +116,9 @@ def install_workflow_controls(app):
             return 'secondary_provider_allowance_unsupported'
         return None
 
-    def _is_ollama_llm(provider=None, base_url=None):
-        prov = (provider if provider is not None else Config.LLM_DEFAULT_PROVIDER or '').strip().lower()
-        if prov == 'ollama':
+    def _is_keyless_local_llm(provider=None, base_url=None):
+        prov = normalize_provider_name(provider if provider is not None else Config.LLM_DEFAULT_PROVIDER)
+        if prov in LOCAL_OPEN_PROVIDERS:
             return True
         parsed = urlparse(base_url if base_url is not None else (Config.LLM_BASE_URL or ''))
         return parsed.port == 11434 and parsed.hostname in {
@@ -140,12 +142,54 @@ def install_workflow_controls(app):
         llm_configured = bool(
             (identity['base_url'] or '').strip()
             and (identity['model'] or '').strip()
-            and ((Config.LLM_API_KEY or '').strip() or _is_ollama_llm(identity['provider'], identity['base_url']))
+            and ((Config.LLM_API_KEY or '').strip() or _is_keyless_local_llm(identity['provider'], identity['base_url']))
         )
         return jsonify(success=True, data=dict(provider=identity['provider'], model=identity['model'],
             fallback=fallback and dict(provider=fallback['provider'], model=fallback['model']),
             controls_available=ledger is not None, configured=llm_configured,
             embeddings=Config.EMBEDDING_PROVIDER, authorization_blocker=blocker, quotas=shared))
+
+    @bp.route('/estimate', methods=['POST'])
+    def estimate():
+        raw_payload = request.get_json(silent=True)
+        if raw_payload is None:
+            raw_payload = {}
+        elif not isinstance(raw_payload, dict):
+            return jsonify(success=False, error='invalid_payload'), 400
+        identity = configured_identity()
+        llm_meta = None
+        try:
+            if identity['provider'] in LOCAL_OPEN_PROVIDERS:
+                llm_meta = readiness.model_metadata(
+                    identity['provider'],
+                    identity['base_url'],
+                    identity['model'],
+                    Config.LLM_API_KEY,
+                    'chat',
+                )
+            else:
+                llm_meta = readiness.peek_model_metadata(
+                    identity['provider'],
+                    identity['base_url'],
+                    identity['model'],
+                    Config.LLM_API_KEY,
+                    'chat',
+                )
+        except Exception:
+            llm_meta = None
+        try:
+            result = estimate_workflow_runtime(
+                raw_payload,
+                provider=identity['provider'],
+                model=identity['model'],
+                base_url=identity['base_url'],
+                llm_metadata=llm_meta if isinstance(llm_meta, dict) else None,
+            )
+        except ValueError as exc:
+            return jsonify(success=False, error=str(exc)), 400
+        response = jsonify(success=True, data=result)
+        response.headers['Cache-Control'] = 'no-store'
+        return response
 
     @bp.route('/quotas')
     def own_quotas():

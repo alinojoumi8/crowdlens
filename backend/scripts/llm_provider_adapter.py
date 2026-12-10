@@ -27,6 +27,7 @@ from openai.types.chat.chat_completion import Choice
 from openai.types.chat.chat_completion_chunk import ChatCompletionChunk
 from openai import AsyncStream, Stream
 from pydantic import BaseModel
+from app.config import LOCAL_OPEN_PROVIDERS, normalize_provider_name
 from app.services.workflow_execution import current_scope, transport_attempt, WorkflowHalt
 from app.utils.model_limits import anthropic_output_settings
 from app.utils.llm_text import clean_model_text
@@ -105,6 +106,10 @@ def _infer_provider(base_url: str, model: str) -> str:
         return "anthropic"
     if "ollama" in value or "11434" in value:
         return "ollama"
+    if "vllm" in value:
+        return "vllm"
+    if "llamacpp" in value or "llama.cpp" in value or "llama-cpp" in value or "llama-server" in value:
+        return "llamacpp"
     return "openai-compatible"
 
 
@@ -141,7 +146,9 @@ def resolve_oasis_llm_config(
         boost_provider = os.environ.get("LLM_BOOST_PROVIDER", "")
         boost_transport = os.environ.get("LLM_BOOST_TRANSPORT", "")
         raw_boost_base = _normalise_base_url(boost_base_url)
-        resolved_boost_provider = (boost_provider or _infer_provider(raw_boost_base, boost_model)).lower()
+        resolved_boost_provider = normalize_provider_name(
+            boost_provider or _infer_provider(raw_boost_base, boost_model)
+        )
         resolved_boost_transport = (boost_transport or _infer_transport(resolved_boost_provider, raw_boost_base)).lower()
         norm_boost_base = _normalise_base_url(raw_boost_base, transport=resolved_boost_transport)
         auth_boost_base = (
@@ -174,13 +181,16 @@ def resolve_oasis_llm_config(
         provider = os.environ.get("LLM_DEFAULT_PROVIDER", "")
         transport = os.environ.get("LLM_TRANSPORT", "")
         raw_base = _normalise_base_url(base_url)
-        provider = (provider or _infer_provider(raw_base, model)).lower()
+        provider = normalize_provider_name(provider or _infer_provider(raw_base, model))
         transport = (transport or _infer_transport(provider, raw_base)).lower()
         base_url = _normalise_base_url(raw_base, transport=transport)
 
-    if not api_key and (provider == "ollama" or _is_ollama_url(base_url)):
-        api_key = "ollama"
-    if not api_key:
+    if not (api_key or "").strip():
+        if provider in LOCAL_OPEN_PROVIDERS:
+            api_key = provider
+        elif _is_ollama_url(base_url):
+            api_key = "ollama"
+    if not (api_key or "").strip():
         raise ValueError("Missing API key: set LLM_API_KEY or OPENAI_API_KEY")
 
     return OasisLLMConfig(

@@ -539,7 +539,9 @@ class OasisProfileGenerator:
         """
 
         if self.client is None:
-            if not self.api_key:
+            from ..config import LOCAL_OPEN_PROVIDERS, normalize_provider_name
+
+            if not self.api_key and normalize_provider_name(Config.LLM_DEFAULT_PROVIDER) not in LOCAL_OPEN_PROVIDERS:
                 raise ValueError("LLM_API_KEY not configured")
             self.client = LLMClient(
                 api_key=self.api_key, base_url=self.base_url, model=self.model_name
@@ -1060,7 +1062,9 @@ Important:
     ) -> Dict[int, Dict[str, Any]]:
         """Generate a batch of 1-10 concise grounded personas in one chat_json call."""
         if self.client is None:
-            if not self.api_key:
+            from ..config import LOCAL_OPEN_PROVIDERS, normalize_provider_name
+
+            if not self.api_key and normalize_provider_name(Config.LLM_DEFAULT_PROVIDER) not in LOCAL_OPEN_PROVIDERS:
                 raise ValueError("LLM_API_KEY not configured")
             self.client = LLMClient(
                 api_key=self.api_key, base_url=self.base_url, model=self.model_name

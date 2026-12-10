@@ -35,6 +35,7 @@ from .services.benchmark_packs import (
     ingest_local_documents_to_simulation,
     isolated_sqlite_workspace,
     list_benchmark_packs,
+    render_benchmark_scorecard_markdown,
     run_all_benchmark_packs,
     run_benchmark_pack,
 )
@@ -345,12 +346,36 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_brun = bench_sub.add_parser("run", help="Run one or all 5 starter benchmark packs.")
     p_brun.add_argument(
+        "pack_target",
+        nargs="?",
+        default=None,
+        metavar="PACK",
+        help=f"Pack ID ({', '.join(BENCHMARK_PACKS.keys())}) or 'all' (default: all).",
+    )
+    p_brun.add_argument(
         "--pack",
-        default="all",
+        dest="pack_option",
+        default=None,
         help=f"Pack ID ({', '.join(BENCHMARK_PACKS.keys())}) or 'all'.",
     )
-    p_brun.add_argument("--json", action="store_true")
-    p_brun.add_argument("-o", "--output", default=None, help="Write JSON scorecard artifact to file.")
+    p_brun.add_argument(
+        "--format",
+        choices=("text", "markdown", "json"),
+        default="text",
+        help="Output format: text (default), markdown scorecard, or json.",
+    )
+    p_brun.add_argument(
+        "--scorecard",
+        action="store_true",
+        help="Emit a Markdown benchmark scorecard (alias for --format markdown).",
+    )
+    p_brun.add_argument("--json", action="store_true", help="Emit JSON output (alias for --format json).")
+    p_brun.add_argument(
+        "-o",
+        "--output",
+        default=None,
+        help="Write scorecard artifact to file (Markdown for --scorecard/--format markdown or .md files; JSON otherwise).",
+    )
 
     # crowdlens calibration
     p_cal = sub.add_parser("calibration", help="Inspect the workspace Phase 4 Calibration Ledger.")
@@ -379,9 +404,11 @@ def _route_logs_to_stderr(*, quiet: bool = False) -> None:
 def main(argv: Optional[Sequence[str]] = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
-    is_json = bool(getattr(args, "json", False))
-    _route_logs_to_stderr(quiet=bool(is_json or args.command == "mcp"))
-    work_ctx = redirect_stdout(sys.stderr) if is_json else nullcontext()
+    is_json = bool(getattr(args, "json", False) or getattr(args, "format", "text") == "json")
+    is_markdown = bool(getattr(args, "scorecard", False) or getattr(args, "format", "text") == "markdown")
+    structured_stdout = is_json or is_markdown
+    _route_logs_to_stderr(quiet=bool(structured_stdout or args.command == "mcp"))
+    work_ctx = redirect_stdout(sys.stderr) if structured_stdout else nullcontext()
 
     try:
         if args.command == "run":
@@ -427,17 +454,56 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 return 0
 
             if args.bench_action == "run":
+                pack_target = getattr(args, "pack_target", None)
+                pack_option = getattr(args, "pack_option", None)
+                if pack_target and pack_option and pack_target.strip().lower() != pack_option.strip().lower():
+                    raise BenchmarkError(
+                        f"Conflicting pack arguments: '{pack_target}' vs '--pack {pack_option}'"
+                    )
+                selected_pack = (pack_option or pack_target or "all").strip().lower()
+
                 with work_ctx:
-                    if args.pack == "all":
+                    if selected_pack == "all":
                         payload = run_all_benchmark_packs()
                     else:
-                        payload = run_benchmark_pack(args.pack)
-                _emit_output(
-                    payload,
-                    as_json=args.json,
-                    output_path=args.output,
-                    text=_format_benchmark_summary(payload),
+                        payload = run_benchmark_pack(selected_pack)
+
+                if args.json or args.format == "json":
+                    output_format = "json"
+                elif args.scorecard or args.format == "markdown":
+                    output_format = "markdown"
+                else:
+                    output_format = "text"
+
+                output_path = args.output
+                write_markdown = (
+                    output_format == "markdown"
+                    or (
+                        bool(output_path)
+                        and Path(output_path).suffix.lower() in {".md", ".markdown"}
+                        and output_format != "json"
+                    )
                 )
+                markdown_text = (
+                    render_benchmark_scorecard_markdown(payload)
+                    if (output_format == "markdown" or write_markdown)
+                    else None
+                )
+
+                if output_path:
+                    out = Path(output_path).expanduser().resolve()
+                    out.parent.mkdir(parents=True, exist_ok=True)
+                    if write_markdown and markdown_text is not None:
+                        out.write_text(markdown_text, encoding="utf-8")
+                    else:
+                        out.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+
+                if output_format == "json":
+                    print(json.dumps(payload, ensure_ascii=False, indent=2))
+                elif output_format == "markdown" and markdown_text is not None:
+                    print(markdown_text, end="")
+                else:
+                    print(_format_benchmark_summary(payload))
                 return 0
 
         if args.command == "calibration":

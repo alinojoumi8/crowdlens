@@ -6,3 +6,4 @@ export const getWorkflow = id => service.get(`/api/execution/${id}`)
 export const stopWorkflow = id => service.post(`/api/execution/${id}/stop`, {})
 
 export const reauthorizeWorkflow = (id, data) => service.post(`/api/execution/${id}/reauthorize`, data)
+export const estimateWorkflowRuntime = data => service.post('/api/execution/estimate', data)

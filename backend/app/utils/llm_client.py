@@ -20,7 +20,7 @@ from openai import OpenAI
 from openai import APIConnectionError, APITimeoutError, APIStatusError
 import requests
 
-from ..config import Config
+from ..config import Config, LOCAL_OPEN_PROVIDERS, normalize_provider_name
 from ..utils.logger import get_logger
 from ..services.workflow_execution import transport_attempt
 
@@ -183,12 +183,16 @@ class LLMClient:
         self.model = model or Config.LLM_MODEL_NAME
         self.timeout = timeout
 
-        is_ollama = self._is_ollama() or (
-            base_url is None and (Config.LLM_DEFAULT_PROVIDER or "").strip().lower() == "ollama"
+        normalized_provider = normalize_provider_name(Config.LLM_DEFAULT_PROVIDER)
+        is_configured_local = normalized_provider in LOCAL_OPEN_PROVIDERS and (
+            base_url is None
+            or (base_url or "").strip().rstrip("/") == (Config.LLM_BASE_URL or "").strip().rstrip("/")
         )
         if not (self.api_key or "").strip():
-            if is_ollama:
+            if self._is_ollama():
                 self.api_key = "ollama"
+            elif is_configured_local:
+                self.api_key = normalized_provider
             else:
                 raise ValueError("LLM_API_KEY not configured")
 

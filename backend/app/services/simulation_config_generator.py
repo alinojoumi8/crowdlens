@@ -283,7 +283,9 @@ class SimulationConfigGenerator:
         self.base_url = base_url or Config.LLM_BASE_URL
         self.model_name = model_name or Config.LLM_MODEL_NAME
 
-        if not self.api_key:
+        from ..config import LOCAL_OPEN_PROVIDERS, normalize_provider_name
+
+        if not self.api_key and normalize_provider_name(Config.LLM_DEFAULT_PROVIDER) not in LOCAL_OPEN_PROVIDERS:
             raise ValueError("LLM_API_KEY not configured")
 
         self.client = LLMClient(

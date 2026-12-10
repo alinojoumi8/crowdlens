@@ -612,6 +612,77 @@ function buildDemoCalibrationSummary(outcomes = [], totalCases = 1) {
   }
 }
 
+function buildDemoRuntimeEstimate(body = {}) {
+  const preset = String(body.preset || 'standard_litigation_prediction')
+  const reportDepth = String(
+    body.report_depth ||
+      (preset === 'quick_legal_read' ? 'fast' : preset === 'deep_adversarial_run' ? 'deep' : 'standard')
+  )
+  const runtimeMode = String(body.runtime_mode || 'realistic')
+  const platform = String(body.platform || 'parallel')
+  const evidenceOnly = Boolean(body.evidence_only)
+  const skipSimulation = Boolean(body.skip_simulation) || evidenceOnly
+
+  const fileBytes = Math.max(0, Number(body.file_bytes) || 0)
+  const fileCount = Math.max(0, Number(body.file_count) || 0)
+  const urlCount = Math.max(0, Number(body.url_count) || 0)
+  const sourceUnits = Math.max(1, fileCount + urlCount + Math.ceil(fileBytes / 25000))
+
+  const defaultAgents = preset === 'quick_legal_read' ? 12 : preset === 'deep_adversarial_run' ? 48 : 24
+  const defaultRounds = preset === 'quick_legal_read' ? 6 : preset === 'deep_adversarial_run' ? 24 : 12
+  const agentCount = Math.max(1, Math.min(200, Number(body.agent_count) || defaultAgents))
+  const rounds = Math.max(1, Math.min(240, Number(body.rounds) || defaultRounds))
+
+  const graphMin = Math.max(2, Math.min(40, sourceUnits * 2))
+  const graphMax = Math.max(graphMin + 2, Math.round(graphMin * 1.6))
+
+  const personaMin = skipSimulation ? 0 : Math.max(4, Math.round(agentCount * 0.6))
+  const personaMax = skipSimulation ? 0 : Math.max(personaMin + 2, agentCount + 2)
+
+  const platformFactor = platform === 'parallel' ? 1.5 : 1.0
+  const modeFactor = runtimeMode === 'fast' ? 0.55 : 1.0
+  const simMin = skipSimulation
+    ? 0
+    : Math.max(4, Math.round(rounds * Math.min(agentCount, 12) * 0.25 * platformFactor * modeFactor))
+  const simMax = skipSimulation ? 0 : Math.max(simMin + 4, Math.round(simMin * 1.55))
+
+  const reportBase = reportDepth === 'fast' ? 5 : reportDepth === 'deep' ? 18 : 10
+  const reportMin = reportBase
+  const reportMax = Math.round(reportBase * 1.6)
+
+  const minRequests = Math.max(1, graphMin + personaMin + simMin + reportMin)
+  const maxRequests = Math.max(minRequests + 2, graphMax + personaMax + simMax + reportMax)
+  const recommendedMaxRequests = Math.max(20, Math.ceil((maxRequests * 1.35) / 10) * 10)
+
+  const secondsPerReqMin = runtimeMode === 'fast' ? 1.8 : 2.5
+  const secondsPerReqMax = runtimeMode === 'fast' ? 3.2 : 4.5
+  const minSeconds = Math.max(15, Math.round(minRequests * secondsPerReqMin))
+  const maxSeconds = Math.max(minSeconds + 15, Math.round(maxRequests * secondsPerReqMax))
+  const recommendedMaxMinutes = Math.max(5, Math.ceil((maxSeconds * 1.5) / 60))
+
+  return {
+    provider: 'Static Demo (Offline)',
+    model: 'Preloaded Project Atlas Snapshot',
+    runtime_tier: 'demo',
+    parameter_size: null,
+    estimated_requests_min: minRequests,
+    estimated_requests_max: maxRequests,
+    recommended_max_requests: recommendedMaxRequests,
+    estimated_seconds_min: minSeconds,
+    estimated_seconds_max: maxSeconds,
+    recommended_max_minutes: recommendedMaxMinutes,
+    breakdown: {
+      graph_build: { min: graphMin, max: graphMax },
+      persona_prepare: { min: personaMin, max: personaMax },
+      simulation: { min: simMin, max: simMax },
+      report: { min: reportMin, max: reportMax },
+    },
+    notes: [
+      'Static demo estimate — offline mode executes 0 live LLM calls.',
+    ],
+  }
+}
+
 export function createDemoApiAdapter(initialState = createInitialDemoState()) {
   const state = initialState
   state.arenas ||= [buildDemoArenaRun(state, DEMO_IDS.simulationId, 'red_team_war_room', {}, 1)]
@@ -686,6 +757,9 @@ export function createDemoApiAdapter(initialState = createInitialDemoState()) {
           model: 'Preloaded Project Atlas Snapshot',
         })
       )
+    }
+    if (method === 'post' && pathname === '/api/execution/estimate') {
+      return Promise.resolve(okResponse(config, buildDemoRuntimeEstimate(body)))
     }
     if (method === 'get' && pathname === '/api/execution/resolve') {
       return Promise.resolve(okResponse(config, { workflow_id: 'wf_demo_atlas' }))

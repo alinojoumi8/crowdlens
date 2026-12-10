@@ -102,8 +102,8 @@ boundaries, current verification evidence, and remaining gaps.
 
 ## You stay in control
 
-- **Local-first & zero-container option.** Run completely locally with embedded SQLite (`GRAPH_BACKEND=sqlite`) — no external Neo4j required — or scale up with Docker Compose (Ollama + Neo4j). Hosted generation and embedding providers are optional; enabling them sends only the corresponding inputs to the configured provider. Website ingestion and optional market lookups also require network access.
-- **You set the limits.** Before generation starts, you authorize a maximum number of requests and minutes for the workflow. A request limit is not a monetary ceiling.
+- **Local-first & zero-container option.** Run completely locally with embedded SQLite (`GRAPH_BACKEND=sqlite`) — no external Neo4j required — or scale up with Docker Compose (Ollama + Neo4j). Keyless local open-weight servers are supported out of the box for **Ollama**, **vLLM**, and **llama.cpp** (`LLM_DEFAULT_PROVIDER=ollama|vllm|llamacpp`, no API key required), with live installed-model discovery and safe in-UI local model switching. Hosted generation and embedding providers are optional; enabling them sends only the corresponding inputs to the configured provider. Website ingestion and optional market lookups also require network access.
+- **You set the limits.** Before generation starts, CrowdLens shows a calibrated pre-authorization request and wall-time estimate, and you explicitly authorize a maximum number of requests and minutes for the workflow. Estimates and request limits are not provider billing caps or guarantees.
 - **Open source.** CrowdLens is AGPL-3.0. You can read the code that produces your report.
 
 ## A rehearsal, not a crystal ball
@@ -184,11 +184,24 @@ Local models need a capable machine. See the
 [hardware requirements](docs/setup.md#hardware-requirements) for memory, VRAM,
 and lighter model options.
 
+### Keyless local open-weight servers (`Ollama`, `vLLM`, `llama.cpp`)
+
+CrowdLens works out of the box with local OpenAI-compatible servers without setting `LLM_API_KEY`:
+
+- **Ollama:** `LLM_DEFAULT_PROVIDER=ollama`, `LLM_BASE_URL=http://localhost:11434/v1` (probes `/api/tags`).
+- **vLLM:** `LLM_DEFAULT_PROVIDER=vllm`, `LLM_BASE_URL=http://localhost:8000/v1` (probes `/v1/models`).
+- **llama.cpp (`llama-server`):** `LLM_DEFAULT_PROVIDER=llamacpp` (or `llama.cpp`), `LLM_BASE_URL=http://localhost:8080/v1` (probes `/v1/models`).
+
+Once reachable, the Readiness panel lists detected models and allows switching the active in-process model to any installed local model without modifying `.env` or triggering hidden downloads.
+
 ### Zero-setup CLI, MCP server & static demo (no Docker or local LLM required)
 
 ```bash
 # Run all 5 deterministic Starter Benchmark Packs on embedded SQLite
 ./scripts/crowdlens benchmark run --pack all
+
+# Export a Markdown benchmark scorecard across all 5 starter packs
+./scripts/crowdlens benchmark run all --scorecard -o scorecard.md
 
 # Audit a PRD, RFC, or policy draft with Missing Evidence Radar + Red-Team War Room
 ./scripts/crowdlens run docs/my-prd.md --requirement "Evaluate Q3 pricing rollout risks" --min-radar-score 60

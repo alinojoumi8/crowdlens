@@ -13,14 +13,21 @@ from urllib.parse import urlsplit
 
 import requests
 
+from ..config import LOCAL_OPEN_PROVIDERS, normalize_provider_name
+
 _SAFE_OLLAMA_MODEL_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$')
 _PARAM_SIZE_RE = re.compile(r'^\s*(\d+(?:\.\d+)?)\s*([bmBM])\s*$')
-_MODEL_TAG_BILLIONS_RE = re.compile(r'(?i)(?:^|[:\-_])(\d+(?:\.\d+)?)b(?:$|[:\-_])')
+_MODEL_TAG_BILLIONS_RE = re.compile(r'(?i)(?:^|[:\-_/\s])(\d+(?:\.\d+)?)b(?:$|[:\-_/.\s])')
 _EMBEDDING_HINTS = ('embed', 'bge-', 'e5-', 'minilm', 'rerank')
 _EMBEDDING_FAMILIES = {'bert', 'nomic-bert'}
 _MIN_RECOMMENDED_CHAT_BILLIONS = 7.0
 _MAX_REPORTED_MODELS = 20
 _MAX_SUGGESTED_MODELS = 5
+_LOCAL_PROVIDER_LABELS = {
+    'ollama': 'Ollama',
+    'vllm': 'vLLM',
+    'llamacpp': 'llama.cpp',
+}
 
 
 class ProbeCache:
@@ -51,6 +58,17 @@ class ProbeCache:
         finally:
             with self.lock:
                 self.running.discard(key)
+
+    def peek(self, key):
+        with self.lock:
+            cached = self.values.get(key)
+            if cached and time.monotonic() - cached[0] < self.ttl:
+                return {**copy.deepcopy(cached[1]), 'cached': True}
+            return None
+
+    def clear(self):
+        with self.lock:
+            self.values.clear()
 
 
 MODEL_CACHE = ProbeCache()
@@ -91,10 +109,13 @@ def _safe_ollama_pull_command(model):
     return None
 
 
-def _ollama_model_insights(rows, model, wanted, purpose):
+def _local_model_insights(rows, model, wanted, purpose, *, provider='ollama'):
     indexed = []
     for row in rows:
-        name = row.get('name') or row.get('model')
+        if provider == 'ollama':
+            name = row.get('name') or row.get('model')
+        else:
+            name = row.get('id') or row.get('name') or row.get('model')
         if isinstance(name, str) and name:
             indexed.append((name, row))
     all_names = sorted({name for name, _ in indexed})
@@ -102,27 +123,6 @@ def _ollama_model_insights(rows, model, wanted, purpose):
         'installed_models': all_names[:_MAX_REPORTED_MODELS],
         'installed_count': len(all_names),
     }
-
-    matched_row = next((row for name, row in indexed if name in wanted), None)
-    if matched_row is not None:
-        details = matched_row.get('details') if isinstance(matched_row.get('details'), dict) else {}
-        param_label = details.get('parameter_size') if isinstance(details.get('parameter_size'), str) else None
-        if param_label:
-            insights['parameter_size'] = param_label
-        if purpose == 'chat':
-            param_billions = _parse_parameter_billions(matched_row, model)
-            if param_billions is not None and param_billions < _MIN_RECOMMENDED_CHAT_BILLIONS:
-                size_text = param_label or f'{param_billions:g}B'
-                insights['model_warning'] = (
-                    f'Configured local model ({size_text}) is under 7B parameters. '
-                    'Structured graph extraction and multi-persona simulation work best with a 7B+ model '
-                    '(recommended: qwen2.5:14b or qwen2.5:32b).'
-                )
-        return insights
-
-    install_command = _safe_ollama_pull_command(model)
-    if install_command:
-        insights['install_command'] = install_command
 
     want_embedding = purpose == 'embedding'
     candidates = []
@@ -145,25 +145,65 @@ def _ollama_model_insights(rows, model, wanted, purpose):
     suggested = [name for _, _, name in candidates[:_MAX_SUGGESTED_MODELS]]
     if suggested:
         insights['suggested_models'] = suggested
+
+    matched_row = next((row for name, row in indexed if name in wanted), None)
+    if matched_row is not None:
+        details = matched_row.get('details') if isinstance(matched_row.get('details'), dict) else {}
+        param_label = details.get('parameter_size') if isinstance(details.get('parameter_size'), str) else None
+        param_billions = _parse_parameter_billions(matched_row, model)
+        if param_label:
+            insights['parameter_size'] = param_label
+        elif param_billions is not None:
+            insights['parameter_size'] = f'{param_billions:g}B'
+        if purpose == 'chat' and param_billions is not None and param_billions < _MIN_RECOMMENDED_CHAT_BILLIONS:
+            size_text = param_label or f'{param_billions:g}B'
+            insights['model_warning'] = (
+                f'Configured local model ({size_text}) is under 7B parameters. '
+                'Structured graph extraction and multi-persona simulation work best with a 7B+ model '
+                '(recommended: qwen2.5:14b or qwen2.5:32b).'
+            )
+        return insights
+
+    if provider == 'ollama':
+        install_command = _safe_ollama_pull_command(model)
+        if install_command:
+            insights['install_command'] = install_command
+
     return insights
 
 
+def _ollama_model_insights(rows, model, wanted, purpose):
+    return _local_model_insights(rows, model, wanted, purpose, provider='ollama')
+
+
 def model_metadata(provider, base_url, model, api_key=None, purpose=None):
-    provider = (provider or '').strip().lower()
+    provider = normalize_provider_name(provider)
     purpose_key = (purpose or '').strip().lower() or None
     key = (provider, base_url, model, purpose_key, hashlib.sha256((api_key or '').encode()).hexdigest())
     result = MODEL_CACHE.get(key, lambda: _model_metadata(provider, base_url, model, api_key, purpose=purpose_key))
     return {'provider': provider, 'model': model, **result}
 
 
+def peek_model_metadata(provider, base_url, model, api_key=None, purpose=None):
+    """Return cached metadata without triggering a network probe."""
+    provider = normalize_provider_name(provider)
+    purpose_key = (purpose or '').strip().lower() or None
+    key = (provider, base_url, model, purpose_key, hashlib.sha256((api_key or '').encode()).hexdigest())
+    cached = MODEL_CACHE.peek(key)
+    if cached is None:
+        return None
+    return {'provider': provider, 'model': model, **cached}
+
+
 def _model_metadata(provider, base_url, model, api_key, *, purpose=None):
+    provider = normalize_provider_name(provider)
     result = dict(provider=provider, model=model, configured=False, reachable=None,
                   model_available=None, healthy=False, inference_verified=False, probe='model_metadata_get')
     def outcome(state, message, **extra):
         return {**result, 'state': state, 'message': message, **extra}
     if provider == 'none':
         return outcome('disabled', 'Embeddings disabled; using local full-text keyword search.', configured=True, healthy=True, probe='none')
-    if not base_url or not model or (provider != 'ollama' and not api_key):
+    if not base_url or not model or (provider not in LOCAL_OPEN_PROVIDERS and not api_key):
         return outcome('unconfigured', 'Set the generation endpoint, model and required credentials.')
     result['configured'] = True
     try:
@@ -172,10 +212,20 @@ def _model_metadata(provider, base_url, model, api_key, *, purpose=None):
         return outcome('unconfigured', 'The configured endpoint URL is invalid.')
     if parsed.scheme not in {'http', 'https'} or not parsed.hostname or parsed.username or parsed.password or parsed.query or parsed.fragment:
         return outcome('unconfigured', 'Use an HTTP(S) endpoint without embedded credentials, query or fragment.')
-    if provider not in {'ollama', 'openai', 'minimax', 'gemini'}:
+    if provider not in {'ollama', 'openai', 'minimax', 'gemini', 'vllm', 'llamacpp'}:
         return outcome('unverified', 'This provider has no supported non-generation metadata check.')
     base_url = base_url.rstrip('/')
-    url = (base_url.removesuffix('/v1') + '/api/tags') if provider == 'ollama' else base_url + '/models'
+    if provider == 'ollama':
+        url = base_url.removesuffix('/v1') + '/api/tags'
+    elif provider in {'vllm', 'llamacpp'}:
+        if base_url.endswith('/models'):
+            url = base_url
+        elif base_url.endswith('/v1'):
+            url = base_url + '/models'
+        else:
+            url = base_url + '/v1/models'
+    else:
+        url = base_url + '/models'
     headers = ({'x-goog-api-key': api_key} if provider == 'gemini' else {'Authorization': 'Bearer ' + api_key}) if api_key else {}
     try:
         started = time.monotonic()
@@ -204,18 +254,24 @@ def _model_metadata(provider, base_url, model, api_key, *, purpose=None):
         wanted = {model, model + ':latest'} if provider == 'ollama' and ':' not in model else {model}
         if provider == 'gemini':
             wanted.add('models/' + model.removeprefix('models/'))
-        ollama_extra = _ollama_model_insights(rows, model, wanted, purpose) if provider == 'ollama' else {}
+        local_extra = _local_model_insights(rows, model, wanted, purpose, provider=provider) if provider in LOCAL_OPEN_PROVIDERS else {}
         if not wanted & identifiers:
             if payload.get('has_more') or payload.get('next_cursor') or payload.get('nextPageToken'):
-                return outcome('unverified', 'Model not found on the returned metadata page; listing is incomplete.', **ollama_extra)
+                return outcome('unverified', 'Model not found on the returned metadata page; listing is incomplete.', **local_extra)
             message = 'Configured model is absent from the returned model list. Check its name or install it explicitly.'
             if provider == 'ollama':
-                if ollama_extra.get('suggested_models'):
+                if local_extra.get('suggested_models'):
                     message = 'Configured model is absent from Ollama. Pull the model or switch to an installed model.'
-                elif ollama_extra.get('install_command'):
+                elif local_extra.get('install_command'):
                     message = 'Configured model is absent from Ollama. Pull the model before running a workflow.'
-            return outcome('missing_model', message, model_available=False, **ollama_extra)
-        return outcome('reachable', 'Configured model is listed. Inference has not been tested.', healthy=True, model_available=True, **ollama_extra)
+            elif provider in {'vllm', 'llamacpp'}:
+                label = _LOCAL_PROVIDER_LABELS[provider]
+                if local_extra.get('suggested_models'):
+                    message = f'Configured model is absent from the local {label} server. Load the model or switch to a served model.'
+                else:
+                    message = f'Configured model is absent from the local {label} server. Check the served model name.'
+            return outcome('missing_model', message, model_available=False, **local_extra)
+        return outcome('reachable', 'Configured model is listed. Inference has not been tested.', healthy=True, model_available=True, **local_extra)
     except requests.Timeout:
         return outcome('unavailable', 'Metadata check timed out. Check the endpoint and retry.', reachable=False)
     except requests.RequestException:
