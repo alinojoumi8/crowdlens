@@ -155,7 +155,7 @@ async function selectLocalModel() {
     await refresh({ preserveFeedback: true })
   } catch (exc) {
     if (active) {
-      selectError.value = exc?.response?.data?.error || exc?.message || 'Failed to switch local model.'
+      selectError.value = exc?.response?.data?.message || exc?.response?.data?.error || exc?.message || 'Failed to switch local model.'
       schedule()
     }
   } finally {

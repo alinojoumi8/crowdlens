@@ -292,7 +292,7 @@ def estimate_workflow_runtime(
         field="rounds",
         default=defaults["rounds"],
         minimum=1,
-        maximum=100,
+        maximum=1000,
     )
     explicit_active = _parse_bounded_int(
         _first_present(data, "active_agents_per_round", "active_per_round"),

@@ -1,4 +1,5 @@
 """Application status: liveness is separate from non-generation readiness."""
+import json
 import os
 from pathlib import Path
 from flask import current_app, g, jsonify, request
@@ -123,6 +124,19 @@ def select_local_model():
     installed = probe.get('installed_models') if isinstance(probe, dict) else None
     if not isinstance(installed, list) or model not in installed:
         return jsonify(success=False, error='model_not_installed'), 400
+
+    if model != Config.LLM_MODEL_NAME:
+        ledger = current_app.extensions.get('workflow_ledger')
+        if ledger is not None:
+            with ledger.transaction() as db:
+                for row in db.execute('SELECT payload FROM workflow_requests').fetchall():
+                    req = json.loads(row[0])
+                    if req.get('finished_at') is None:
+                        return jsonify(
+                            success=False,
+                            error='active_workflow_in_flight',
+                            message='Cannot switch local models while a workflow request is in flight. Wait for it to finish or stop the active workflow first.',
+                        ), 409
 
     # In-process update only: never modify .env or pull models.
     Config.LLM_MODEL_NAME = model

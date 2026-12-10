@@ -283,9 +283,18 @@ const loadConfiguration = async () => {
     error.value = errorMessage(exc)
   }
 }
-const handleModelChanged = async () => {
+const handleModelChanged = async (event) => {
   if (isUnmounted) return
-  if (!workflowId.value) authorizationKey = generateRequestKey()
+  const nextModel = event?.detail?.model || null
+  if (props.authorize && workflowId.value && (!nextModel || status.value?.model !== nextModel)) {
+    generation++
+    workflowId.value = null
+    status.value = null
+    authorizationKey = generateRequestKey()
+    emit('authorized', null)
+  } else if (!workflowId.value) {
+    authorizationKey = generateRequestKey()
+  }
   await loadConfiguration()
   if (isUnmounted) return
   if (props.authorize && !workflowId.value && hasEstimateSources(props.estimateContext)) {

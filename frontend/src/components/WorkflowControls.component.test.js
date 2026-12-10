@@ -564,3 +564,67 @@ it('discards stale out-of-order estimate responses and preserves user-edited lim
   expect(inputs[0].element.value).toBe('175')
   expect(inputs[1].element.value).toBe('45')
 })
+
+it('invalidates an existing pre-start authorization and re-estimates when crowdlens:model-changed switches to another model', async () => {
+  vi.useFakeTimers()
+  getExecutionConfiguration
+    .mockResolvedValueOnce({ data: { provider: 'ollama', model: 'qwen2.5:32b', controls_available: true, configured: true } })
+    .mockResolvedValueOnce({ data: { provider: 'ollama', model: 'llama3.1:8b', controls_available: true, configured: true } })
+  authorizeWorkflow.mockResolvedValueOnce({
+    data: {
+      workflow_id: 'wf_model_a',
+      state: 'authorized',
+      admission_closed: false,
+      admitted: 0,
+      max_requests: 60,
+      in_flight: 0,
+      provider: 'ollama',
+      model: 'qwen2.5:32b'
+    }
+  })
+  estimateWorkflowRuntime
+    .mockResolvedValueOnce({
+      data: {
+        provider: 'ollama', model: 'qwen2.5:32b', runtime_tier: 'local_large', parameter_size: '32B',
+        estimated_requests_min: 30, estimated_requests_max: 50, recommended_max_requests: 70,
+        estimated_seconds_min: 300, estimated_seconds_max: 600, recommended_max_minutes: 15
+      }
+    })
+    .mockResolvedValueOnce({
+      data: {
+        provider: 'ollama', model: 'llama3.1:8b', runtime_tier: 'local_medium', parameter_size: '8B',
+        estimated_requests_min: 30, estimated_requests_max: 50, recommended_max_requests: 70,
+        estimated_seconds_min: 40, estimated_seconds_max: 90, recommended_max_minutes: 5
+      }
+    })
+
+  wrapper = mount(WorkflowControls, {
+    props: {
+      authorize: true,
+      inputDescription: 'brief.md; test',
+      inputFingerprint: 'fp_switch',
+      estimateContext: { file_bytes: 5000, file_count: 1, url_count: 0 }
+    }
+  })
+  await flushPromises()
+  await vi.advanceTimersByTimeAsync(160)
+  await flushPromises()
+
+  // Authorize workflow for model A (qwen2.5:32b)
+  await wrapper.findAll('button').find(b => b.text().includes('Authorize')).trigger('click')
+  await flushPromises()
+  expect(wrapper.emitted('authorized').at(-1)).toEqual(['wf_model_a'])
+  expect(wrapper.text()).toContain('Workflow authorized.')
+
+  // Switch local model to model B (llama3.1:8b) before starting the run
+  window.dispatchEvent(new CustomEvent('crowdlens:model-changed', {
+    detail: { provider: 'ollama', model: 'llama3.1:8b' }
+  }))
+  await flushPromises()
+
+  // Existing authorization for model A must be cleared so the user re-authorizes for model B
+  expect(wrapper.emitted('authorized').at(-1)).toEqual([null])
+  expect(wrapper.text()).toContain('llama3.1:8b')
+  expect(wrapper.text()).not.toContain('Workflow authorized.')
+  expect(wrapper.get('.runtime-estimate').text()).toContain('local model · 8B')
+})

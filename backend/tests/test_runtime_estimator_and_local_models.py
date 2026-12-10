@@ -288,6 +288,23 @@ def test_estimator_fast_track_depths_platforms_and_bounds():
     )
     assert zero_chunks["breakdown"]["ontology_and_graph"]["requests_min"] > 2
 
+    # High round counts (e.g., 240-round Deep preset) must not silently clamp at 100
+    est_100 = estimate_workflow_runtime(
+        {"mode": "deep", "platform": "twitter", "agents": 10, "active_agents_per_round": 5, "rounds": 100},
+        provider="openai",
+        model="gpt-4o",
+    )
+    est_240 = estimate_workflow_runtime(
+        {"mode": "deep", "platform": "twitter", "agents": 10, "active_agents_per_round": 5, "rounds": 240},
+        provider="openai",
+        model="gpt-4o",
+    )
+    assert est_240["breakdown"]["simulation_rounds"]["requests_min"] == 240 * 5
+    assert est_240["breakdown"]["simulation_rounds"]["requests_min"] > (
+        est_100["breakdown"]["simulation_rounds"]["requests_min"]
+    )
+    assert est_240["estimated_seconds_max"] > est_100["estimated_seconds_max"]
+
 
 def test_execution_estimate_endpoint_uses_metadata_and_handles_errors_gracefully(pr67_app, monkeypatch):
     _app, client = pr67_app
@@ -442,6 +459,80 @@ def test_keyless_vllm_and_llamacpp_across_config_client_execution_and_oasis(
     assert oasis_cfg.api_key == expected_provider
     assert oasis_cfg.model == model
 
+    # 5. Step 2 Prepare helpers (SimulationConfigGenerator + OasisProfileGenerator) work keyless
+    from app.services.oasis_profile_generator import OasisProfileGenerator
+    from app.services.simulation_config_generator import SimulationConfigGenerator
+
+    cfg_gen = SimulationConfigGenerator()
+    assert cfg_gen.client.api_key == expected_provider
+
+    captured = []
+
+    def fake_chat(self, *, messages, temperature=0.7, max_tokens=2000, response_format=None):
+        captured.append(self.api_key)
+        return json.dumps({
+            "bio": "Grounded stakeholder",
+            "persona": "Transit riders weigh commute speed against daily toll costs.",
+            "age": 30,
+            "gender": "other",
+            "mbti": "ISTJ",
+            "country": "US",
+            "profession": "Commuter Association",
+            "interested_topics": ["Transit"],
+        })
+
+    def fake_chat_json(self, *, messages, temperature=0.7, max_tokens=2000):
+        captured.append(self.api_key)
+        return {
+            "profiles": [
+                {
+                    "entity_index": 0,
+                    "name": "Transit Riders",
+                    "bio": "Grounded stakeholder",
+                    "persona": "Transit riders weigh commute speed against daily toll costs.",
+                    "age": 30,
+                    "gender": "other",
+                }
+            ],
+        }
+
+    monkeypatch.setattr(LLMClient, "chat", fake_chat)
+    monkeypatch.setattr(LLMClient, "chat_json", fake_chat_json)
+
+    # Single-entity profile path
+    single_gen = OasisProfileGenerator()
+    single_res = single_gen._generate_profile_with_llm(
+        entity_name="Transit Riders",
+        entity_type="Group",
+        entity_summary="Daily rail and bus commuters.",
+        entity_attributes={},
+        context="City congestion pricing review",
+    )
+    assert single_gen.client is not None
+    assert single_gen.client.api_key == expected_provider
+    assert single_res["bio"] == "Grounded stakeholder"
+
+    # Batched profile chunk path
+    batch_gen = OasisProfileGenerator()
+    batch_res = batch_gen._generate_profiles_chunk_with_llm(
+        chunk_specs=[
+            {
+                "entity_index": 0,
+                "name": "Transit Riders",
+                "entity_type": "Group",
+                "is_individual": False,
+                "role": "stakeholder",
+                "stance_info": {"stance": "support", "rationale": "Faster buses"},
+                "summary": "Daily rail and bus commuters.",
+                "context": "City congestion pricing review",
+            }
+        ]
+    )
+    assert batch_gen.client is not None
+    assert batch_gen.client.api_key == expected_provider
+    assert 0 in batch_res
+    assert captured == [expected_provider, expected_provider]
+
 
 # ============== 3. Safe Local Model Switcher ==============
 
@@ -563,6 +654,59 @@ def test_select_local_model_bypasses_stale_cache(pr67_app, monkeypatch):
     assert resp.json["data"]["model"] == "qwen2.5:32b"
     assert resp.json["data"]["llm"]["parameter_size"] == "32.8B"
     assert Config.LLM_MODEL_NAME == "qwen2.5:32b"
+
+
+def test_select_local_model_blocks_switch_while_workflow_request_in_flight(pr67_app, monkeypatch):
+    app, client = pr67_app
+
+    served = {
+        "models": [
+            {"name": "qwen2.5:14b", "details": {"parameter_size": "14.8B"}},
+            {"name": "llama3.1:8b", "details": {"parameter_size": "8.0B"}},
+        ]
+    }
+    monkeypatch.setattr(readiness.requests, "get", lambda *a, **k: FakeHTTPResponse(served))
+
+    # Authorize a workflow and admit one unfinished in-flight request
+    auth_resp = client.post(
+        "/api/execution/authorize",
+        json={
+            "confirmed": True,
+            "provider": "ollama",
+            "model": "qwen2.5:14b",
+            "input_description": "In-flight model switch guard test",
+            "max_requests": 10,
+            "max_seconds": 300,
+            "request_key": "req_key_inflight_guard",
+        },
+    )
+    assert auth_resp.status_code == 201
+    wf = auth_resp.json["data"]
+    ledger = app.extensions["workflow_ledger"]
+    ticket = ledger.admit(
+        wf["workflow_id"],
+        wf["epoch"],
+        stage="ontology",
+        model="qwen2.5:14b",
+        base_url=Config.LLM_BASE_URL,
+    )
+
+    # Switching to a different model while a request is in flight must fail with 409
+    blocked = client.post("/api/status/select-local-model", json={"model": "llama3.1:8b"})
+    assert blocked.status_code == 409
+    assert blocked.json["error"] == "active_workflow_in_flight"
+    assert Config.LLM_MODEL_NAME == "qwen2.5:14b"
+
+    # Re-selecting the already active model remains allowed
+    same = client.post("/api/status/select-local-model", json={"model": "qwen2.5:14b"})
+    assert same.status_code == 200
+
+    # Once the in-flight request completes, switching succeeds cleanly
+    ledger.finish(ticket, status="succeeded")
+    allowed = client.post("/api/status/select-local-model", json={"model": "llama3.1:8b"})
+    assert allowed.status_code == 200
+    assert allowed.json["data"]["model"] == "llama3.1:8b"
+    assert Config.LLM_MODEL_NAME == "llama3.1:8b"
 
 
 # ============== 4. Benchmark Scorecard Markdown & CLI ==============
