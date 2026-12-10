@@ -320,11 +320,14 @@ class SimulationRunner:
         config: Dict[str, Any],
         runtime_mode: Optional[str] = None,
     ) -> bool:
-        return (
-            cls._effective_runtime_mode(config, runtime_mode) == "fast"
-            or cls._resolve_report_depth(config) == "fast"
-            or bool(config.get("disable_interviews"))
-        )
+        if config.get("disable_interviews"):
+            return True
+        effective_mode = cls._effective_runtime_mode(config, runtime_mode)
+        if effective_mode == "fast":
+            return True
+        if effective_mode:
+            return False
+        return cls._resolve_report_depth(config) == "fast"
 
     @classmethod
     def _should_use_fast_runner(
@@ -335,10 +338,13 @@ class SimulationRunner:
     ) -> bool:
         agent_count = len(config.get("agent_configs") or [])
         economy_enabled = bool((config.get("economy") or {}).get("enabled", False))
-        is_fast = (
-            cls._effective_runtime_mode(config, runtime_mode) == "fast"
-            or cls._resolve_report_depth(config) == "fast"
-        )
+        effective_mode = cls._effective_runtime_mode(config, runtime_mode)
+        if effective_mode == "fast":
+            is_fast = True
+        elif effective_mode:
+            is_fast = False
+        else:
+            is_fast = cls._resolve_report_depth(config) == "fast"
         return (
             is_fast
             and platform == "twitter"
@@ -476,6 +482,80 @@ class SimulationRunner:
                 os.unlink(temp_path)
         
         cls._run_states[state.simulation_id] = state
+
+    @classmethod
+    def _sync_simulation_state(cls, run_state: SimulationRunState) -> None:
+        """Sync SimulationManager's state.json when a run finishes, stops, or fails."""
+        from .simulation_manager import SimulationManager, SimulationStatus
+        from .quota_io import remediation
+
+        status_map = {
+            RunnerStatus.COMPLETED: SimulationStatus.COMPLETED,
+            RunnerStatus.FAILED: SimulationStatus.FAILED,
+            RunnerStatus.STOPPED: SimulationStatus.STOPPED,
+        }
+        target_status = status_map.get(run_state.runner_status)
+        if target_status is None:
+            return
+
+        sim_id = run_state.simulation_id
+        updated = False
+        same_dir = (
+            os.path.abspath(SimulationManager.SIMULATION_DATA_DIR)
+            == os.path.abspath(cls.RUN_STATE_DIR)
+        )
+        if same_dir:
+            try:
+                with without_execution_scope(), remediation():
+                    manager = SimulationManager()
+                    sim_state = manager.get_simulation(sim_id)
+                    if sim_state is not None:
+                        sim_state.status = target_status
+                        if run_state.current_round:
+                            sim_state.current_round = max(sim_state.current_round, run_state.current_round)
+                        if target_status == SimulationStatus.FAILED and run_state.error:
+                            sim_state.error = run_state.error
+                        elif target_status in (SimulationStatus.COMPLETED, SimulationStatus.STOPPED):
+                            sim_state.error = None
+                        manager._save_simulation_state(sim_state)
+                        updated = True
+            except Exception as exc:
+                logger.debug("SimulationManager state.json sync skipped for %s: %s", sim_id, exc)
+
+        state_file = os.path.join(cls.RUN_STATE_DIR, sim_id, "state.json")
+        if not updated and os.path.exists(state_file):
+            try:
+                with without_execution_scope(), remediation():
+                    with open(state_file, "r", encoding="utf-8") as handle:
+                        data = json.load(handle)
+                    data["status"] = target_status.value
+                    if run_state.current_round:
+                        data["current_round"] = max(int(data.get("current_round") or 0), run_state.current_round)
+                    if target_status == SimulationStatus.FAILED and run_state.error:
+                        data["error"] = run_state.error
+                    elif target_status in (SimulationStatus.COMPLETED, SimulationStatus.STOPPED):
+                        data["error"] = None
+                    data["updated_at"] = datetime.now().isoformat()
+                    temp_path = None
+                    try:
+                        with tempfile.NamedTemporaryFile(
+                            mode="w",
+                            encoding="utf-8",
+                            dir=os.path.dirname(state_file),
+                            prefix=".state.",
+                            suffix=".tmp",
+                            delete=False,
+                        ) as handle:
+                            temp_path = handle.name
+                            json.dump(data, handle, ensure_ascii=False, indent=2)
+                            handle.flush()
+                            os.fsync(handle.fileno())
+                        os.replace(temp_path, state_file)
+                    finally:
+                        if temp_path and os.path.exists(temp_path):
+                            os.unlink(temp_path)
+            except Exception as exc:
+                logger.warning("Failed to sync state.json for %s: %s", sim_id, exc)
 
     @classmethod
     def reconcile_persisted_runs(cls) -> Dict[str, int]:
@@ -905,6 +985,7 @@ class SimulationRunner:
                         state.twitter_running = False
                         state.completed_at = state.completed_at or datetime.now().isoformat()
                         cls._save_run_state(state)
+                    cls._sync_simulation_state(state)
             except WorkflowHalt as exc:
                 from .quota_io import remediation
                 with without_execution_scope(), remediation():
@@ -913,6 +994,7 @@ class SimulationRunner:
                         state.error = exc.reason
                         state.twitter_running = False
                     cls._save_run_state(state)
+                    cls._sync_simulation_state(state)
             except OwnershipLost:
                 return
             except Exception as exc:
@@ -923,6 +1005,7 @@ class SimulationRunner:
                         state.error = str(exc)
                         state.twitter_running = False
                         cls._save_run_state(state)
+                    cls._sync_simulation_state(state)
             finally:
                 if cls._graph_memory_enabled.get(simulation_id, False):
                     try:
@@ -1026,6 +1109,8 @@ class SimulationRunner:
                 
                 # Update status
                 cls._save_run_state(state)
+                if state.runner_status in {RunnerStatus.COMPLETED, RunnerStatus.FAILED, RunnerStatus.STOPPED}:
+                    cls._sync_simulation_state(state)
                 time.sleep(2)
             
             output_thread = getattr(process, '_crowdlens_output_thread', None)
@@ -1085,6 +1170,7 @@ class SimulationRunner:
                 state.twitter_running = False
                 state.reddit_running = False
                 cls._save_run_state(state)
+                cls._sync_simulation_state(state)
             
         except WorkflowHalt as exc:
             from .quota_io import remediation
@@ -1096,6 +1182,7 @@ class SimulationRunner:
                     state.runner_status = RunnerStatus.FAILED
                     state.error = exc.reason
                 cls._save_run_state(state)
+                cls._sync_simulation_state(state)
         except OwnershipLost:
             if cls._processes.get(simulation_id) is process and process.poll() is None:
                 cls._terminate_process(process, simulation_id)
@@ -1107,6 +1194,7 @@ class SimulationRunner:
                     state.runner_status = RunnerStatus.FAILED
                     state.error = str(e)
                     cls._save_run_state(state)
+                    cls._sync_simulation_state(state)
         
         finally:
             if cls._processes.get(simulation_id) is not process:
@@ -1401,9 +1489,13 @@ class SimulationRunner:
         state.twitter_running = False
         state.reddit_running = False
         cls._save_run_state(state)
+        cls._sync_simulation_state(state)
         
-        # Stop graph memory updater
-        if cls._graph_memory_enabled.get(simulation_id, False):
+        # Stop graph memory updater immediately only when no in-process fast worker is still finishing a round;
+        # active fast runs clean up GraphMemoryManager in their own finally block after the in-flight round exits.
+        fast_worker = cls._monitor_threads.get(simulation_id) if fast_stop is not None else None
+        fast_in_flight = fast_stop is not None and (fast_worker is None or fast_worker.is_alive())
+        if cls._graph_memory_enabled.get(simulation_id, False) and not fast_in_flight:
             try:
                 GraphMemoryManager.stop_updater(simulation_id)
                 logger.info(f"Graph memory update stopped: simulation_id={simulation_id}")
@@ -2097,12 +2189,33 @@ class SimulationRunner:
         
         # Check if there is content to clean (avoid empty process printing useless logs)
         has_processes = bool(cls._processes)
+        has_fast_runs = bool(cls._fast_stop_events)
         has_updaters = bool(cls._graph_memory_enabled)
         
-        if not has_processes and not has_updaters:
+        if not has_processes and not has_fast_runs and not has_updaters:
             return  # No content to clean, return silently
         
         logger.info("Cleaning up all simulation processes...")
+
+        # Signal any active in-process fast runs to stop before tearing down graph updaters
+        for simulation_id, stop_event in list(cls._fast_stop_events.items()):
+            try:
+                stop_event.set()
+                worker = cls._monitor_threads.get(simulation_id)
+                if worker and worker is not threading.current_thread() and worker.is_alive():
+                    worker.join(timeout=5)
+                state = cls.get_run_state(simulation_id)
+                if state and state.runner_status not in {RunnerStatus.COMPLETED, RunnerStatus.FAILED, RunnerStatus.STOPPED}:
+                    state.runner_status = RunnerStatus.STOPPED
+                    state.twitter_running = False
+                    state.reddit_running = False
+                    state.completed_at = datetime.now().isoformat()
+                    state.error = "Server closed, simulation terminated"
+                    cls._save_run_state(state)
+                    cls._sync_simulation_state(state)
+            except Exception as e:
+                logger.error(f"Failed to clean up fast simulation: {simulation_id}, error={e}")
+        cls._fast_stop_events.clear()
         
         # First stop all graph memory updaters (stop_all prints logs internally)
         try:
@@ -2219,7 +2332,7 @@ class SimulationRunner:
         def cleanup_handler(signum=None, frame=None):
             """Signal handler: clean up simulation processes first, then call original handler"""
             # Only print logs if there are processes to clean
-            if cls._processes or cls._graph_memory_enabled:
+            if cls._processes or cls._fast_stop_events or cls._graph_memory_enabled:
                 logger.info(f"Received signal {signum}, starting cleanup...")
             cls.cleanup_all_simulations()
             
@@ -2263,9 +2376,14 @@ class SimulationRunner:
         Get list of all running simulation IDs
         """
         running = []
-        for sim_id, process in cls._processes.items():
+        for sim_id, process in list(cls._processes.items()):
             if visible("simulation", sim_id) and process.poll() is None:
                 running.append(sim_id)
+        for sim_id, stop_event in list(cls._fast_stop_events.items()):
+            if sim_id not in running and visible("simulation", sim_id) and not stop_event.is_set():
+                worker = cls._monitor_threads.get(sim_id)
+                if worker is None or worker.is_alive():
+                    running.append(sim_id)
         return running
     
     # ============== Interview functionality ==============

@@ -338,6 +338,14 @@ const closeDetailPanel = () => {
   selectedItem.value = null
   expandedSelfLoops.value = new Set() // Reset expand state
   emit('select-node', null)
+  if (props.forensicHighlight) {
+    applyForensicHighlight()
+  } else {
+    if (nodeSelectionRef) nodeSelectionRef.attr('stroke', '#fff').attr('stroke-width', 2.5)
+    if (linkSelectionRef) linkSelectionRef.attr('stroke', '#C0C0C0').attr('stroke-width', 1.5)
+    if (linkLabelBgRef) linkLabelBgRef.attr('fill', 'rgba(255,255,255,0.95)')
+    if (linkLabelsRef) linkLabelsRef.attr('fill', '#666')
+  }
 }
 
 let currentSimulation = null
@@ -826,7 +834,16 @@ const renderGraph = () => {
     })
     .on('mouseleave', (event, d) => {
       if (!selectedItem.value || selectedItem.value.data?.uuid !== d.rawData.uuid) {
-        d3.select(event.target).attr('stroke', '#fff').attr('stroke-width', 2.5)
+        if (props.forensicHighlight) {
+          applyForensicHighlight()
+          if (selectedItem.value?.type === 'node') {
+            node.filter(n => n.rawData?.uuid === selectedItem.value.data?.uuid)
+              .attr('stroke', '#E91E63')
+              .attr('stroke-width', 4)
+          }
+        } else {
+          d3.select(event.target).attr('stroke', '#fff').attr('stroke-width', 2.5)
+        }
       }
     })
 

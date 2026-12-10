@@ -21,6 +21,7 @@ import copy
 from datetime import datetime, timezone
 import json
 import logging
+import math
 import os
 import re
 from typing import Any, Dict, List, Optional, Tuple
@@ -224,15 +225,24 @@ def fork_simulation(
         raise CounterfactualError(f"Baseline simulation does not exist: {src_id}")
 
     source_dir = manager._get_simulation_dir(src_id)
-    source_config = manager.get_simulation_config(src_id)
-    new_config = copy.deepcopy(source_config) if isinstance(source_config, dict) else {
-        "project_id": source_state.project_id,
-        "graph_id": source_state.graph_id,
-        "simulation_requirement": "",
-        "time_config": {"total_simulation_hours": 12, "minutes_per_round": 60},
-        "agent_configs": [],
-        "event_config": {"hot_topics": [], "narrative_direction": "", "initial_posts": [], "scheduled_events": []},
-    }
+    config_path = os.path.join(source_dir, "simulation_config.json")
+    has_config_file = os.path.isfile(config_path) and not os.path.islink(config_path)
+    source_config = manager.get_simulation_config(src_id) if has_config_file else None
+    has_agent_configs = bool(
+        isinstance(source_config, dict)
+        and isinstance(source_config.get("agent_configs"), list)
+        and len(source_config.get("agent_configs")) > 0
+    )
+    has_profile_file = any(
+        os.path.isfile(os.path.join(source_dir, filename))
+        and not os.path.islink(os.path.join(source_dir, filename))
+        for filename in _PROFILE_FILES
+    )
+    if not (isinstance(source_config, dict) and (has_agent_configs or has_profile_file)):
+        raise CounterfactualError(
+            "Prepare the baseline simulation in Step 2 before forking a counterfactual branch."
+        )
+    new_config = copy.deepcopy(source_config)
 
     chosen_poster_id = _resolve_poster_agent_id(new_config, poster_agent_id)
     applied_overrides = _apply_assumption_overrides(new_config, assumption_overrides)
@@ -380,6 +390,61 @@ def _latest_report_for_sim(simulation_id: str):
         return None
 
 
+def _overlay_live_run_state(
+    manager: SimulationManager,
+    sim: SimulationState,
+    *,
+    actions_max_round: int = 0,
+) -> Tuple[str, int]:
+    """Overlay live SimulationRunner run_state status and round counts onto persisted SimulationState."""
+    status = sim.status.value
+    current_round = max(int(sim.current_round or 0), int(actions_max_round or 0))
+    run_status_val = ""
+    run_round = 0
+
+    try:
+        from .simulation_runner import SimulationRunner
+
+        run_state = SimulationRunner.get_run_state(sim.simulation_id)
+    except Exception:
+        run_state = None
+
+    if run_state is not None:
+        raw_status = getattr(run_state, "runner_status", None)
+        run_status_val = raw_status.value if hasattr(raw_status, "value") else str(raw_status or "")
+        run_round = max(
+            int(getattr(run_state, "current_round", 0) or 0),
+            int(getattr(run_state, "twitter_current_round", 0) or 0),
+            int(getattr(run_state, "reddit_current_round", 0) or 0),
+        )
+    else:
+        run_state_path = os.path.join(manager._get_simulation_dir(sim.simulation_id), "run_state.json")
+        if os.path.isfile(run_state_path) and not os.path.islink(run_state_path):
+            try:
+                with open(run_state_path, "r", encoding="utf-8") as handle:
+                    disk_data = json.load(handle)
+                if isinstance(disk_data, dict):
+                    run_status_val = str(disk_data.get("runner_status") or "")
+                    run_round = max(
+                        int(disk_data.get("current_round") or 0),
+                        int(disk_data.get("twitter_current_round") or 0),
+                        int(disk_data.get("reddit_current_round") or 0),
+                    )
+            except (OSError, ValueError, TypeError):
+                pass
+
+    normalized = run_status_val.strip().lower()
+    if normalized and normalized != "idle":
+        if normalized in {"starting", "running"}:
+            status = "running"
+        elif normalized in {"stopping", "stopped"}:
+            status = "stopped"
+        elif normalized in {"paused", "completed", "failed"}:
+            status = normalized
+
+    return status, max(current_round, run_round)
+
+
 def list_simulation_branches(simulation_id: str) -> Dict[str, Any]:
     """List lineage branches and project-sibling simulations available for comparison."""
     sim_id = _validate_sim_id(simulation_id)
@@ -402,12 +467,13 @@ def list_simulation_branches(simulation_id: str) -> Dict[str, Any]:
         sim_root = str(meta.get("root_simulation_id") or sim.simulation_id)
         report = _latest_report_for_sim(sim.simulation_id)
         cfg = manager.get_simulation_config(sim.simulation_id) or {}
+        effective_status, effective_round = _overlay_live_run_state(manager, sim)
         entry = {
             "simulation_id": sim.simulation_id,
             "project_id": sim.project_id,
             "graph_id": sim.graph_id,
-            "status": sim.status.value,
-            "current_round": sim.current_round,
+            "status": effective_status,
+            "current_round": effective_round,
             "created_at": sim.created_at,
             "branch_label": meta.get("branch_label") or ("Baseline" if sim.simulation_id == root_id else sim.simulation_id),
             "is_counterfactual": bool(meta.get("is_counterfactual")),
@@ -462,19 +528,20 @@ def _read_simulation_actions(sim_dir: str) -> Dict[str, Any]:
                     if not isinstance(row, dict):
                         continue
                     if row.get("event_type") in {"simulation_start", "simulation_end", "round_start", "round_end"}:
-                        rnum = row.get("round")
+                        rnum = row.get("round") if row.get("round") is not None else row.get("round_num")
                         if isinstance(rnum, int) and rnum > max_round:
                             max_round = rnum
                         continue
                     action_type = str(row.get("action_type") or "").upper()
                     if not action_type or action_type == "DO_NOTHING":
                         continue
-                    rnum = row.get("round")
+                    rnum = row.get("round") if row.get("round") is not None else row.get("round_num")
                     if isinstance(rnum, int) and rnum > max_round:
                         max_round = rnum
                     args = row.get("action_args") if isinstance(row.get("action_args"), dict) else {}
                     content = str(
-                        args.get("content")
+                        args.get("quote_content")
+                        or args.get("content")
                         or args.get("text")
                         or args.get("comment")
                         or args.get("body")
@@ -766,7 +833,12 @@ def _extract_forecast_metrics(report) -> Tuple[str, Dict[str, float]]:
         return "unavailable", {}
 
     metrics: Dict[str, float] = {}
-    outcomes = forecast.get("outcomes") or forecast.get("headline_outcomes") or forecast.get("summary_table")
+    outcomes = (
+        forecast.get("probabilities")
+        or forecast.get("outcomes")
+        or forecast.get("headline_outcomes")
+        or forecast.get("summary_table")
+    )
     if isinstance(outcomes, list):
         for item in outcomes:
             if not isinstance(item, dict):
@@ -775,16 +847,32 @@ def _extract_forecast_metrics(report) -> Tuple[str, Dict[str, float]]:
             prob = item.get("probability")
             if prob is None:
                 prob = item.get("p")
-            if label and isinstance(prob, (int, float)) and not isinstance(prob, bool):
+            if (
+                label
+                and isinstance(prob, (int, float))
+                and not isinstance(prob, bool)
+                and math.isfinite(float(prob))
+            ):
                 metrics[label] = round(float(prob), 4)
     elif isinstance(outcomes, dict):
         for label, val in outcomes.items():
-            if isinstance(val, (int, float)) and not isinstance(val, bool):
+            if isinstance(val, (int, float)) and not isinstance(val, bool) and math.isfinite(float(val)):
                 metrics[str(label)] = round(float(val), 4)
+
+    numeric = forecast.get("numeric")
+    if isinstance(numeric, dict):
+        pe = numeric.get("point_estimate")
+        if isinstance(pe, (int, float)) and not isinstance(pe, bool) and math.isfinite(float(pe)):
+            metrics["point_estimate"] = round(float(pe), 4)
 
     for scalar_key in ("point_estimate", "expected_value", "confidence"):
         val = forecast.get(scalar_key)
-        if isinstance(val, (int, float)) and not isinstance(val, bool):
+        if (
+            scalar_key not in metrics
+            and isinstance(val, (int, float))
+            and not isinstance(val, bool)
+            and math.isfinite(float(val))
+        ):
             metrics[scalar_key] = round(float(val), 4)
 
     return ("available" if metrics else "unavailable"), metrics
@@ -949,6 +1037,8 @@ def compare_simulations(
 
     net_support_a = counts_a["supportive"] - counts_a["opposing"]
     net_support_b = counts_b["supportive"] - counts_b["opposing"]
+    status_a, round_a = _overlay_live_run_state(manager, sim_a, actions_max_round=actions_a["max_round"])
+    status_b, round_b = _overlay_live_run_state(manager, sim_b, actions_max_round=actions_b["max_round"])
 
     return {
         "schema_version": "crowdlens-branch-diff-v1",
@@ -958,8 +1048,8 @@ def compare_simulations(
             "project_id": sim_a.project_id,
             "graph_id": sim_a.graph_id,
             "label": meta_a.get("branch_label") or "Baseline",
-            "status": sim_a.status.value,
-            "current_round": max(sim_a.current_round, actions_a["max_round"]),
+            "status": status_a,
+            "current_round": round_a,
             "report_id": report_a.report_id if report_a else None,
         },
         "branch": {
@@ -967,8 +1057,8 @@ def compare_simulations(
             "project_id": sim_b.project_id,
             "graph_id": sim_b.graph_id,
             "label": meta_b.get("branch_label") or f"Branch {b_id}",
-            "status": sim_b.status.value,
-            "current_round": max(sim_b.current_round, actions_b["max_round"]),
+            "status": status_b,
+            "current_round": round_b,
             "report_id": report_b.report_id if report_b else None,
         },
         "intervention": {

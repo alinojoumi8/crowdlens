@@ -51,6 +51,7 @@
         <div v-if="error" class="workflow-error" role="alert">
           <p>{{ error }}</p>
           <button v-if="canRetryGraph" :disabled="startingGraph" @click="startBuildGraph">Retry graph build</button>
+          <button v-else-if="missingPendingUpload" type="button" @click="router.push('/')">Return to Upload</button>
           <button v-else-if="currentProjectId === 'new'" :disabled="loading" @click="handleNewProject">Retry upload</button>
         </div>
         <!-- Step 1: Graph Build -->
@@ -106,8 +107,12 @@ const loading = ref(false)
 const startingGraph = ref(false)
 const graphLoading = ref(false)
 const error = ref('')
-const canRetryGraph = computed(() => projectData.value?.status === 'failed' && !!projectData.value?.ontology)
+const missingPendingUpload = ref(false)
 const projectData = ref(null)
+const canRetryGraph = computed(() => {
+  const status = projectData.value?.status
+  return !!projectData.value?.ontology && (status === 'failed' || (status === 'ontology_generated' && !!error.value))
+})
 const graphData = ref(null)
 const currentPhase = ref(-1) // -1: Upload, 0: Ontology, 1: Build, 2: Complete
 const graphBuildSettings = ref({
@@ -124,6 +129,7 @@ const systemLogs = ref([])
 // Polling timers
 let pollTimer = null
 let graphPollTimer = null
+let isUnmounted = false
 
 // --- Computed Layout Styles ---
 const leftPanelStyle = computed(() => {
@@ -206,10 +212,12 @@ const handleNewProject = async () => {
   const pending = getPendingUpload()
   const pendingUrls = pending.urls || []
   if (!pending.isPending || (pending.files.length === 0 && pendingUrls.length === 0)) {
-    error.value = 'No pending files or URLs found.'
+    missingPendingUpload.value = true
+    error.value = 'Pending upload was cleared (e.g. after page reload). Return to Upload to select your sources again.'
     addLog('Error: No pending files or URLs found for new project.')
     return
   }
+  missingPendingUpload.value = false
 
   try {
     loading.value = true
@@ -231,6 +239,7 @@ const handleNewProject = async () => {
     if (pending.caseId) formData.append('case_id', pending.caseId)
 
     const res = await generateOntology(formData)
+    if (isUnmounted) return
     if (res.success) {
       clearPendingUpload()
       currentProjectId.value = res.data.project_id
@@ -245,10 +254,11 @@ const handleNewProject = async () => {
       addLog(`Error generating ontology: ${error.value}`)
     }
   } catch (err) {
+    if (isUnmounted) return
     error.value = err.message
     addLog(`Exception in handleNewProject: ${err.message}`)
   } finally {
-    loading.value = false
+    if (!isUnmounted) loading.value = false
   }
 }
 
@@ -257,6 +267,7 @@ const loadProject = async () => {
     loading.value = true
     addLog(`Loading project ${currentProjectId.value}...`)
     const res = await getProject(currentProjectId.value)
+    if (isUnmounted) return
     if (res.success) {
       projectData.value = res.data
       updatePhaseByStatus(res.data.status)
@@ -277,10 +288,11 @@ const loadProject = async () => {
       addLog(`Error loading project: ${res.error}`)
     }
   } catch (err) {
+    if (isUnmounted) return
     error.value = err.message
     addLog(`Exception in loadProject: ${err.message}`)
   } finally {
-    loading.value = false
+    if (!isUnmounted) loading.value = false
   }
 }
 
@@ -295,7 +307,7 @@ const updatePhaseByStatus = (status) => {
 }
 
 const startBuildGraph = async () => {
-  if (startingGraph.value) return
+  if (startingGraph.value || isUnmounted) return
   startingGraph.value = true
   error.value = ''
   try {
@@ -307,24 +319,31 @@ const startBuildGraph = async () => {
       project_id: currentProjectId.value,
       ...graphBuildSettings.value
     })
+    if (isUnmounted) return
     if (res.success) {
       addLog(`Graph build task started. Task ID: ${res.data.task_id}`)
       startGraphPolling({ intervalMs: 60000 })
       startPollingTask(res.data.task_id)
     } else {
-      error.value = res.error
-      addLog(`Error starting build: ${res.error}`)
+      currentPhase.value = 0
+      buildProgress.value = null
+      error.value = res.error || 'Failed to start graph build'
+      addLog(`Error starting build: ${error.value}`)
     }
   } catch (err) {
+    if (isUnmounted) return
+    currentPhase.value = 0
+    buildProgress.value = null
     error.value = err.message
     addLog(`Exception in startBuildGraph: ${err.message}`)
   } finally {
-    startingGraph.value = false
+    if (!isUnmounted) startingGraph.value = false
   }
 }
 
 const startGraphPolling = ({ intervalMs = 60000, fetchImmediately = false } = {}) => {
   stopGraphPolling()
+  if (isUnmounted) return
   addLog(`Started slow graph data polling every ${Math.round(intervalMs / 1000)}s during build...`)
   const poll = noOverlap(fetchGraphData)
   if (fetchImmediately) {
@@ -334,11 +353,14 @@ const startGraphPolling = ({ intervalMs = 60000, fetchImmediately = false } = {}
 }
 
 const fetchGraphData = async () => {
+  if (isUnmounted) return
   try {
     // Refresh project info to check for graph_id
     const projRes = await getProject(currentProjectId.value)
+    if (isUnmounted) return
     if (projRes.success && projRes.data.graph_id) {
       const gRes = await getGraphData(projRes.data.graph_id)
+      if (isUnmounted) return
       if (gRes.success) {
         graphData.value = gRes.data
         const nodeCount = gRes.data.node_count || gRes.data.nodes?.length || 0
@@ -352,6 +374,8 @@ const fetchGraphData = async () => {
 }
 
 const startPollingTask = (taskId) => {
+  stopPolling()
+  if (isUnmounted) return
   // One wrapper for the first call and the timer, so a slow first call is not overtaken.
   const poll = noOverlap(() => pollTaskStatus(taskId))
   poll()
@@ -359,8 +383,10 @@ const startPollingTask = (taskId) => {
 }
 
 const pollTaskStatus = async (taskId) => {
+  if (isUnmounted) return
   try {
     const res = await getTaskStatus(taskId)
+    if (isUnmounted) return
     if (res.success) {
       const task = res.data
       
@@ -386,6 +412,7 @@ const pollTaskStatus = async (taskId) => {
         
         // Final load
         const projRes = await getProject(currentProjectId.value)
+        if (isUnmounted) return
         if (projRes.success && projRes.data.graph_id) {
             projectData.value = projRes.data
             await loadGraph(projRes.data.graph_id)
@@ -396,6 +423,7 @@ const pollTaskStatus = async (taskId) => {
         error.value = task.message || task.error || 'Graph build failed'
         currentPhase.value = 0
         const project = await getProject(currentProjectId.value)
+        if (isUnmounted) return
         if (project.success) projectData.value = project.data
         addLog(`Graph build task failed: ${task.error}`)
       }
@@ -406,10 +434,12 @@ const pollTaskStatus = async (taskId) => {
 }
 
 const loadGraph = async (graphId) => {
+  if (isUnmounted) return
   graphLoading.value = true
   addLog(`Loading full graph data: ${graphId}`)
   try {
     const res = await getGraphData(graphId)
+    if (isUnmounted) return
     if (res.success) {
       graphData.value = res.data
       addLog('Graph data loaded successfully.')
@@ -417,9 +447,9 @@ const loadGraph = async (graphId) => {
       addLog(`Failed to load graph data: ${res.error}`)
     }
   } catch (e) {
-    addLog(`Exception loading graph: ${e.message}`)
+    if (!isUnmounted) addLog(`Exception loading graph: ${e.message}`)
   } finally {
-    graphLoading.value = false
+    if (!isUnmounted) graphLoading.value = false
   }
 }
 
@@ -450,6 +480,7 @@ onMounted(() => {
 })
 
 onUnmounted(() => {
+  isUnmounted = true
   stopPolling()
   stopGraphPolling()
 })

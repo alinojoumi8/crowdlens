@@ -5,7 +5,10 @@ import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from ..storage import Neo4jStorage
+from flask import current_app, has_app_context
+
+from ..config import Config
+from ..storage import Neo4jStorage, SqliteGraphStorage
 from ..storage.embedding_service import EmbeddingService
 
 
@@ -47,7 +50,45 @@ def summarize_latencies(latencies: List[float]) -> Dict[str, float]:
     }
 
 
-def benchmark_provider(provider: str, queries: List[str], graph_id: Optional[str], limit: int) -> Dict[str, Any]:
+def _resolve_benchmark_storage(
+    graph_id: Optional[str],
+    service: EmbeddingService,
+    explicit_storage: Any = None,
+) -> tuple[Any, bool]:
+    """Return (storage, owns_storage) supporting SQLite, active Flask storage, and Neo4j."""
+    if not graph_id:
+        return None, False
+    if explicit_storage is not None:
+        return explicit_storage, False
+
+    app_storage = current_app.extensions.get("neo4j_storage") if has_app_context() else None
+    if app_storage is not None:
+        app_emb_info = getattr(getattr(app_storage, "_embedding", None), "info", None)
+        same_provider = getattr(app_emb_info, "provider_id", None) == service.info.provider_id
+        if isinstance(app_storage, SqliteGraphStorage):
+            if same_provider:
+                return app_storage, False
+            return SqliteGraphStorage(db_path=app_storage.path, embedding_service=service), True
+        if isinstance(app_storage, Neo4jStorage):
+            if same_provider:
+                return app_storage, False
+            if Config.NEO4J_URI and Config.NEO4J_PASSWORD:
+                return Neo4jStorage(embedding_service=service), True
+            return app_storage, False
+        return app_storage, False
+
+    if str(Config.GRAPH_BACKEND or "").strip().lower() == "sqlite":
+        return SqliteGraphStorage(embedding_service=service), True
+    return Neo4jStorage(embedding_service=service), True
+
+
+def benchmark_provider(
+    provider: str,
+    queries: List[str],
+    graph_id: Optional[str],
+    limit: int,
+    storage: Any = None,
+) -> Dict[str, Any]:
     service = EmbeddingService(provider=provider)
     result: Dict[str, Any] = {
         "provider": service.info.to_dict(),
@@ -60,7 +101,7 @@ def benchmark_provider(provider: str, queries: List[str], graph_id: Optional[str
     embed_latencies: List[float] = []
     search_latencies: List[float] = []
 
-    storage = Neo4jStorage(embedding_service=service) if graph_id else None
+    resolved_storage, owns_storage = _resolve_benchmark_storage(graph_id, service, explicit_storage=storage)
     try:
         for query in queries:
             query_result: Dict[str, Any] = {
@@ -81,9 +122,9 @@ def benchmark_provider(provider: str, queries: List[str], graph_id: Optional[str
                 embed_latencies.append(elapsed_ms)
                 query_result["embedding_ms"] = round(elapsed_ms, 2)
 
-                if storage and graph_id:
+                if resolved_storage and graph_id:
                     start = time.perf_counter()
-                    search = storage.search(graph_id, query, limit=limit, scope="both")
+                    search = resolved_storage.search(graph_id, query, limit=limit, scope="both")
                     search_ms = (time.perf_counter() - start) * 1000
                     search_latencies.append(search_ms)
                     query_result["graph_search_ms"] = round(search_ms, 2)
@@ -94,8 +135,8 @@ def benchmark_provider(provider: str, queries: List[str], graph_id: Optional[str
 
             result["queries"].append(query_result)
     finally:
-        if storage:
-            storage.close()
+        if resolved_storage and owns_storage:
+            resolved_storage.close()
 
     result["embedding_latency"] = summarize_latencies(embed_latencies)
     result["graph_search_latency"] = summarize_latencies(search_latencies)
@@ -130,9 +171,13 @@ def run_embedding_benchmark(
     providers: List[str],
     queries: Optional[List[str]] = None,
     limit: int = 10,
+    storage: Any = None,
 ) -> Dict[str, Any]:
     selected_queries = queries or DEFAULT_QUERIES
-    results = [benchmark_provider(provider, selected_queries, graph_id, limit) for provider in providers]
+    results = [
+        benchmark_provider(provider, selected_queries, graph_id, limit, storage=storage)
+        for provider in providers
+    ]
     return {
         "graph_id": graph_id,
         "query_count": len(selected_queries),

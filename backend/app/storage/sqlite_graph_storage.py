@@ -746,11 +746,9 @@ class SqliteGraphStorage(GraphStorage):
                 "Embeddings are disabled (EMBEDDING_PROVIDER=none). Configure an embedding provider before re-embedding."
             )
 
-        # Allow upgrading a previously keyword-only graph to an active vector provider.
-        graph_info = self.get_graph_embedding_info(graph_id)
-        if graph_info.get("provider") != "none" and not self._is_graph_embedding_compatible(graph_info):
-            status = self.get_embedding_status(graph_id)
-            raise EmbeddingError("; ".join(status.get("issues") or ["Graph embedding provider mismatch"]))
+        # Validate graph exists; allow migrating from any previous provider/model
+        # (including keyword-only or a different vector provider) to the active provider.
+        self.get_graph_embedding_info(graph_id)
 
         with self._transaction() as conn:
             node_rows = conn.execute(
@@ -1270,19 +1268,24 @@ class SqliteGraphStorage(GraphStorage):
     # ----------------------------------------------------------------
 
     @owned("graph", "graph_id")
-    def get_all_nodes(self, graph_id: str, limit: int = 2000) -> List[Dict[str, Any]]:
+    def get_all_nodes(self, graph_id: str, limit: int = 2000, include_memories: bool = False) -> List[Dict[str, Any]]:
+        memory_clause = "" if include_memories else 'AND labels_json NOT LIKE \'%"AgentMemory"%\''
         with self._transaction() as conn:
             rows = conn.execute(
-                """
+                f"""
                 SELECT uuid, name, labels_json, summary, attributes_json, created_at
                 FROM entities
                 WHERE graph_id = ?
+                {memory_clause}
                 ORDER BY created_at DESC
                 LIMIT ?
                 """,
                 (graph_id, limit),
             ).fetchall()
-            return [self._row_to_node_dict(row) for row in rows]
+            nodes = [self._row_to_node_dict(row) for row in rows]
+            if not include_memories:
+                nodes = [node for node in nodes if "AgentMemory" not in (node.get("labels") or [])]
+            return nodes
 
     def get_node(self, uuid: str) -> Optional[Dict[str, Any]]:
         with self._transaction() as conn:
@@ -1688,27 +1691,37 @@ class SqliteGraphStorage(GraphStorage):
         }
 
     @owned("graph", "graph_id")
-    def get_graph_data(self, graph_id: str) -> Dict[str, Any]:
+    def get_graph_data(self, graph_id: str, include_memories: bool = False) -> Dict[str, Any]:
+        node_memory_clause = "" if include_memories else 'AND labels_json NOT LIKE \'%"AgentMemory"%\''
+        edge_memory_clause = (
+            ""
+            if include_memories
+            else 'AND src.labels_json NOT LIKE \'%"AgentMemory"%\' AND tgt.labels_json NOT LIKE \'%"AgentMemory"%\''
+        )
         with self._transaction() as conn:
             node_rows = conn.execute(
-                """
+                f"""
                 SELECT uuid, name, labels_json, summary, attributes_json, created_at
                 FROM entities WHERE graph_id = ?
+                {node_memory_clause}
                 """,
                 (graph_id,),
             ).fetchall()
             edge_rows = conn.execute(
-                """
+                f"""
                 SELECT r.*, src.name AS src_name, tgt.name AS tgt_name
                 FROM relations r
                 JOIN entities src ON src.uuid = r.source_uuid
                 JOIN entities tgt ON tgt.uuid = r.target_uuid
                 WHERE r.graph_id = ?
+                {edge_memory_clause}
                 """,
                 (graph_id,),
             ).fetchall()
 
         nodes = [self._row_to_node_dict(row) for row in node_rows]
+        if not include_memories:
+            nodes = [node for node in nodes if "AgentMemory" not in (node.get("labels") or [])]
         edges = []
         for row in edge_rows:
             ed = self._row_to_edge_dict(row)

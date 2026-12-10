@@ -269,6 +269,81 @@ def _write_run_state_atomic(sim_dir: str, payload: Dict[str, Any]) -> None:
             os.unlink(temp_path)
 
 
+def _resolve_poster_agent_id(item: Dict[str, Any], agents: Dict[int, Dict[str, Any]]) -> int:
+    """Safely resolve poster_agent_id with entity-name lookup fallback."""
+    raw_id = item.get("poster_agent_id")
+    if raw_id is not None and not isinstance(raw_id, bool):
+        try:
+            parsed = int(raw_id)
+            if parsed in agents:
+                return parsed
+        except (TypeError, ValueError):
+            pass
+
+    candidates = []
+    for key in ("poster_name", "entity_name", "author_name"):
+        val = str(item.get(key) or "").strip().lower()
+        if val:
+            candidates.append(val)
+    if isinstance(raw_id, str) and raw_id.strip():
+        candidates.append(raw_id.strip().lower())
+
+    for candidate in candidates:
+        for aid, agent in agents.items():
+            if str(agent.get("name") or "").strip().lower() == candidate:
+                return aid
+            if str(agent.get("username") or "").strip().lower() == candidate:
+                return aid
+
+    if agents:
+        return next(iter(agents.keys()))
+    return 0
+
+
+def _sync_state_json_status(
+    simulation_dir: str,
+    status_value: str,
+    *,
+    current_round: Optional[int] = None,
+    error: Optional[str] = None,
+) -> None:
+    """Sync state.json in simulation_dir when FastTwitterSimRunner reaches a terminal state."""
+    state_file = os.path.join(simulation_dir, "state.json")
+    if not os.path.exists(state_file):
+        return
+    try:
+        with open(state_file, "r", encoding="utf-8") as handle:
+            data = json.load(handle)
+        data["status"] = status_value
+        if current_round is not None:
+            data["current_round"] = max(int(data.get("current_round") or 0), int(current_round))
+        if status_value == "failed" and error:
+            data["error"] = error
+        elif status_value in ("completed", "stopped"):
+            data["error"] = None
+        data["updated_at"] = datetime.now().isoformat()
+        temp_path = None
+        try:
+            with tempfile.NamedTemporaryFile(
+                mode="w",
+                encoding="utf-8",
+                dir=simulation_dir,
+                prefix=".state.",
+                suffix=".tmp",
+                delete=False,
+            ) as handle:
+                temp_path = handle.name
+                json.dump(data, handle, ensure_ascii=False, indent=2)
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.replace(temp_path, state_file)
+        finally:
+            if temp_path and os.path.exists(temp_path):
+                os.unlink(temp_path)
+    except Exception as exc:
+        logger.warning("FastSim failed to sync state.json in %s: %s", simulation_dir, exc)
+
+
 def _elapsed_hours(completed_round: int, minutes_per_round: int) -> float:
     raw = (completed_round * max(1, int(minutes_per_round))) / 60.0
     return int(raw) if raw.is_integer() else round(raw, 2)
@@ -499,7 +574,8 @@ class FastTwitterSimRunner:
                 {"role": "user", "content": user_prompt},
             ],
             temperature=0.6,
-            max_tokens=512,
+            max_tokens=1536,
+            disable_reasoning=True,
         )
 
     def _apply_decision(
@@ -728,9 +804,7 @@ class FastTwitterSimRunner:
             )
             initial_count = 0
             for post in (self.config.get("event_config") or {}).get("initial_posts") or []:
-                agent_id = int(post.get("poster_agent_id", 0) or 0)
-                if agent_id not in agents and agents:
-                    agent_id = next(iter(agents.keys()))
+                agent_id = _resolve_poster_agent_id(post, agents)
                 agent = agents.get(agent_id, {"agent_id": agent_id, "name": f"Agent_{agent_id}"})
                 content = str(post.get("content") or "").strip()
                 if not content:
@@ -780,15 +854,14 @@ class FastTwitterSimRunner:
                     effective_config, round_num, simulated_hour, "twitter"
                 )
                 if scheduled_events:
+                    event_context_parts: List[str] = []
                     for event in scheduled_events:
-                        agent_id = int(event.get("poster_agent_id", 0) or 0)
-                        if agent_id not in agents and agents:
-                            agent_id = next(iter(agents.keys()))
+                        agent_id = _resolve_poster_agent_id(event, agents)
                         agent = agents.get(agent_id, {"agent_id": agent_id, "name": f"Agent_{agent_id}"})
                         content = str(event.get("content") or "").strip()
                         if not content:
                             continue
-                        event_context = f"{event.get('title', 'Scheduled event')}: {content}"
+                        event_context_parts.append(f"{event.get('title', 'Scheduled event')}: {content}")
                         self._record_action_event(
                             round_num=round_num,
                             agent_id=agent_id,
@@ -817,6 +890,8 @@ class FastTwitterSimRunner:
                             success=True,
                         )
                         total_actions += 1
+                    if event_context_parts:
+                        event_context = " | ".join(event_context_parts)
 
                 _append_jsonl(
                     self.actions_log_path,
@@ -936,8 +1011,29 @@ class FastTwitterSimRunner:
                     self.state.runner_status = RunnerStatus.COMPLETED
                     self.state.completed_at = datetime.now().isoformat()
                     self._persist_state()
+                self._check_control_boundaries()
+                _sync_state_json_status(
+                    self.simulation_dir,
+                    "completed",
+                    current_round=completed_rounds,
+                )
                 self._log_line(
                     f"Completed in-process fast Twitter simulation: rounds={total_rounds}, actions={total_actions}"
+                )
+            else:
+                if self.state is not None:
+                    from .simulation_runner import RunnerStatus
+
+                    if self.state.runner_status != RunnerStatus.COMPLETED:
+                        self.state.twitter_running = False
+                        self.state.runner_status = RunnerStatus.STOPPED
+                        self.state.completed_at = self.state.completed_at or datetime.now().isoformat()
+                        self._persist_state()
+                self._check_control_boundaries()
+                _sync_state_json_status(
+                    self.simulation_dir,
+                    "stopped",
+                    current_round=completed_rounds,
                 )
 
             return {
@@ -948,6 +1044,20 @@ class FastTwitterSimRunner:
                 "db_path": self.db_path,
                 "actions_log_path": self.actions_log_path,
             }
+        except OwnershipLost:
+            raise
+        except Exception as exc:
+            try:
+                self._check_control_boundaries()
+            except OwnershipLost:
+                raise exc
+            _sync_state_json_status(
+                self.simulation_dir,
+                "failed",
+                current_round=completed_rounds,
+                error=str(exc),
+            )
+            raise
         finally:
             conn.close()
 

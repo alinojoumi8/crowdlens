@@ -112,13 +112,36 @@ def _parse_json_object(
     try:
         value = json.loads(cleaned)
     except json.JSONDecodeError as strict_error:
+        decoder = json.JSONDecoder()
+        leading_prose = False
         try:
-            value, end = json.JSONDecoder().raw_decode(cleaned)
+            value, end = decoder.raw_decode(cleaned)
         except json.JSONDecodeError:
-            raise LLMResponseError(
-                f"invalid_llm_json (line {strict_error.lineno}, column {strict_error.colno})",
-                finish_reason=finish_reason,
-            ) from strict_error
+            idx = cleaned.find("{")
+            if idx <= 0:
+                raise LLMResponseError(
+                    f"invalid_llm_json (line {strict_error.lineno}, column {strict_error.colno})",
+                    finish_reason=finish_reason,
+                ) from strict_error
+            if _contains_additional_json_container(cleaned[:idx]):
+                raise LLMResponseError(
+                    "LLM returned multiple JSON values",
+                    finish_reason=finish_reason,
+                )
+            try:
+                value, rel_end = decoder.raw_decode(cleaned[idx:])
+            except json.JSONDecodeError:
+                raise LLMResponseError(
+                    f"invalid_llm_json (line {strict_error.lineno}, column {strict_error.colno})",
+                    finish_reason=finish_reason,
+                ) from strict_error
+            if not isinstance(value, dict):
+                raise LLMResponseError(
+                    "LLM JSON response must be a top-level JSON object",
+                    finish_reason=finish_reason,
+                )
+            end = idx + rel_end
+            leading_prose = True
 
         trailing = cleaned[end:].strip()
         if trailing:
@@ -128,6 +151,8 @@ def _parse_json_object(
                     finish_reason=finish_reason,
                 )
             logger.warning("Ignoring trailing prose after a complete LLM JSON object")
+        if leading_prose:
+            logger.warning("Ignoring leading prose before a complete LLM JSON object")
 
     if not isinstance(value, dict):
         raise LLMResponseError(
@@ -158,8 +183,14 @@ class LLMClient:
         self.model = model or Config.LLM_MODEL_NAME
         self.timeout = timeout
 
-        if not self.api_key:
-            raise ValueError("LLM_API_KEY not configured")
+        is_ollama = self._is_ollama() or (
+            base_url is None and (Config.LLM_DEFAULT_PROVIDER or "").strip().lower() == "ollama"
+        )
+        if not (self.api_key or "").strip():
+            if is_ollama:
+                self.api_key = "ollama"
+            else:
+                raise ValueError("LLM_API_KEY not configured")
 
         self.client = OpenAI(
             api_key=self.api_key,
@@ -208,11 +239,22 @@ class LLMClient:
         """Send chat request to an Anthropic Messages compatible endpoint."""
         self._last_finish_reason = None
         system_messages = [m.get("content", "") for m in messages if m.get("role") == "system"]
-        chat_messages = [
-            {"role": m.get("role", "user"), "content": m.get("content", "")}
-            for m in messages
-            if m.get("role") != "system"
-        ]
+        chat_messages: List[Dict[str, Any]] = []
+        for m in messages:
+            role = m.get("role", "user")
+            if role == "system":
+                continue
+            content = m.get("content", "")
+            if role == "user" and chat_messages and chat_messages[-1]["role"] == "user":
+                prev = chat_messages[-1]["content"]
+                if isinstance(prev, str) and isinstance(content, str):
+                    chat_messages[-1]["content"] = f"{prev}\n\n{content}" if (prev and content) else (prev or content)
+                else:
+                    prev_blocks = prev if isinstance(prev, list) else ([{"type": "text", "text": str(prev)}] if prev else [])
+                    next_blocks = content if isinstance(content, list) else ([{"type": "text", "text": str(content)}] if content else [])
+                    chat_messages[-1]["content"] = prev_blocks + next_blocks
+            else:
+                chat_messages.append({"role": role, "content": content})
 
         effective_max_tokens = 4096 if max_tokens is None else max_tokens
         effort = reasoning_effort or "low"
@@ -226,7 +268,13 @@ class LLMClient:
         if temperature is not None:
             body["temperature"] = temperature
 
-        url = f"{self.base_url.rstrip('/')}/v1/messages"
+        base = (self.base_url or "").rstrip("/")
+        if base.endswith("/v1/messages"):
+            url = base
+        else:
+            if base.endswith("/v1"):
+                base = base[:-3]
+            url = f"{base}/v1/messages"
         headers = {
             "x-api-key": self.api_key,
             "anthropic-version": "2023-06-01",
@@ -514,65 +562,128 @@ class LLMClient:
             raise ValueError("max_attempts must be at least 1")
 
         if disable_reasoning and self._is_ollama():
-            backup_call = dict(
-                messages=messages,
-                temperature=temperature,
-                max_tokens=max_tokens,
-                response_format={"type": "json_object"},
-                **({k: v for k, v in dict(
+            backup_extra = {
+                k: v for k, v in dict(
                     request_timeout=request_timeout,
                     request_max_retries=request_max_retries,
                     usage_callback=usage_callback,
                     reasoning_effort=reasoning_effort,
-                ).items() if v is not None}),
-            )
+                ).items() if v is not None
+            }
             backup = self._backup()
-            if backup and primary_limited(self.model, self.base_url):
-                response = backup.chat(**backup_call)
-                self._last_finish_reason = getattr(backup, "_last_finish_reason", None)
-            else:
-                base_url = (self.base_url or "").rstrip("/")
-                if base_url.endswith("/v1"):
-                    base_url = base_url[:-3]
-                options: Dict[str, Any] = {
-                    "temperature": temperature,
-                }
-                if max_tokens is not None:
-                    options["num_predict"] = max_tokens
-                if self._num_ctx:
-                    options["num_ctx"] = self._num_ctx
-                started = time.monotonic()
-                try:
-                    with transport_attempt(self.model, self.base_url) as receipt:
-                        native_response = requests.post(
-                            f"{base_url}/api/chat",
-                            json={"model": self.model, "messages": messages, "stream": False,
-                                  "think": False, "format": "json", "options": options},
-                            timeout=self.timeout if request_timeout is None else request_timeout,
-                        )
-                        receipt['http_status'] = getattr(native_response, 'status_code', 200)
-                        native_response.raise_for_status()
-                        body = native_response.json()
-                        receipt['usage'] = {key: value for key, value in {
-                            'input_tokens': body.get('prompt_eval_count'), 'output_tokens': body.get('eval_count')
-                        }.items() if value is not None}
-                    if usage_callback:
-                        usage_callback('ollama', body.get('model', self.model),
-                            {'input_tokens': body.get('prompt_eval_count'), 'output_tokens': body.get('eval_count')},
-                            (time.monotonic() - started) * 1000)
-                    response = (body.get("message") or {}).get("content", "")
-                except Exception as exc:
-                    if not backup or not is_limit_error(exc):
-                        raise
-                    logger.warning("Main LLM %s is rate limited (%s); using backup %s", self.model, exc, backup.model)
-                    mark_primary_limited(self.model, self.base_url)
+            base_url = (self.base_url or "").rstrip("/")
+            if base_url.endswith("/v1"):
+                base_url = base_url[:-3]
+            http_retries = 0 if request_max_retries is None else max(0, int(request_max_retries))
+            request_max_tokens = max_tokens
+            last_error: Optional[LLMResponseError] = None
+
+            for attempt in range(1, max_attempts + 1):
+                self._last_finish_reason = None
+                backup_call = dict(
+                    messages=messages,
+                    temperature=temperature,
+                    max_tokens=request_max_tokens,
+                    response_format={"type": "json_object"},
+                    **backup_extra,
+                )
+                if backup and primary_limited(self.model, self.base_url):
                     response = backup.chat(**backup_call)
                     self._last_finish_reason = getattr(backup, "_last_finish_reason", None)
-            if response_callback is not None:
-                response_callback(response)
-            if not isinstance(response, str) or not response.strip():
-                raise LLMResponseError("Ollama returned no JSON content")
-            return _parse_json_object(response)
+                else:
+                    options: Dict[str, Any] = {
+                        "temperature": temperature,
+                    }
+                    if request_max_tokens is not None:
+                        options["num_predict"] = request_max_tokens
+                    if self._num_ctx:
+                        options["num_ctx"] = self._num_ctx
+                    started = time.monotonic()
+                    try:
+                        body: Dict[str, Any] = {}
+                        for http_attempt in range(http_retries + 1):
+                            try:
+                                with transport_attempt(self.model, self.base_url, http_attempt + 1) as receipt:
+                                    native_response = requests.post(
+                                        f"{base_url}/api/chat",
+                                        json={"model": self.model, "messages": messages, "stream": False,
+                                              "think": False, "format": "json", "options": options},
+                                        timeout=self.timeout if request_timeout is None else request_timeout,
+                                    )
+                                    receipt['http_status'] = getattr(native_response, 'status_code', 200)
+                                    native_response.raise_for_status()
+                                    body = native_response.json()
+                                    receipt['usage'] = {key: value for key, value in {
+                                        'input_tokens': body.get('prompt_eval_count'), 'output_tokens': body.get('eval_count')
+                                    }.items() if value is not None}
+                                break
+                            except (
+                                requests.exceptions.ConnectionError,
+                                requests.exceptions.Timeout,
+                                requests.exceptions.HTTPError,
+                            ) as exc:
+                                if backup and is_limit_error(exc):
+                                    raise
+                                if isinstance(exc, requests.exceptions.HTTPError):
+                                    status_code = exc.response.status_code if exc.response is not None else 0
+                                    if status_code and status_code < 500 and status_code != 429:
+                                        raise
+                                if http_attempt >= http_retries:
+                                    raise
+                                logger.warning(
+                                    "Ollama native JSON request failed (attempt %s/%s): %s",
+                                    http_attempt + 1,
+                                    http_retries + 1,
+                                    exc,
+                                )
+                                time.sleep(min(30, 2 ** (http_attempt + 1)))
+                        self._last_finish_reason = body.get("done_reason")
+                        if usage_callback:
+                            usage_callback('ollama', body.get('model', self.model),
+                                {'input_tokens': body.get('prompt_eval_count'), 'output_tokens': body.get('eval_count')},
+                                (time.monotonic() - started) * 1000)
+                        response = (body.get("message") or {}).get("content", "")
+                    except Exception as exc:
+                        if usage_callback:
+                            usage_callback('ollama', self.model, {}, (time.monotonic() - started) * 1000)
+                        if not backup or not is_limit_error(exc):
+                            raise
+                        logger.warning("Main LLM %s is rate limited (%s); using backup %s", self.model, exc, backup.model)
+                        mark_primary_limited(self.model, self.base_url)
+                        response = backup.chat(**backup_call)
+                        self._last_finish_reason = getattr(backup, "_last_finish_reason", None)
+                if response_callback is not None:
+                    response_callback(response)
+                finish_reason = getattr(self, "_last_finish_reason", None)
+                try:
+                    if not isinstance(response, str) or not response.strip():
+                        raise LLMResponseError("Ollama returned no JSON content", finish_reason=finish_reason)
+                    if finish_reason in {"length", "max_tokens"}:
+                        raise LLMResponseError(
+                            "LLM JSON output was truncated at the token limit",
+                            finish_reason=finish_reason,
+                        )
+                    if finish_reason not in {None, "stop", "end_turn"}:
+                        raise LLMResponseError(
+                            f"LLM JSON generation stopped unexpectedly ({finish_reason})",
+                            finish_reason=finish_reason,
+                        )
+                    return _parse_json_object(response, finish_reason=finish_reason)
+                except LLMResponseError as error:
+                    last_error = error
+                    if attempt >= max_attempts:
+                        raise
+                    request_max_tokens = self._next_retry_token_budget(request_max_tokens)
+                    logger.warning(
+                        "Ollama returned unusable JSON (finish_reason=%s); retrying (%s/%s)",
+                        error.finish_reason or "unknown",
+                        attempt + 1,
+                        max_attempts,
+                    )
+
+            if last_error is not None:
+                raise last_error
+            raise LLMResponseError("Ollama returned no JSON content")
 
         response_format: Optional[Dict[str, str]] = {"type": "json_object"}
         request_max_tokens = max_tokens

@@ -12,7 +12,8 @@ logger = get_logger('crowdlens.api.execution')
 
 GENERATION_ENDPOINTS = {
     'graph.generate_ontology': 'ontology', 'graph.build_graph': 'graph',
-    'simulation.prepare_simulation': 'preparation', 'simulation.start_simulation': 'simulation',
+    'simulation.prepare_simulation': 'preparation', 'simulation.generate_profiles': 'simulation_prepare',
+    'simulation.start_simulation': 'simulation',
     'simulation.run_ensemble': 'simulation', 'simulation.interview_agent': 'interview',
     'simulation.interview_agents_batch': 'interview', 'simulation.interview_all_agents': 'interview',
     'report.generate_report': 'report', 'report.resume_report': 'report',
@@ -49,6 +50,9 @@ def install_workflow_controls(app):
             freed = quotas.reclaim_abandoned_operations(db)
         if freed:
             logger.warning('Freed %s request quota slots left by an interrupted process', freed)
+        reconciled = ledger.reconcile_abandoned_requests()
+        if reconciled:
+            logger.warning('Reconciled %s in-flight workflow requests left by an interrupted process', reconciled)
     app.extensions['workflow_ledger'] = ledger
     bp = Blueprint('execution', __name__)
 
@@ -76,11 +80,16 @@ def install_workflow_controls(app):
                     state = SimulationRunner.get_run_state(sim_id)
                     run_epoch = (getattr(state, 'execution', None) or {}).get('workflow_epoch')
                     process = SimulationRunner._processes.get(sim_id)
-                    locally_running = process and getattr(process, 'poll', lambda: 0)() is None
-                    if (sim_id in SimulationRunner._processes and run_epoch == epoch
-                            and (state.runner_status.value in {'starting', 'running', 'paused', 'completed'}
+                    fast_stop = SimulationRunner._fast_stop_events.get(sim_id)
+                    locally_running = (
+                        (process is not None and getattr(process, 'poll', lambda: 0)() is None)
+                        or (fast_stop is not None and not getattr(fast_stop, 'is_set', lambda: True)())
+                    )
+                    if ((sim_id in SimulationRunner._processes or sim_id in SimulationRunner._fast_stop_events)
+                            and run_epoch == epoch
+                            and ((state is not None and state.runner_status.value in {'starting', 'running', 'paused', 'completed'})
                                  or locally_running)):
-                          SimulationRunner.stop_simulation(sim_id)
+                        SimulationRunner.stop_simulation(sim_id)
 
     def stop_owned(wid):
         from ..models.task import TaskManager
@@ -105,6 +114,15 @@ def install_workflow_controls(app):
             return 'secondary_provider_allowance_unsupported'
         return None
 
+    def _is_ollama_llm(provider=None, base_url=None):
+        prov = (provider if provider is not None else Config.LLM_DEFAULT_PROVIDER or '').strip().lower()
+        if prov == 'ollama':
+            return True
+        parsed = urlparse(base_url if base_url is not None else (Config.LLM_BASE_URL or ''))
+        return parsed.port == 11434 and parsed.hostname in {
+            '127.0.0.1', 'localhost', '::1', 'host.docker.internal', 'ollama',
+        }
+
     @bp.route('/configuration')
     def configuration():
         identity = configured_identity()
@@ -119,9 +137,14 @@ def install_workflow_controls(app):
                     shared = dict(managed=True, admission_open=False, reason=exc.reason)
                     blocker = exc.reason
         fallback = configured_fallback()
+        llm_configured = bool(
+            (identity['base_url'] or '').strip()
+            and (identity['model'] or '').strip()
+            and ((Config.LLM_API_KEY or '').strip() or _is_ollama_llm(identity['provider'], identity['base_url']))
+        )
         return jsonify(success=True, data=dict(provider=identity['provider'], model=identity['model'],
             fallback=fallback and dict(provider=fallback['provider'], model=fallback['model']),
-            controls_available=ledger is not None, configured=bool(Config.LLM_API_KEY),
+            controls_available=ledger is not None, configured=llm_configured,
             embeddings=Config.EMBEDDING_PROVIDER, authorization_blocker=blocker, quotas=shared))
 
     @bp.route('/quotas')
@@ -293,8 +316,11 @@ def install_workflow_controls(app):
                 for file in request.files.getlist('files'):
                     inputs.append(dict(name=file.filename, sha256=hashlib.sha256(file.read()).hexdigest()))
                     file.stream.seek(0)
-                packet = dict(files=inputs, requirement=request.form.get('simulation_requirement', ''),
-                              urls=request.form.getlist('urls'))
+                packet = dict(
+                    files=inputs,
+                    requirement=request.form.get('simulation_requirement', '').replace('\r\n', '\n').replace('\r', '\n'),
+                    urls=request.form.getlist('urls'),
+                )
                 digest = hashlib.sha256(json.dumps(packet, separators=(',', ':'), ensure_ascii=False).encode()).hexdigest()
                 if digest != record.get('input_fingerprint'):
                     return jsonify(success=False, error='authorized_input_mismatch'), 409
@@ -351,7 +377,8 @@ def install_workflow_controls(app):
         if request.method != 'POST':
             return response  # Reading an artifact never changes its allowance bindings.
         created_kinds = {
-            '/api/graph/ontology/generate': ('project',),
+            '/api/graph/ontology/generate': ('project', 'graph'),
+            '/api/graph/build': ('graph',),
             '/api/simulation/create': ('simulation',),
             '/api/report/generate': ('report',),
         }.get(

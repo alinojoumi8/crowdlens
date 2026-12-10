@@ -131,3 +131,32 @@ it('shows an inline alert on direct evidence report failure and reuses the creat
     params: { reportId: 'report_retry_ok' }
   })
 })
+
+it('updates chunk, overlap, and batch defaults when build_preset changes', async () => {
+  wrapper = mount(Step1GraphBuild, { props: { ...baseProps, currentPhase: 0 } })
+  const presetSelect = wrapper.findAll('.controls-grid select')[0]
+
+  await presetSelect.setValue('balanced')
+  expect(wrapper.emitted('update-build-settings').at(-1)[0]).toMatchObject({
+    build_preset: 'balanced',
+    chunk_size: 2500,
+    chunk_overlap: 150,
+    batch_size: 6
+  })
+
+  await presetSelect.setValue('deep_evidence')
+  expect(wrapper.emitted('update-build-settings').at(-1)[0]).toMatchObject({
+    build_preset: 'deep_evidence',
+    chunk_size: 1400,
+    chunk_overlap: 200,
+    batch_size: 4
+  })
+
+  await presetSelect.setValue('fast_scan')
+  expect(wrapper.emitted('update-build-settings').at(-1)[0]).toMatchObject({
+    build_preset: 'fast_scan',
+    chunk_size: 4500,
+    chunk_overlap: 100,
+    batch_size: 8
+  })
+})

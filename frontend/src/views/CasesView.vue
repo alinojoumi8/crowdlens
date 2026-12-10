@@ -234,7 +234,9 @@ const createNewCase = async () => {
 
 const statusClass = (status) => {
   if (status === 'reported') return 'reported'
-  if (status === 'built' || status === 'ready') return 'ready'
+  if (status === 'graph_completed' || status === 'built' || status === 'ready') return 'ready'
+  if (status === 'failed') return 'failed'
+  if (status === 'ontology_generated') return 'pending'
   return 'pending'
 }
 
@@ -322,6 +324,7 @@ onMounted(loadCases)
 .case-status { font-size: 10px; font-weight: 700; text-transform: uppercase; padding: 2px 8px; border-radius: 999px; }
 .case-status.reported { color: #065F46; background: #D1FAE5; }
 .case-status.ready { color: #1E40AF; background: #DBEAFE; }
+.case-status.failed { color: #991B1B; background: #FEE2E2; }
 .case-status.pending { color: #92400E; background: #FEF3C7; }
 .case-date { font-size: 11px; color: #9CA3AF; }
 

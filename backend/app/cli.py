@@ -40,6 +40,7 @@ from .services.benchmark_packs import (
 )
 from .services.calibration_ledger import get_workspace_calibration_ledger
 from .services.evidence_radar import analyze_missing_evidence
+from .storage.control_db import ControlDatabase
 
 _READABLE_EXTENSIONS = {".md", ".txt", ".rst", ".csv", ".json", ".yaml", ".yml", ".html"}
 _MAX_FILE_BYTES = 2 * 1024 * 1024  # 2 MB cap per file for deterministic headless ingestion
@@ -170,6 +171,43 @@ def run_headless_claim_audit(
         "documents": [name for name, _ in sources],
         "audit": audit,
     }
+
+
+def load_workspace_calibration_ledger(uploads_dir: Optional[str] = None) -> Dict[str, Any]:
+    """Read the workspace calibration ledger, auto-discovering SQLite ControlDatabase when present."""
+    saved_cases_dir = CaseManager.CASES_DIR
+    saved_repo = CaseManager._repository
+    try:
+        if uploads_dir:
+            base = Path(str(uploads_dir)).expanduser().resolve()
+            db_path = base / "crowdlens.db"
+            CaseManager.CASES_DIR = str(base / "cases")
+            if db_path.is_file():
+                CaseManager.configure_repository(ControlDatabase(db_path))
+            else:
+                CaseManager.configure_repository(None)
+        else:
+            default_db = (
+                Path(Config.CONTROL_DB_PATH).expanduser().resolve()
+                if getattr(Config, "CONTROL_DB_PATH", None)
+                else None
+            )
+            fallback_db = Path(Config.UPLOAD_FOLDER).expanduser().resolve() / "crowdlens.db"
+            chosen_db = (
+                default_db
+                if (default_db is not None and default_db.is_file())
+                else (fallback_db if fallback_db.is_file() else None)
+            )
+            if chosen_db is not None:
+                if getattr(saved_repo, "path", None) != chosen_db:
+                    CaseManager.configure_repository(ControlDatabase(chosen_db))
+            elif saved_repo is None:
+                CaseManager.CASES_DIR = str(Path(Config.UPLOAD_FOLDER).expanduser().resolve() / "cases")
+                CaseManager.configure_repository(None)
+        return get_workspace_calibration_ledger()
+    finally:
+        CaseManager.CASES_DIR = saved_cases_dir
+        CaseManager.configure_repository(saved_repo)
 
 
 def _emit_output(payload: Dict[str, Any], *, as_json: bool, output_path: Optional[str], text: str) -> None:
@@ -404,16 +442,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
         if args.command == "calibration":
             with work_ctx:
-                saved_cases_dir = CaseManager.CASES_DIR
-                saved_repo = CaseManager._repository
-                try:
-                    if args.uploads_dir:
-                        CaseManager.CASES_DIR = os.path.join(os.path.abspath(args.uploads_dir), "cases")
-                        CaseManager.configure_repository(None)
-                    ledger = get_workspace_calibration_ledger()
-                finally:
-                    CaseManager.CASES_DIR = saved_cases_dir
-                    CaseManager.configure_repository(saved_repo)
+                ledger = load_workspace_calibration_ledger(args.uploads_dir)
             s = ledger["summary"]
             text = (
                 f"CrowdLens Calibration Ledger\n"

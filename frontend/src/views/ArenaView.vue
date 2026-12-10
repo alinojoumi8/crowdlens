@@ -19,8 +19,10 @@
         <button
           v-if="activeSimId"
           type="button"
-          class="btn-outline"
-          @click="router.push({ name: 'SimulationRun', params: { simulationId: activeSimId } })"
+          class="btn-outline social-feed-nav-btn"
+          :disabled="!simulationPrepared"
+          :title="!simulationPrepared ? 'Prepare the simulation environment in Step 2 first to run Social Feed.' : ''"
+          @click="openSocialFeed"
         >
           Social Feed
         </button>
@@ -28,6 +30,8 @@
           v-if="activeSimId && !staticDemoMode"
           type="button"
           class="btn-outline fork-nav-btn"
+          :disabled="!simulationPrepared"
+          :title="!simulationPrepared ? 'Prepare the simulation environment in Step 2 first before forking.' : ''"
           @click="openForkBranch"
         >
           Fork &amp; Inject Event
@@ -37,6 +41,19 @@
     </header>
 
     <main class="arena-main">
+      <div v-if="!simulationPrepared" class="unprepared-banner" role="status">
+        <span>
+          <strong>Fast-Track Graph Mode:</strong> Decision Arenas run directly from your knowledge graph with zero LLM calls.
+          Prepare agent personas in Step 2 Setup before launching Social Feed or Fork &amp; Inject Event.
+        </span>
+        <button
+          type="button"
+          class="btn-outline unprepared-setup-btn"
+          @click="router.push({ name: 'Simulation', params: { simulationId: activeSimId } })"
+        >
+          Prepare in Step 2 Setup →
+        </button>
+      </div>
       <!-- Intro + Mode Tabs -->
       <section class="hero-strip">
         <div class="hero-copy">
@@ -724,8 +741,9 @@
 </template>
 
 <script setup>
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
+import { getProject } from '../api/graph'
 import {
   auditArenaClaim,
   getSimulation,
@@ -747,8 +765,15 @@ const staticDemoMode = isDemoMode(import.meta.env)
 const ACTION_ORDER = ['upgrade', 'keep', 'downgrade', 'switch', 'churn']
 
 const activeSimId = computed(() => String(props.simulationId || route.params.simulationId || '').trim())
+const simulationPrepared = ref(true)
+let isUnmounted = false
+
+const openSocialFeed = () => {
+  if (!activeSimId.value || !simulationPrepared.value) return
+  router.push({ name: 'SimulationRun', params: { simulationId: activeSimId.value } })
+}
 const openForkBranch = () => {
-  if (!activeSimId.value || staticDemoMode) return
+  if (!activeSimId.value || staticDemoMode || !simulationPrepared.value) return
   router.push({ name: 'BranchCompare', query: { baseline: activeSimId.value, fork: '1' } })
 }
 const activeTab = ref(
@@ -917,22 +942,35 @@ const switchTab = (tab) => {
 const loadInitialData = async () => {
   if (!activeSimId.value) return
   try {
-    const [cfgRes, listRes] = await Promise.all([
+    const [cfgRes, listRes, simRes] = await Promise.all([
       getSimulationConfig(activeSimId.value).catch(() => null),
       listSimulationArenas(activeSimId.value).catch(() => null),
+      getSimulation(activeSimId.value).catch(() => null),
     ])
-    const req = cfgRes?.data?.simulation_requirement
+    if (isUnmounted) return
+
+    const hasConfig = Boolean(cfgRes?.success && cfgRes.data)
+    const simData = simRes?.data || null
+    const simStatus = String(simData?.status || '').toLowerCase()
+    simulationPrepared.value = hasConfig || ['ready', 'running', 'completed', 'stopped', 'paused'].includes(simStatus)
+
+    let req = cfgRes?.data?.simulation_requirement || ''
+    if (!req && simData?.project_id) {
+      const projRes = await getProject(simData.project_id).catch(() => null)
+      if (isUnmounted) return
+      req = projRes?.data?.simulation_requirement || ''
+    }
     if (req && !warMotion.value) {
       warMotion.value = req
     }
     if (req && !negIssue.value) {
       negIssue.value = req
     }
-    if (!warMotion.value) {
-      const simRes = await getSimulation(activeSimId.value).catch(() => null)
-      if (simRes?.data?.simulation_id) {
-        warMotion.value = `Stress-test the decision proposal for ${simRes.data.simulation_id}`
-      }
+    if (!warMotion.value && simData?.simulation_id) {
+      warMotion.value = `Stress-test the decision proposal for ${simData.simulation_id}`
+    }
+    if (!negIssue.value && simData?.simulation_id) {
+      negIssue.value = `Negotiation terms for ${simData.simulation_id}`
     }
     if (listRes?.success && Array.isArray(listRes.data?.runs)) {
       savedRuns.value = listRes.data.runs
@@ -1099,6 +1137,7 @@ const handleRunNegotiation = async () => {
 }
 
 onMounted(loadInitialData)
+onUnmounted(() => { isUnmounted = true })
 </script>
 
 <style scoped>
@@ -1174,8 +1213,28 @@ onMounted(loadInitialData)
   cursor: pointer;
 }
 
-.btn-outline:hover {
+.btn-outline:hover:not(:disabled) {
   background: #F3F4F6;
+}
+
+.btn-outline:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.unprepared-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px 16px;
+  padding: 12px 16px;
+  border-radius: 8px;
+  border: 1px solid #FED7AA;
+  background: #FFF7ED;
+  color: #9A3412;
+  font-size: 13px;
+  line-height: 1.45;
 }
 
 .arena-main {

@@ -1512,8 +1512,63 @@ class ReportAgent:
         report.forecast = self._frozen_forecast()
         # References can expand as writing progresses; they do not recalculate
         # the forecast from generated prose or change its probabilities.
-        report.forecast["evidence_references"] = sorted({str(card.get("evidence_id") or card.get("fact", ""))
-                                                        for card in evidence_cards})[:50]
+        existing_refs = report.forecast.get("evidence_references")
+        refs: List[Dict[str, Any]] = []
+        seen_keys = set()
+        if isinstance(existing_refs, list):
+            for item in existing_refs:
+                if not isinstance(item, dict):
+                    continue
+                fact = str(item.get("fact") or item.get("quote") or "").strip()
+                if not fact:
+                    continue
+                source = str(item.get("source") or "report_agent").strip()
+                section_title = item.get("section")
+                key = (fact.lower(), source, str(section_title or ""))
+                if key in seen_keys:
+                    continue
+                seen_keys.add(key)
+                refs.append({
+                    **item,
+                    "fact": fact[:300],
+                    "source": source,
+                    "section": section_title,
+                })
+        for card in evidence_cards:
+            if not isinstance(card, dict):
+                continue
+            fact = str(
+                card.get("fact")
+                or card.get("quote")
+                or card.get("excerpt")
+                or card.get("evidence_id")
+                or ""
+            ).strip()
+            if not fact:
+                continue
+            source = str(
+                card.get("source")
+                or card.get("tool_name")
+                or card.get("document_id")
+                or card.get("evidence_id")
+                or "report_agent"
+            ).strip()
+            section_title = card.get("section_title") or card.get("section")
+            key = (fact.lower(), source, str(section_title or ""))
+            if key in seen_keys:
+                continue
+            seen_keys.add(key)
+            ref: Dict[str, Any] = {
+                "fact": fact[:300],
+                "source": source,
+                "section": section_title,
+            }
+            if card.get("evidence_id"):
+                ref["evidence_id"] = str(card["evidence_id"])
+            refs.append(ref)
+            if len(refs) >= 50:
+                break
+        report.forecast["evidence_references"] = refs[:50]
 
         forecast_markdown = forecast_to_markdown(report.forecast)
         if forecast_markdown and "## Forecast Probability Summary" not in (report.markdown_content or ""):
@@ -2581,7 +2636,7 @@ class ReportAgent:
         
         # ReACT loop
         tool_calls_count = 0
-        max_iterations = 5  # Maximum iterations
+        max_iterations = max(5, self.MAX_TOOL_CALLS_PER_SECTION + 2)  # Scale iterations with tool budget
         min_tool_calls = min(self.MAX_TOOL_CALLS_PER_SECTION, 1 if self.report_depth == "fast" else 3)
         conflict_retries = 0  # Consecutive conflicts where tool calls and Final Answer appear simultaneously
         empty_response_retries = 0

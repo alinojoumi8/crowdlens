@@ -39,6 +39,21 @@
                  @click="navigateInDemo($event, { name: 'Report', params: { reportId: reportRevision.parent_report_id }, query: { proposal: reportRevision.proposal_id, section: String(reportRevision.section_index) } })">Review accepted proposal</a>
               <span>Forecasts, unselected sections and untouched summary text are inherited and were not verified by the section review.</span>
             </nav>
+            <div v-if="revisionOptions.length > 1" class="revision-switcher" aria-label="Report revision switcher">
+              <label class="revision-switcher-label">
+                <span>Revision ({{ revisionOptions.length }})</span>
+                <select
+                  class="revision-switcher-select"
+                  aria-label="Switch report revision"
+                  :value="reportId"
+                  @change="openRevision($event.target.value)"
+                >
+                  <option v-for="rev in revisionOptions" :key="rev.report_id" :value="rev.report_id">
+                    {{ rev.label }}
+                  </option>
+                </select>
+              </label>
+            </div>
             <h1 class="main-title">{{ reportOutline.title }}</h1>
             <div v-if="graphFocusSummary" class="forensic-graph-banner" role="status">
               <span>
@@ -124,7 +139,8 @@
                   <span class="forecast-detail-title">Evidence</span>
                   <ul>
                     <li v-for="(e, i) in forecastData.evidence_references.slice(0, 6)" :key="`fe-${i}`">
-                      {{ e.fact }}<em v-if="e.source"> — {{ e.source }}</em>
+                      <template v-if="typeof e === 'string'">{{ e }}</template>
+                      <template v-else>{{ e?.fact || e?.text || '' }}<em v-if="e?.source"> — {{ e.source }}</em></template>
                     </li>
                   </ul>
                 </div>
@@ -673,6 +689,7 @@ const staticDemoMode = isDemoMode(import.meta.env)
 import { ref, computed, watch, onMounted, onUnmounted, nextTick, h, reactive } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import ActivityAccounting from './ActivityAccounting.vue'
+import * as reportApi from '../api/report'
 import { generateReport, getAgentLog, getConsoleLog, getReport, getReportProgress, regenerateReportSection, resumeReport } from '../api/report'
 import { benchmarkGraphEmbeddings, getGraphQuality, reembedGraph } from '../api/graph'
 import { renderSafeMarkdown as renderMarkdown } from '../utils/markdown'
@@ -686,9 +703,44 @@ import { matchGraphSelectionToClaims } from '../utils/forensicGraphMatch'
 const router = useRouter()
 const route = useRoute()
 const reportRevision = ref({})
+const reportRevisions = ref([])
 const currentReview = ref(null)
 let reportGeneration = 0
-const openRevision = reportId => router.push({ name: 'Report', params: { reportId } })
+let revisionsLoadedForId = null
+let isUnmounted = false
+const openRevision = reportId => {
+  if (!reportId || reportId === props.reportId) return
+  router.push({ name: 'Report', params: { reportId } })
+}
+const revisionOptions = computed(() => {
+  const raw = Array.isArray(reportRevisions.value) ? reportRevisions.value : []
+  if (!raw.length || !props.reportId) return []
+  const rootId = reportRevision.value?.root_report_id || props.reportId
+  const seen = new Set()
+  const children = []
+  let hasRoot = false
+  for (const item of raw) {
+    const id = item?.report_id
+    if (!id || seen.has(id)) continue
+    seen.add(id)
+    if (id === rootId) {
+      hasRoot = true
+    } else {
+      children.push(item)
+    }
+  }
+  if (!children.length) return []
+  const options = [{ report_id: rootId, label: hasRoot ? 'Original report' : `Original (${rootId})` }]
+  children.forEach((item, idx) => {
+    const sec = item?.revision?.section_index ?? item?.section_index
+    const suffix = sec ? ` (Sec ${sec})` : ''
+    options.push({
+      report_id: item.report_id,
+      label: `Revision ${idx + 1}${suffix}`
+    })
+  })
+  return options
+})
 const navigateInDemo = (event, location) => {
   if (!isDemoMode(import.meta.env)) return
   event.preventDefault()
@@ -828,6 +880,7 @@ const activitySummary = ref(null)
 const reportSimulationId = ref(props.simulationId || null)
 const reportGraphId = ref(null)
 const reportMode = ref('prediction')
+const reportDepth = ref(null)
 const isRepairing = ref(false)
 const isRegenerating = ref(false)
 const isResuming = ref(false)
@@ -2405,39 +2458,44 @@ const regenerateReport = async (options = {}) => {
       simulation_id: activeSimulationId.value,
       force_regenerate: true,
       report_mode: reportMode.value,
+      ...(reportDepth.value ? { report_depth: reportDepth.value } : {}),
       evidence_only: evidenceOnlyReport.value,
       ...options
     }
     addLog(`Starting report regeneration: ${JSON.stringify(options)}`)
     const res = await generateReport(payload)
+    if (isUnmounted) return
     if (res.success && res.data?.report_id) {
       router.push({ name: 'Report', params: { reportId: res.data.report_id } })
     }
   } catch (err) {
-    addError(`Regeneration failed: ${err.message}`)
+    if (!isUnmounted) addError(`Regeneration failed: ${err.message}`)
   } finally {
-    isRegenerating.value = false
+    if (!isUnmounted) isRegenerating.value = false
   }
 }
 
 const resumeFailedReport = async (options = {}) => {
   if (!props.reportId || reportRevision.value.immutable || isResuming.value) return
+  const token = reportGeneration
   isResuming.value = true
   actionError.value = ''
   try {
     addLog(`Resuming report from failed section: ${JSON.stringify(options)}`)
     const res = await resumeReport(props.reportId, options)
+    if (isUnmounted || token !== reportGeneration) return
     if (res.success) {
       isComplete.value = false
       reportStatus.value = 'generating'
       emit('update-status', 'processing')
       await refreshReportState()
+      if (isUnmounted || token !== reportGeneration) return
       startPolling()
     }
   } catch (err) {
-    addError(`Report resume failed: ${err.message}`)
+    if (!isUnmounted && token === reportGeneration) addError(`Report resume failed: ${err.message}`)
   } finally {
-    isResuming.value = false
+    if (!isUnmounted) isResuming.value = false
   }
 }
 
@@ -2671,6 +2729,25 @@ const fetchReportSnapshot = async () => {
       reportSimulationId.value = report.simulation_id || reportSimulationId.value
       reportGraphId.value = report.graph_id || reportGraphId.value
       reportMode.value = report.report_mode || reportMode.value
+      reportDepth.value = report.report_depth || reportDepth.value
+      let getRevisionsFn = null
+      try {
+        if (typeof reportApi.getReportRevisions === 'function') {
+          getRevisionsFn = reportApi.getReportRevisions
+        }
+      } catch {
+        // Optional export in partial test mocks
+      }
+      if (props.reportId && revisionsLoadedForId !== props.reportId && getRevisionsFn) {
+        revisionsLoadedForId = props.reportId
+        getRevisionsFn(props.reportId)
+          .then((revRes) => {
+            if (!isUnmounted && token === reportGeneration && revRes?.success && Array.isArray(revRes.data)) {
+              reportRevisions.value = revRes.data
+            }
+          })
+          .catch(() => {})
+      }
       if (reportGraphId.value && graphQuality.value?.graph_id !== reportGraphId.value) {
         try {
           const qualityRes = await getGraphQuality(reportGraphId.value)
@@ -2814,7 +2891,7 @@ const fetchConsoleLog = async () => {
 }
 
 const startPolling = () => {
-  if (agentLogTimer || consoleLogTimer) return
+  if (isUnmounted || agentLogTimer || consoleLogTimer) return
   
   // A slow backend must not stack requests: each poll waits for its last call,
   // and the first call uses the same wrapper as the timer.
@@ -2847,6 +2924,7 @@ onMounted(() => {
 })
 
 onUnmounted(() => {
+  isUnmounted = true
   reportGeneration++
   stopPolling()
 })
@@ -2854,6 +2932,8 @@ onUnmounted(() => {
 watch(() => props.reportId, (newId) => {
   reportGeneration++
   reportRevision.value = {}
+  reportRevisions.value = []
+  revisionsLoadedForId = null
   currentReview.value = null
   stopPolling()
   if (newId) {
@@ -2878,6 +2958,7 @@ watch(() => props.reportId, (newId) => {
     reportProgress.value = null
     graphQuality.value = null
     reportMode.value = 'prediction'
+    reportDepth.value = null
     benchmarkResult.value = null
     startTime.value = null
     
@@ -2891,6 +2972,9 @@ watch(() => props.reportId, (newId) => {
 .action-error button { border: 1px solid currentColor; background: transparent; color: inherit; padding: .2rem .6rem; cursor: pointer; }
 .revision-navigation { display: flex; flex-wrap: wrap; gap: .6rem 1rem; margin: 1rem 0; padding: .8rem; background: #eef3f8; font-size: 12px; }
 .revision-navigation a { color: #254b73; text-decoration: underline; }
+.revision-switcher { margin: .6rem 0 1rem; display: flex; align-items: center; }
+.revision-switcher-label { display: inline-flex; align-items: center; gap: .5rem; font-size: 12px; font-weight: 600; color: #374151; }
+.revision-switcher-select { padding: 4px 8px; border: 1px solid #cbd5e1; border-radius: 6px; background: #fff; font-size: 12px; color: #111827; cursor: pointer; }
 .saved-ledger { margin: 1rem 0; padding: 1rem; background: #f4f7fa; border: 1px solid #cbd7e3; }
 .saved-ledger summary { cursor: pointer; line-height: 1.6; }
 .saved-ledger details, .saved-ledger article { padding: .6rem; }

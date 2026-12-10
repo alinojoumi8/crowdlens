@@ -12,9 +12,11 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 import time
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Type
+from urllib.parse import urlparse
 
 import requests
 from camel.models import BaseModelBackend, ModelFactory
@@ -29,11 +31,14 @@ from app.services.workflow_execution import current_scope, transport_attempt, Wo
 from app.utils.model_limits import anthropic_output_settings
 from app.utils.llm_text import clean_model_text
 from app.utils.llm_client import EmptyLLMResponseError
+from app.utils.openai_chat_compat import is_gpt5_family
 from app.utils.llm_fallback import (fallback_settings, is_limit_error, mark_primary_limited, primary_limited,
                                    same_endpoint, usable_backup)
 
 
 ANTHROPIC_COMPATIBLE_PROVIDERS = {"anthropic", "minimax", "kimi"}
+DEFAULT_OPENAI_BASE_URL = "https://api.openai.com/v1"
+_O_SERIES_RE = re.compile(r"^o\d+(?:[-_.]|$)")
 
 
 @dataclass(frozen=True)
@@ -47,13 +52,47 @@ class OasisLLMConfig:
     max_retries: int = 3
 
 
-def _normalise_base_url(base_url: str) -> str:
-    base_url = (base_url or "").strip()
+def _normalise_base_url(base_url: str, *, transport: str = "") -> str:
+    base_url = (base_url or "").strip().rstrip("/")
     if base_url.endswith("/v1/messages"):
-        return base_url[: -len("/v1/messages")]
-    if base_url.endswith("/v1/chat/completions"):
-        return base_url[: -len("/chat/completions")]
+        base_url = base_url[: -len("/v1/messages")]
+    elif base_url.endswith("/chat/completions"):
+        base_url = base_url[: -len("/chat/completions")]
+    lower = base_url.lower()
+    is_anthropic_url = (
+        transport == "anthropic_messages"
+        or (not transport and ("anthropic" in lower or lower.endswith("/coding/v1")))
+    )
+    if is_anthropic_url and lower.endswith("/v1"):
+        base_url = base_url[: -len("/v1")]
     return base_url.rstrip("/")
+
+
+def _openai_chat_completions_url(base_url: str) -> str:
+    base = (base_url or "").strip().rstrip("/")
+    if not base:
+        base = DEFAULT_OPENAI_BASE_URL
+    if base.endswith("/chat/completions"):
+        return base
+    parsed = urlparse(base)
+    path = (parsed.path or "").rstrip("/")
+    if not path:
+        return f"{base}/v1/chat/completions"
+    return f"{base}/chat/completions"
+
+
+def _uses_max_completion_tokens(model: Optional[str]) -> bool:
+    if not model:
+        return False
+    bare = str(model).strip().lower().split("/", 1)[-1]
+    if is_gpt5_family(bare):
+        return True
+    return bool(_O_SERIES_RE.match(bare))
+
+
+def _is_ollama_url(base_url: Optional[str]) -> bool:
+    lower = (base_url or "").lower()
+    return "11434" in lower or "ollama" in lower
 
 
 def _infer_provider(base_url: str, model: str) -> str:
@@ -90,15 +129,39 @@ def resolve_oasis_llm_config(
     use_boost: bool = False,
 ) -> OasisLLMConfig:
     """Resolve the configured model provider for an OASIS simulation."""
+    boost_selected = False
     if use_boost and os.environ.get("LLM_BOOST_API_KEY"):
-        api_key = os.environ.get("LLM_BOOST_API_KEY", "")
-        base_url = os.environ.get("LLM_BOOST_BASE_URL", "")
-        model = os.environ.get("LLM_BOOST_MODEL_NAME") or os.environ.get(
-            "LLM_MODEL_NAME", ""
+        boost_api_key = os.environ.get("LLM_BOOST_API_KEY", "")
+        boost_base_url = os.environ.get("LLM_BOOST_BASE_URL", "")
+        boost_model = (
+            os.environ.get("LLM_BOOST_MODEL_NAME")
+            or os.environ.get("LLM_MODEL_NAME", "")
+            or config.get("llm_model", "gpt-4o-mini")
         )
-        provider = os.environ.get("LLM_BOOST_PROVIDER", "")
-        transport = os.environ.get("LLM_BOOST_TRANSPORT", "")
-    else:
+        boost_provider = os.environ.get("LLM_BOOST_PROVIDER", "")
+        boost_transport = os.environ.get("LLM_BOOST_TRANSPORT", "")
+        raw_boost_base = _normalise_base_url(boost_base_url)
+        resolved_boost_provider = (boost_provider or _infer_provider(raw_boost_base, boost_model)).lower()
+        resolved_boost_transport = (boost_transport or _infer_transport(resolved_boost_provider, raw_boost_base)).lower()
+        norm_boost_base = _normalise_base_url(raw_boost_base, transport=resolved_boost_transport)
+        auth_boost_base = (
+            norm_boost_base
+            or (DEFAULT_OPENAI_BASE_URL if resolved_boost_transport != "anthropic_messages" else "")
+        )
+        scope = current_scope()
+        if (
+            not scope
+            or not scope.workflow_id
+            or scope.ledger.authorizes(scope.workflow_id, boost_model, auth_boost_base)
+        ):
+            api_key = boost_api_key
+            base_url = norm_boost_base
+            model = boost_model
+            provider = resolved_boost_provider
+            transport = resolved_boost_transport
+            boost_selected = True
+
+    if not boost_selected:
         api_key = os.environ.get("LLM_API_KEY") or os.environ.get(
             "OPENAI_API_KEY", ""
         )
@@ -107,15 +170,16 @@ def resolve_oasis_llm_config(
             or os.environ.get("OPENAI_API_BASE_URL")
             or config.get("llm_base_url", "")
         )
-        model = os.environ.get("LLM_MODEL_NAME", "")
+        model = os.environ.get("LLM_MODEL_NAME", "") or config.get("llm_model", "gpt-4o-mini")
         provider = os.environ.get("LLM_DEFAULT_PROVIDER", "")
         transport = os.environ.get("LLM_TRANSPORT", "")
+        raw_base = _normalise_base_url(base_url)
+        provider = (provider or _infer_provider(raw_base, model)).lower()
+        transport = (transport or _infer_transport(provider, raw_base)).lower()
+        base_url = _normalise_base_url(raw_base, transport=transport)
 
-    model = model or config.get("llm_model", "gpt-4o-mini")
-    base_url = _normalise_base_url(base_url)
-    provider = (provider or _infer_provider(base_url, model)).lower()
-    transport = (transport or _infer_transport(provider, base_url)).lower()
-
+    if not api_key and (provider == "ollama" or _is_ollama_url(base_url)):
+        api_key = "ollama"
     if not api_key:
         raise ValueError("Missing API key: set LLM_API_KEY or OPENAI_API_KEY")
 
@@ -178,6 +242,9 @@ def create_oasis_model(config: OasisLLMConfig):
 class AnthropicMessagesModel(BaseModelBackend):
     """CAMEL backend for Anthropic Messages-compatible providers."""
 
+    _transport: str = "anthropic_messages"
+    _default_base_url: str = ""
+
     def __init__(
         self,
         model_type: str,
@@ -195,11 +262,12 @@ class AnthropicMessagesModel(BaseModelBackend):
         }
         default_config.update(model_config_dict or {})
         self._reasoning_effort = reasoning_effort
+        raw_url = (url or "").strip() or self._default_base_url
         super().__init__(
             model_type=model_type,
             model_config_dict=default_config,
             api_key=api_key,
-            url=_normalise_base_url(url or ""),
+            url=_normalise_base_url(raw_url, transport=self._transport),
             token_counter=token_counter,
             timeout=timeout or 180,
             max_retries=max_retries,
@@ -312,7 +380,11 @@ class AnthropicMessagesModel(BaseModelBackend):
     def _post_messages(self, body: Dict[str, Any], *, failover_on_limit=False) -> Dict[str, Any]:
         base = self._url.rstrip('/')
         openai_transport = isinstance(self, CountedOpenAIModel)
-        url = (base + ('/chat/completions' if base.endswith('/v1') else '/v1/chat/completions')) if openai_transport else base + '/v1/messages'
+        if openai_transport:
+            url = _openai_chat_completions_url(base)
+        else:
+            anthropic_base = base[:-3] if base.lower().endswith('/v1') else base
+            url = f"{anthropic_base}/v1/messages"
         headers = {
             "x-api-key": str(self._api_key),
             "anthropic-version": "2023-06-01",
@@ -345,28 +417,116 @@ class AnthropicMessagesModel(BaseModelBackend):
         assert last_error is not None
         raise last_error
 
+    @staticmethod
+    def _append_chat_message(
+        chat_messages: List[Dict[str, Any]],
+        role: str,
+        content: Any,
+    ) -> None:
+        if not content:
+            return
+        if chat_messages and chat_messages[-1]["role"] == role:
+            existing = chat_messages[-1]["content"]
+            if isinstance(existing, str) and isinstance(content, str):
+                chat_messages[-1]["content"] = f"{existing}\n\n{content}"
+                return
+            existing_blocks = (
+                [{"type": "text", "text": existing}] if isinstance(existing, str) else list(existing)
+            )
+            new_blocks = (
+                [{"type": "text", "text": content}] if isinstance(content, str) else list(content)
+            )
+            chat_messages[-1]["content"] = existing_blocks + new_blocks
+        else:
+            chat_messages.append({"role": role, "content": content})
+
+    @staticmethod
+    def _parse_tool_call_block(tool_call: Any, index: int) -> Optional[Dict[str, Any]]:
+        if isinstance(tool_call, dict):
+            tc_id = tool_call.get("id")
+            fn = tool_call.get("function") if isinstance(tool_call.get("function"), dict) else tool_call
+            name = fn.get("name")
+            raw_args = fn.get("arguments")
+            if raw_args is None and "input" in fn:
+                raw_args = fn.get("input")
+        else:
+            tc_id = getattr(tool_call, "id", None)
+            fn = getattr(tool_call, "function", None)
+            name = getattr(fn, "name", None) if fn is not None else getattr(tool_call, "name", None)
+            raw_args = getattr(fn, "arguments", None) if fn is not None else getattr(tool_call, "input", None)
+        if not name:
+            return None
+        if isinstance(raw_args, dict):
+            tool_input = raw_args
+        elif isinstance(raw_args, str):
+            stripped = raw_args.strip()
+            if not stripped:
+                tool_input = {}
+            else:
+                try:
+                    parsed = json.loads(stripped)
+                    tool_input = parsed if isinstance(parsed, dict) else {"value": parsed}
+                except json.JSONDecodeError:
+                    tool_input = {"raw": stripped}
+        else:
+            tool_input = {}
+        return {
+            "type": "tool_use",
+            "id": str(tc_id or f"toolu_{index}"),
+            "name": str(name),
+            "input": tool_input,
+        }
+
     def _convert_messages(
         self,
         messages: List[Dict[str, Any]],
-    ) -> tuple[str, List[Dict[str, str]]]:
+    ) -> tuple[str, List[Dict[str, Any]]]:
         system_parts: List[str] = []
-        chat_messages: List[Dict[str, str]] = []
+        chat_messages: List[Dict[str, Any]] = []
 
         for message in messages:
             role = str(message.get("role") or "user")
             content = self._content_to_text(message.get("content"))
-            if not content:
-                continue
 
             if role == "system":
-                system_parts.append(content)
+                if content:
+                    system_parts.append(content)
                 continue
 
-            role = "assistant" if role == "assistant" else "user"
-            if chat_messages and chat_messages[-1]["role"] == role:
-                chat_messages[-1]["content"] += f"\n\n{content}"
-            else:
-                chat_messages.append({"role": role, "content": content})
+            if role == "assistant":
+                raw_tool_calls = message.get("tool_calls") or []
+                if raw_tool_calls:
+                    blocks: List[Dict[str, Any]] = []
+                    if content:
+                        blocks.append({"type": "text", "text": content})
+                    for idx, tc in enumerate(raw_tool_calls):
+                        block = self._parse_tool_call_block(tc, idx)
+                        if block is not None:
+                            blocks.append(block)
+                    if blocks:
+                        self._append_chat_message(chat_messages, "assistant", blocks)
+                    continue
+                if content:
+                    self._append_chat_message(chat_messages, "assistant", content)
+                continue
+
+            if role == "tool":
+                tool_call_id = message.get("tool_call_id") or message.get("id")
+                if tool_call_id:
+                    block: Dict[str, Any] = {
+                        "type": "tool_result",
+                        "tool_use_id": str(tool_call_id),
+                        "content": content,
+                    }
+                    if message.get("is_error"):
+                        block["is_error"] = True
+                    self._append_chat_message(chat_messages, "user", [block])
+                elif content:
+                    self._append_chat_message(chat_messages, "user", content)
+                continue
+
+            if content:
+                self._append_chat_message(chat_messages, "user", content)
 
         if not chat_messages:
             chat_messages.append({"role": "user", "content": "Continue."})
@@ -472,10 +632,29 @@ class AnthropicMessagesModel(BaseModelBackend):
 
 class CountedOpenAIModel(AnthropicMessagesModel):
     """OpenAI-compatible CAMEL backend with no hidden SDK transport attempts."""
+
+    _transport: str = "openai_compatible"
+    _default_base_url: str = DEFAULT_OPENAI_BASE_URL
+
     def _build_request_body(self, messages, response_format, tools):
         body = dict(self.model_config_dict, model=str(self.model_type), messages=messages)
         body.pop('stream', None)
         body.pop('reasoning_effort', None)
+        if _uses_max_completion_tokens(str(self.model_type)):
+            if 'max_tokens' in body:
+                max_tok = body.pop('max_tokens')
+                body.setdefault('max_completion_tokens', max_tok)
+            body.pop('temperature', None)
+        if _is_ollama_url(self._url):
+            try:
+                num_ctx = int(os.environ.get("OLLAMA_NUM_CTX", "8192"))
+            except (TypeError, ValueError):
+                num_ctx = 8192
+            if num_ctx > 0:
+                existing_options = body.get("options") if isinstance(body.get("options"), dict) else {}
+                options = dict(existing_options)
+                options.setdefault("num_ctx", num_ctx)
+                body["options"] = options
         if tools:
             body['tools'] = tools
         if response_format:

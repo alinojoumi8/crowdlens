@@ -325,6 +325,12 @@ const launchError = ref('')
 const createdShellKey = ref('')
 const createdSimulationId = ref('')
 const isLaunching = computed(() => Boolean(launchingLane.value))
+const GRAPH_BUILD_PRESETS = {
+  fast_scan: { chunk_size: 4500, chunk_overlap: 100, batch_size: 8 },
+  balanced: { chunk_size: 2500, chunk_overlap: 150, batch_size: 6 },
+  deep_evidence: { chunk_size: 1400, chunk_overlap: 200, batch_size: 4 }
+}
+
 const graphSettings = ref({
   build_preset: 'fast_scan',
   chunk_size: 4500,
@@ -334,14 +340,27 @@ const graphSettings = ref({
   incremental: true
 })
 
+let syncingFromProject = false
+
 watch(() => props.projectData?.graph_build_settings, (settings) => {
   if (!settings) return
+  syncingFromProject = true
   graphSettings.value = {
     ...graphSettings.value,
     ...settings,
     build_preset: settings.build_preset || graphSettings.value.build_preset
   }
-}, { immediate: true })
+  syncingFromProject = false
+}, { immediate: true, flush: 'sync' })
+
+watch(() => graphSettings.value.build_preset, (preset) => {
+  if (syncingFromProject) return
+  const defaults = GRAPH_BUILD_PRESETS[preset]
+  if (!defaults) return
+  graphSettings.value.chunk_size = defaults.chunk_size
+  graphSettings.value.chunk_overlap = defaults.chunk_overlap
+  graphSettings.value.batch_size = defaults.batch_size
+}, { flush: 'sync' })
 
 watch(graphSettings, (settings) => {
   emit('update-build-settings', { ...settings })

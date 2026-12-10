@@ -1217,9 +1217,11 @@ class EconomyRuntime:
     def _default_decisions(self, contexts: List[Dict[str, Any]]) -> Any:
         from ..utils.llm_client import LLMClient
 
+        base_url = Config.LLM_BASE_URL or os.environ.get("LLM_BASE_URL") or self.config.get("llm_base_url")
+        model = Config.LLM_MODEL_NAME or os.environ.get("LLM_MODEL_NAME") or self.config.get("llm_model")
         client = LLMClient(
-            base_url=self.config.get("llm_base_url"),
-            model=self.config.get("llm_model"),
+            base_url=base_url,
+            model=model,
         )
         messages = [
             {
@@ -1413,6 +1415,8 @@ class EconomyTickCoordinator:
         self.platforms = {str(platform).strip().lower() for platform in platforms}
         if not self.platforms or "" in self.platforms:
             raise EconomyError("EconomyTickCoordinator requires at least one platform")
+        self._active_platforms = set(self.platforms)
+        self._aborted = False
         self._lock = asyncio.Lock()
         self._rounds: Dict[int, Dict[str, Any]] = {}
         self._completed_rounds: set[int] = set()
@@ -1424,29 +1428,42 @@ class EconomyTickCoordinator:
         platform_name = str(platform).strip().lower()
         if platform_name not in self.platforms:
             raise EconomyError(f"Unknown economy platform: {platform}")
-        if not self.runtime.enabled or self.runtime.halted:
+        if self._aborted or not self.runtime.enabled or self.runtime.halted:
             return None
         rounds_per_tick = int(self.runtime.settings["rounds_per_tick"])
         if round_num <= 0 or round_num % rounds_per_tick != 0:
             return None
 
         async with self._lock:
+            if self._aborted or platform_name not in self._active_platforms:
+                return None
             if round_num in self._completed_rounds:
                 return None
             state = self._rounds.get(round_num)
             if state is None:
-                state = {"arrivals": set(), "event": asyncio.Event()}
+                state = {"arrivals": set(), "event": asyncio.Event(), "settling": False}
                 self._rounds[round_num] = state
             if platform_name in state["arrivals"]:
                 return None
             state["arrivals"].add(platform_name)
-            should_settle = state["arrivals"] == self.platforms
+            should_settle = (
+                not state["settling"]
+                and bool(self._active_platforms)
+                and self._active_platforms.issubset(state["arrivals"])
+            )
+            if should_settle:
+                state["settling"] = True
             event = state["event"]
 
         if not should_settle:
             await event.wait()
             return None
 
+        return await self._settle_round(round_num, event)
+
+    async def _settle_round(
+        self, round_num: int, event: asyncio.Event
+    ) -> Optional[Dict[str, Any]]:
         try:
             outcome = await asyncio.to_thread(self.runtime.maybe_run_tick, round_num)
         finally:
@@ -1455,6 +1472,39 @@ class EconomyTickCoordinator:
                 self._rounds.pop(round_num, None)
                 event.set()
         return outcome
+
+    async def leave(self, platform: str) -> None:
+        """Remove a platform that exited early and unblock waiting siblings."""
+        platform_name = str(platform).strip().lower()
+        rounds_to_settle: List[tuple[int, asyncio.Event]] = []
+        async with self._lock:
+            self._active_platforms.discard(platform_name)
+            for round_num, state in list(self._rounds.items()):
+                if state.get("settling"):
+                    continue
+                if self._aborted or not self._active_platforms:
+                    self._rounds.pop(round_num, None)
+                    state["event"].set()
+                elif self._active_platforms.issubset(state["arrivals"]):
+                    state["settling"] = True
+                    rounds_to_settle.append((round_num, state["event"]))
+
+        for round_num, event in sorted(rounds_to_settle, key=lambda item: item[0]):
+            if self._aborted or not self.runtime.enabled or self.runtime.halted:
+                async with self._lock:
+                    self._rounds.pop(round_num, None)
+                    event.set()
+            else:
+                await self._settle_round(round_num, event)
+
+    async def abort(self) -> None:
+        """Abort coordination and immediately unblock all waiting platforms."""
+        async with self._lock:
+            self._aborted = True
+            self._active_platforms.clear()
+            for state in self._rounds.values():
+                state["event"].set()
+            self._rounds.clear()
 
 
 def economy_evidence(simulation_id: str, *, limit: int = 25) -> Dict[str, Any]:

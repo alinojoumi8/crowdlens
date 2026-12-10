@@ -1,6 +1,7 @@
 import { flushPromises, mount } from '@vue/test-utils'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import ArenaView from './ArenaView.vue'
+import { getProject } from '../api/graph'
 import {
   auditArenaClaim,
   getSimulation,
@@ -14,6 +15,10 @@ const mockPush = vi.fn()
 vi.mock('vue-router', () => ({
   useRoute: () => ({ params: { simulationId: 'sim_arena_01' }, query: {} }),
   useRouter: () => ({ push: mockPush }),
+}))
+
+vi.mock('../api/graph', () => ({
+  getProject: vi.fn(),
 }))
 
 vi.mock('../api/simulation', () => ({
@@ -343,6 +348,38 @@ describe('ArenaView', () => {
     expect(mockPush).toHaveBeenCalledWith({
       name: 'BranchCompare',
       query: { baseline: 'sim_arena_01', fork: '1' },
+    })
+    wrapper.unmount()
+  })
+
+  it('hydrates warMotion and negIssue from project requirement and guards unprepared actions on Step 1 Fast-Track', async () => {
+    getSimulationConfig.mockRejectedValueOnce(new Error('404 Not Found'))
+    getSimulation.mockResolvedValueOnce({
+      success: true,
+      data: { simulation_id: 'sim_fast_track', project_id: 'proj_fast_1', status: 'created' },
+    })
+    getProject.mockResolvedValueOnce({
+      success: true,
+      data: { project_id: 'proj_fast_1', simulation_requirement: 'Assess commuter reaction to congestion pricing.' },
+    })
+
+    const wrapper = mount(ArenaView, { props: { simulationId: 'sim_fast_track' } })
+    await flushPromises()
+
+    expect(getProject).toHaveBeenCalledWith('proj_fast_1')
+    expect(wrapper.findAll('textarea')[0].element.value).toBe('Assess commuter reaction to congestion pricing.')
+    expect(wrapper.get('.unprepared-banner').text()).toContain('Step 2 Setup')
+    expect(wrapper.get('.social-feed-nav-btn').attributes('disabled')).toBeDefined()
+    expect(wrapper.get('.fork-nav-btn').attributes('disabled')).toBeDefined()
+
+    const tabs = wrapper.findAll('[role="tab"]')
+    await tabs[2].trigger('click')
+    expect(wrapper.findAll('textarea')[0].element.value).toBe('Assess commuter reaction to congestion pricing.')
+
+    await wrapper.get('.unprepared-setup-btn').trigger('click')
+    expect(mockPush).toHaveBeenCalledWith({
+      name: 'Simulation',
+      params: { simulationId: 'sim_fast_track' },
     })
     wrapper.unmount()
   })

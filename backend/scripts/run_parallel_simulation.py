@@ -117,12 +117,11 @@ class MaxTokensWarningFilter(logging.Filter):
 logging.getLogger().addFilter(MaxTokensWarningFilter())
 
 
-def disable_oasis_logging():
+def disable_oasis_logging(simulation_logger: Optional[logging.Logger] = None):
     """
-    Disable verbose logging output from OASIS library
-    OASIS logging is too verbose (logs every agent's observation and action), we use our own action_logger
+    Quiet verbose INFO/DEBUG output from OASIS library while keeping WARNING/ERROR
+    (such as LLM or tool failures) visibly logged.
     """
-    # Disable all OASIS loggers
     oasis_loggers = [
         "social.agent",
         "social.twitter",
@@ -131,11 +130,38 @@ def disable_oasis_logging():
         "table",
     ]
 
+    sim_handlers = list(simulation_logger.handlers) if simulation_logger is not None else []
+    sim_file_paths = {
+        getattr(h, "baseFilename", None)
+        for h in sim_handlers
+        if isinstance(h, logging.FileHandler)
+    }
+
     for logger_name in oasis_loggers:
         logger = logging.getLogger(logger_name)
-        logger.setLevel(logging.CRITICAL)  # Only log critical errors
-        logger.handlers.clear()
-        logger.propagate = False
+        logger.setLevel(logging.WARNING)
+        for handler in list(logger.handlers):
+            if isinstance(handler, logging.FileHandler) and getattr(handler, "baseFilename", None) not in sim_file_paths:
+                logger.removeHandler(handler)
+                try:
+                    handler.close()
+                except Exception:
+                    pass
+            elif sim_handlers and getattr(handler, "_crowdlens_oasis_fallback", False):
+                logger.removeHandler(handler)
+        if sim_handlers:
+            for handler in sim_handlers:
+                if handler not in logger.handlers:
+                    logger.addHandler(handler)
+        elif not any(isinstance(h, logging.StreamHandler) for h in logger.handlers):
+            stream_handler = logging.StreamHandler(sys.stderr)
+            stream_handler.setLevel(logging.WARNING)
+            stream_handler.setFormatter(
+                logging.Formatter("%(asctime)s - %(levelname)s - [%(name)s] %(message)s")
+            )
+            stream_handler._crowdlens_oasis_fallback = True
+            logger.addHandler(stream_handler)
+        logger.propagate = True
 
 
 def init_logging_for_simulation(simulation_dir: str):
@@ -1006,6 +1032,36 @@ def _get_comment_info(
     return None
 
 
+def _should_use_boost(config: Dict[str, Any]) -> bool:
+    """Use LLM_BOOST_* only when unscoped or authorized by the active workflow scope."""
+    if not os.environ.get("LLM_BOOST_API_KEY"):
+        return False
+    try:
+        from app.services.workflow_execution import current_scope
+        from llm_provider_adapter import (
+            DEFAULT_OPENAI_BASE_URL,
+            _infer_provider,
+            _infer_transport,
+            _normalise_base_url,
+        )
+    except Exception:
+        return True
+    scope = current_scope()
+    if not scope or not scope.workflow_id:
+        return True
+    boost_model = (
+        os.environ.get("LLM_BOOST_MODEL_NAME")
+        or os.environ.get("LLM_MODEL_NAME", "")
+        or config.get("llm_model", "gpt-4o-mini")
+    )
+    raw_base = _normalise_base_url(os.environ.get("LLM_BOOST_BASE_URL", ""))
+    boost_provider = (os.environ.get("LLM_BOOST_PROVIDER", "") or _infer_provider(raw_base, boost_model)).lower()
+    boost_transport = (os.environ.get("LLM_BOOST_TRANSPORT", "") or _infer_transport(boost_provider, raw_base)).lower()
+    norm_base = _normalise_base_url(raw_base, transport=boost_transport)
+    auth_base = norm_base or (DEFAULT_OPENAI_BASE_URL if boost_transport != "anthropic_messages" else "")
+    return bool(scope.ledger.authorizes(scope.workflow_id, boost_model, auth_base))
+
+
 def create_model(config: Dict[str, Any], use_boost: bool = False):
     """
     Create LLM model
@@ -1069,268 +1125,275 @@ async def run_twitter_simulation(
         print(f"[Twitter] {msg}")
     
     log_info("Initializing...")
-    
-    # Twitter use common LLM configuration
-    model = create_model(config, use_boost=False)
-    
-    # OASIS Twitter uses CSV format
-    profile_path = os.path.join(simulation_dir, "twitter_profiles.csv")
-    if not os.path.exists(profile_path):
-        log_info(f"Error: Profile file does not exist: {profile_path}")
-        return result
-    
-    result.agent_graph = await generate_twitter_agent_graph(
-        profile_path=profile_path,
-        model=model,
-        available_actions=TWITTER_ACTIONS,
-    )
-    
-    # Get Agent real name mapping from config (use entity_name instead of default Agent_X)
-    agent_names = get_agent_names_from_config(config)
-    # If an agent is not in config, use OASIS default name
-    for agent_id, agent in result.agent_graph.get_agents():
-        if agent_id not in agent_names:
-            agent_names[agent_id] = getattr(agent, 'name', f'Agent_{agent_id}')
-    
-    db_path = os.path.join(simulation_dir, "twitter_simulation.db")
-    if os.path.exists(db_path):
-        os.remove(db_path)
-    
-    # Use pure-Python random recsys instead of DefaultPlatformType.TWITTER's
-    # twhin-bert default (1.12GB download + CPU PyTorch stall) or recsys_type="twitter"
-    # (which invokes OASIS's buggy rec_sys_personalized_with_trace -> KeyError: 'post_id').
-    twitter_platform = oasis.DefaultPlatformType.TWITTER
-    if getattr(oasis, "__file__", None):
-        try:
-            from oasis.social_platform.channel import Channel
-            from oasis.social_platform.platform import Platform
-            twitter_platform = Platform(
-                db_path=db_path,
-                channel=Channel(),
-                recsys_type="random",
-                refresh_rec_post_count=2,
-                max_rec_post_len=2,
-                following_post_count=3,
-            )
-        except Exception:
-            twitter_platform = oasis.DefaultPlatformType.TWITTER
 
-    result.env = oasis.make(
-        agent_graph=result.agent_graph,
-        platform=twitter_platform,
-        database_path=db_path,
-        semaphore=30,  # Limit maximum concurrent LLM requests to prevent API overload
-    )
-    bind_agent_database(result.agent_graph, db_path)
-    
-    await result.env.reset()
-    log_info("Environment started")
-    
-    if action_logger:
-        action_logger.log_simulation_start(config, max_rounds)
-    
-    total_actions = 0
-    last_rowid = 0  # Track last processed row in Database (use rowid to avoid created_at format differences)
-    
-    # Execute initial events
-    event_config = config.get("event_config", {})
-    initial_posts = event_config.get("initial_posts", [])
-    
-    # Log round 0 start (initial event phase)
-    if action_logger:
-        action_logger.log_round_start(0, 0)  # round 0, simulated_hour 0
-    
-    def _add_manual_action(actions: Dict[Any, Any], agent: Any, action: Any) -> None:
-        if agent in actions:
-            if not isinstance(actions[agent], list):
-                actions[agent] = [actions[agent]]
-            actions[agent].append(action)
-        else:
-            actions[agent] = action
+    try:
+        # Twitter use common LLM configuration
+        model = create_model(config, use_boost=False)
 
-    initial_action_count = 0
-    if initial_posts:
-        initial_actions = {}
-        for post in initial_posts:
-            agent_id = post.get("poster_agent_id", 0)
-            content = post.get("content", "")
+        # OASIS Twitter uses CSV format
+        profile_path = os.path.join(simulation_dir, "twitter_profiles.csv")
+        if not os.path.exists(profile_path):
+            log_info(f"Error: Profile file does not exist: {profile_path}")
+            return result
+
+        result.agent_graph = await generate_twitter_agent_graph(
+            profile_path=profile_path,
+            model=model,
+            available_actions=TWITTER_ACTIONS,
+        )
+
+        # Get Agent real name mapping from config (use entity_name instead of default Agent_X)
+        agent_names = get_agent_names_from_config(config)
+        # If an agent is not in config, use OASIS default name
+        for agent_id, agent in result.agent_graph.get_agents():
+            if agent_id not in agent_names:
+                agent_names[agent_id] = getattr(agent, 'name', f'Agent_{agent_id}')
+
+        db_path = os.path.join(simulation_dir, "twitter_simulation.db")
+        if os.path.exists(db_path):
+            os.remove(db_path)
+
+        # Use pure-Python random recsys instead of DefaultPlatformType.TWITTER's
+        # twhin-bert default (1.12GB download + CPU PyTorch stall) or recsys_type="twitter"
+        # (which invokes OASIS's buggy rec_sys_personalized_with_trace -> KeyError: 'post_id').
+        twitter_platform = oasis.DefaultPlatformType.TWITTER
+        if getattr(oasis, "__file__", None):
             try:
-                agent = result.env.agent_graph.get_agent(agent_id)
-                _add_manual_action(
-                    initial_actions,
-                    agent,
-                    ManualAction(
-                        action_type=ActionType.CREATE_POST,
-                        action_args={"content": content},
-                    ),
+                from oasis.social_platform.channel import Channel
+                from oasis.social_platform.platform import Platform
+                twitter_platform = Platform(
+                    db_path=db_path,
+                    channel=Channel(),
+                    recsys_type="random",
+                    refresh_rec_post_count=2,
+                    max_rec_post_len=2,
+                    following_post_count=3,
                 )
             except Exception:
-                pass
-        
-        if initial_actions:
-            await result.env.step(initial_actions)
-            initial_executed, last_rowid = fetch_new_actions_from_db(db_path, last_rowid, agent_names)
-            for action_data in initial_executed:
-                if action_logger:
-                    action_logger.log_action(0, action_data['agent_id'], action_data['agent_name'],
-                        action_data['action_type'], action_data['action_args'],
-                        origin='initial_post', trace_id=action_data['trace_id'])
-                total_actions += 1
-                initial_action_count += 1
-            log_info(f"Published {initial_action_count} initial actions")
-    
-    # Log round 0 end
-    if action_logger:
-        action_logger.log_round_end(0, initial_action_count, simulated_hours=0)
+                twitter_platform = oasis.DefaultPlatformType.TWITTER
 
-    def _elapsed_hours(completed_round: int, step_minutes: int):
-        raw = (completed_round * step_minutes) / 60.0
-        return int(raw) if raw.is_integer() else round(raw, 2)
-    
-    # Main simulation loop
-    time_config = config.get("time_config", {})
-    total_hours = time_config.get("total_simulation_hours", 72)
-    minutes_per_round = time_config.get("minutes_per_round", 30)
-    total_rounds = (total_hours * 60) // minutes_per_round
-    
-    # If maximum rounds specified, truncate
-    if max_rounds is not None and max_rounds > 0:
-        original_rounds = total_rounds
-        total_rounds = min(total_rounds, max_rounds)
-        if total_rounds < original_rounds:
-            log_info(f"Rounds truncated: {original_rounds} -> {total_rounds} (max_rounds={max_rounds})")
-    
-    start_time = datetime.now()
-    start_hour = resolve_simulation_start_hour(config)
-    start_minutes = start_hour * 60
+        result.env = oasis.make(
+            agent_graph=result.agent_graph,
+            platform=twitter_platform,
+            database_path=db_path,
+            semaphore=30,  # Limit maximum concurrent LLM requests to prevent API overload
+        )
+        bind_agent_database(result.agent_graph, db_path)
 
-    for round_num in range(total_rounds):
-        # Check if received exit signal
-        if _shutdown_event and _shutdown_event.is_set():
-            if main_logger:
-                main_logger.info(f"Received exit signal，at round {round_num + 1} stop simulation")
-            break
+        await result.env.reset()
+        log_info("Environment started")
 
-        simulated_minutes = start_minutes + round_num * minutes_per_round
-        simulated_hour = (simulated_minutes // 60) % 24
-        simulated_day = simulated_minutes // (60 * 24) + 1
+        if action_logger:
+            action_logger.log_simulation_start(config, max_rounds)
 
-        event_context = None
-        scheduled_events = due_scheduled_events(config, round_num + 1, simulated_hour, "twitter")
-        if scheduled_events:
-            event_actions = {}
-            for event in scheduled_events:
-                agent_id = event.get("poster_agent_id", 0)
-                content = event.get("content", "")
-                event_context = f"{event.get('title', 'Scheduled event')}: {content}"
+        total_actions = 0
+        last_rowid = 0  # Track last processed row in Database (use rowid to avoid created_at format differences)
+
+        # Execute initial events
+        event_config = config.get("event_config", {})
+        initial_posts = event_config.get("initial_posts", [])
+
+        # Log round 0 start (initial event phase)
+        if action_logger:
+            action_logger.log_round_start(0, 0)  # round 0, simulated_hour 0
+
+        def _add_manual_action(actions: Dict[Any, Any], agent: Any, action: Any) -> None:
+            if agent in actions:
+                if not isinstance(actions[agent], list):
+                    actions[agent] = [actions[agent]]
+                actions[agent].append(action)
+            else:
+                actions[agent] = action
+
+        initial_action_count = 0
+        if initial_posts:
+            initial_actions = {}
+            for post in initial_posts:
+                agent_id = post.get("poster_agent_id", 0)
+                content = post.get("content", "")
                 try:
                     agent = result.env.agent_graph.get_agent(agent_id)
                     _add_manual_action(
-                        event_actions,
+                        initial_actions,
                         agent,
                         ManualAction(
                             action_type=ActionType.CREATE_POST,
                             action_args={"content": content},
                         ),
                     )
-                    if action_logger:
-                        action_logger.log_action(
-                            round_num=round_num + 1,
-                            agent_id=agent_id,
-                            agent_name=agent_names.get(agent_id, f"Agent_{agent_id}"),
-                            action_type="SCHEDULED_EVENT",
-                            action_args={"content": content, "event_type": event.get("event_type"), "title": event.get("title")},
-                            origin='scheduled_event',
-                        )
                 except Exception:
                     pass
-            if event_actions:
-                await result.env.step(event_actions)
-                scheduled_executed, last_rowid = fetch_new_actions_from_db(db_path, last_rowid, agent_names)
-                for action_data in scheduled_executed:
+
+            if initial_actions:
+                await result.env.step(initial_actions)
+                initial_executed, last_rowid = fetch_new_actions_from_db(db_path, last_rowid, agent_names)
+                for action_data in initial_executed:
                     if action_logger:
-                        action_logger.log_action(round_num + 1, action_data['agent_id'], action_data['agent_name'],
+                        action_logger.log_action(0, action_data['agent_id'], action_data['agent_name'],
                             action_data['action_type'], action_data['action_args'],
-                            origin='scheduled_event', trace_id=action_data['trace_id'])
+                            origin='initial_post', trace_id=action_data['trace_id'])
                     total_actions += 1
-                log_info(f"Triggered {len(scheduled_executed)} scheduled input actions")
-        
-        active_agents = get_active_agents_for_round(
-            result.env, config, simulated_hour, round_num
-        )
-        
-        # Log round start regardless of active agents
+                    initial_action_count += 1
+                log_info(f"Published {initial_action_count} initial actions")
+
+        # Log round 0 end
         if action_logger:
-            action_logger.log_round_start(round_num + 1, simulated_hour)
-        
-        if not active_agents:
-            # Log round end even without active agents (actions_count=0)
-            if action_logger:
-                action_logger.log_round_end(
-                    round_num + 1, 0, simulated_hours=_elapsed_hours(round_num + 1, minutes_per_round)
-                )
-            record_actions_to_short_memory(
-                simulation_dir, "twitter", round_num + 1, []
+            action_logger.log_round_end(0, initial_action_count, simulated_hours=0)
+
+        def _elapsed_hours(completed_round: int, step_minutes: int):
+            raw = (completed_round * step_minutes) / 60.0
+            return int(raw) if raw.is_integer() else round(raw, 2)
+
+        # Main simulation loop
+        time_config = config.get("time_config", {})
+        total_hours = time_config.get("total_simulation_hours", 72)
+        minutes_per_round = time_config.get("minutes_per_round", 30)
+        total_rounds = (total_hours * 60) // minutes_per_round
+
+        # If maximum rounds specified, truncate
+        if max_rounds is not None and max_rounds > 0:
+            original_rounds = total_rounds
+            total_rounds = min(total_rounds, max_rounds)
+            if total_rounds < original_rounds:
+                log_info(f"Rounds truncated: {original_rounds} -> {total_rounds} (max_rounds={max_rounds})")
+
+        start_time = datetime.now()
+        start_hour = resolve_simulation_start_hour(config)
+        start_minutes = start_hour * 60
+
+        for round_num in range(total_rounds):
+            # Check if received exit signal
+            if _shutdown_event and _shutdown_event.is_set():
+                if main_logger:
+                    main_logger.info(f"Received exit signal，at round {round_num + 1} stop simulation")
+                break
+
+            simulated_minutes = start_minutes + round_num * minutes_per_round
+            simulated_hour = (simulated_minutes // 60) % 24
+            simulated_day = simulated_minutes // (60 * 24) + 1
+
+            event_context = None
+            scheduled_events = due_scheduled_events(config, round_num + 1, simulated_hour, "twitter")
+            if scheduled_events:
+                event_actions = {}
+                event_context_parts = []
+                for event in scheduled_events:
+                    agent_id = event.get("poster_agent_id", 0)
+                    content = event.get("content", "")
+                    event_context_parts.append(f"{event.get('title', 'Scheduled event')}: {content}")
+                    try:
+                        agent = result.env.agent_graph.get_agent(agent_id)
+                        _add_manual_action(
+                            event_actions,
+                            agent,
+                            ManualAction(
+                                action_type=ActionType.CREATE_POST,
+                                action_args={"content": content},
+                            ),
+                        )
+                        if action_logger:
+                            action_logger.log_action(
+                                round_num=round_num + 1,
+                                agent_id=agent_id,
+                                agent_name=agent_names.get(agent_id, f"Agent_{agent_id}"),
+                                action_type="SCHEDULED_EVENT",
+                                action_args={"content": content, "event_type": event.get("event_type"), "title": event.get("title")},
+                                origin='scheduled_event',
+                            )
+                    except Exception:
+                        pass
+                if event_context_parts:
+                    event_context = " | ".join(event_context_parts)
+                if event_actions:
+                    await result.env.step(event_actions)
+                    scheduled_executed, last_rowid = fetch_new_actions_from_db(db_path, last_rowid, agent_names)
+                    for action_data in scheduled_executed:
+                        if action_logger:
+                            action_logger.log_action(round_num + 1, action_data['agent_id'], action_data['agent_name'],
+                                action_data['action_type'], action_data['action_args'],
+                                origin='scheduled_event', trace_id=action_data['trace_id'])
+                        total_actions += 1
+                    log_info(f"Triggered {len(scheduled_executed)} scheduled input actions")
+
+            active_agents = get_active_agents_for_round(
+                result.env, config, simulated_hour, round_num
             )
+
+            # Log round start regardless of active agents
+            if action_logger:
+                action_logger.log_round_start(round_num + 1, simulated_hour)
+
+            if not active_agents:
+                # Log round end even without active agents (actions_count=0)
+                if action_logger:
+                    action_logger.log_round_end(
+                        round_num + 1, 0, simulated_hours=_elapsed_hours(round_num + 1, minutes_per_round)
+                    )
+                record_actions_to_short_memory(
+                    simulation_dir, "twitter", round_num + 1, []
+                )
+                update_memory_summaries(simulation_dir, round_num + 1)
+                if economy_coordinator:
+                    outcome = await economy_coordinator.after_round("twitter", round_num + 1)
+                    if outcome:
+                        log_info(f"Economic tick {outcome.get('tick')}: {len(outcome.get('results', []))} intents")
+                continue
+
+            for agent_id, agent in active_agents:
+                inject_agent_forecast_memory(
+                    agent, agent_id, config, simulation_dir, "twitter", round_num + 1, simulated_hour, event_context
+                )
+
+            actions = {agent: LLMAction() for _, agent in active_agents}
+            await result.env.step(actions)
+
+            # Get actual executed actions from Database and log
+            actual_actions, last_rowid = fetch_new_actions_from_db(
+                db_path, last_rowid, agent_names
+            )
+            record_actions_to_short_memory(simulation_dir, "twitter", round_num + 1, actual_actions)
             update_memory_summaries(simulation_dir, round_num + 1)
             if economy_coordinator:
                 outcome = await economy_coordinator.after_round("twitter", round_num + 1)
                 if outcome:
                     log_info(f"Economic tick {outcome.get('tick')}: {len(outcome.get('results', []))} intents")
-            continue
-        
-        for agent_id, agent in active_agents:
-            inject_agent_forecast_memory(
-                agent, agent_id, config, simulation_dir, "twitter", round_num + 1, simulated_hour, event_context
-            )
 
-        actions = {agent: LLMAction() for _, agent in active_agents}
-        await result.env.step(actions)
-        
-        # Get actual executed actions from Database and log
-        actual_actions, last_rowid = fetch_new_actions_from_db(
-            db_path, last_rowid, agent_names
-        )
-        record_actions_to_short_memory(simulation_dir, "twitter", round_num + 1, actual_actions)
-        update_memory_summaries(simulation_dir, round_num + 1)
-        if economy_coordinator:
-            outcome = await economy_coordinator.after_round("twitter", round_num + 1)
-            if outcome:
-                log_info(f"Economic tick {outcome.get('tick')}: {len(outcome.get('results', []))} intents")
-        
-        round_action_count = 0
-        for action_data in actual_actions:
+            round_action_count = 0
+            for action_data in actual_actions:
+                if action_logger:
+                    action_logger.log_action(
+                        round_num=round_num + 1,
+                        agent_id=action_data['agent_id'],
+                        agent_name=action_data['agent_name'],
+                        action_type=action_data['action_type'],
+                        action_args=action_data['action_args'],
+                        origin='model_action', trace_id=action_data['trace_id'],
+                    )
+                    total_actions += 1
+                    round_action_count += 1
+
             if action_logger:
-                action_logger.log_action(
-                    round_num=round_num + 1,
-                    agent_id=action_data['agent_id'],
-                    agent_name=action_data['agent_name'],
-                    action_type=action_data['action_type'],
-                    action_args=action_data['action_args'],
-                    origin='model_action', trace_id=action_data['trace_id'],
+                action_logger.log_round_end(
+                    round_num + 1, round_action_count, simulated_hours=_elapsed_hours(round_num + 1, minutes_per_round)
                 )
-                total_actions += 1
-                round_action_count += 1
-        
+
+            if (round_num + 1) % 20 == 0:
+                progress = (round_num + 1) / total_rounds * 100
+                log_info(f"Day {simulated_day}, {simulated_hour:02d}:00 - Round {round_num + 1}/{total_rounds} ({progress:.1f}%)")
+
+        # Note: Do not close environment, keep for Interview use
+
         if action_logger:
-            action_logger.log_round_end(
-                round_num + 1, round_action_count, simulated_hours=_elapsed_hours(round_num + 1, minutes_per_round)
-            )
-        
-        if (round_num + 1) % 20 == 0:
-            progress = (round_num + 1) / total_rounds * 100
-            log_info(f"Day {simulated_day}, {simulated_hour:02d}:00 - Round {round_num + 1}/{total_rounds} ({progress:.1f}%)")
-    
-    # Note: Do not close environment, keep for Interview use
-    
-    if action_logger:
-        action_logger.log_simulation_end(total_rounds, total_actions)
-    
-    result.total_actions = total_actions
-    elapsed = (datetime.now() - start_time).total_seconds()
-    log_info(f"Simulation loop completed! Time taken: {elapsed:.1f}seconds, Total actions: {total_actions}")
-    
-    return result
+            action_logger.log_simulation_end(total_rounds, total_actions)
+
+        result.total_actions = total_actions
+        elapsed = (datetime.now() - start_time).total_seconds()
+        log_info(f"Simulation loop completed! Time taken: {elapsed:.1f}seconds, Total actions: {total_actions}")
+
+        return result
+    finally:
+        if economy_coordinator and hasattr(economy_coordinator, "leave"):
+            await economy_coordinator.leave("twitter")
 
 
 async def run_reddit_simulation(
@@ -1361,248 +1424,294 @@ async def run_reddit_simulation(
         print(f"[Reddit] {msg}")
     
     log_info("Initializing...")
-    
-    # Reddit use acceleration LLM configuration(if available，otherwise fallback toCommon configuration）
-    model = create_model(config, use_boost=True)
-    
-    profile_path = os.path.join(simulation_dir, "reddit_profiles.json")
-    if not os.path.exists(profile_path):
-        log_info(f"Error: Profile file does not exist: {profile_path}")
-        return result
-    
-    result.agent_graph = await generate_reddit_agent_graph(
-        profile_path=profile_path,
-        model=model,
-        available_actions=REDDIT_ACTIONS,
-    )
-    
-    # Get Agent real name mapping from config (use entity_name instead of default Agent_X)
-    agent_names = get_agent_names_from_config(config)
-    # If an agent is not in config, use OASIS default name
-    for agent_id, agent in result.agent_graph.get_agents():
-        if agent_id not in agent_names:
-            agent_names[agent_id] = getattr(agent, 'name', f'Agent_{agent_id}')
-    
-    db_path = os.path.join(simulation_dir, "reddit_simulation.db")
-    if os.path.exists(db_path):
-        os.remove(db_path)
-    
-    result.env = oasis.make(
-        agent_graph=result.agent_graph,
-        platform=oasis.DefaultPlatformType.REDDIT,
-        database_path=db_path,
-        semaphore=30,  # Limit maximum concurrent LLM requests to prevent API overload
-    )
-    bind_agent_database(result.agent_graph, db_path)
-    
-    await result.env.reset()
-    log_info("Environment started")
-    
-    if action_logger:
-        action_logger.log_simulation_start(config, max_rounds)
-    
-    total_actions = 0
-    last_rowid = 0  # Track last processed row in Database (use rowid to avoid created_at format differences)
-    
-    # Execute initial events
-    event_config = config.get("event_config", {})
-    initial_posts = event_config.get("initial_posts", [])
-    
-    # Log round 0 start (initial event phase)
-    if action_logger:
-        action_logger.log_round_start(0, 0)  # round 0, simulated_hour 0
-    
-    def _add_manual_action(actions: Dict[Any, Any], agent: Any, action: Any) -> None:
-        if agent in actions:
-            if not isinstance(actions[agent], list):
-                actions[agent] = [actions[agent]]
-            actions[agent].append(action)
+
+    try:
+        # Reddit uses acceleration LLM configuration only when unscoped or authorized by the active workflow
+        boost_checker = globals().get("_should_use_boost")
+        if callable(boost_checker):
+            use_boost = bool(boost_checker(config))
         else:
-            actions[agent] = action
+            use_boost = False
+            if os.environ.get("LLM_BOOST_API_KEY"):
+                try:
+                    from app.services.workflow_execution import current_scope
+                    scope = current_scope()
+                    if not scope or not scope.workflow_id:
+                        use_boost = True
+                    else:
+                        from llm_provider_adapter import (
+                            DEFAULT_OPENAI_BASE_URL,
+                            _infer_provider,
+                            _infer_transport,
+                            _normalise_base_url,
+                        )
+                        boost_model = (
+                            os.environ.get("LLM_BOOST_MODEL_NAME")
+                            or os.environ.get("LLM_MODEL_NAME", "")
+                            or config.get("llm_model", "gpt-4o-mini")
+                        )
+                        raw_base = _normalise_base_url(os.environ.get("LLM_BOOST_BASE_URL", ""))
+                        boost_provider = (
+                            os.environ.get("LLM_BOOST_PROVIDER", "")
+                            or _infer_provider(raw_base, boost_model)
+                        ).lower()
+                        boost_transport = (
+                            os.environ.get("LLM_BOOST_TRANSPORT", "")
+                            or _infer_transport(boost_provider, raw_base)
+                        ).lower()
+                        norm_base = _normalise_base_url(raw_base, transport=boost_transport)
+                        auth_base = norm_base or (
+                            DEFAULT_OPENAI_BASE_URL if boost_transport != "anthropic_messages" else ""
+                        )
+                        use_boost = bool(scope.ledger.authorizes(scope.workflow_id, boost_model, auth_base))
+                except Exception:
+                    use_boost = True
+        model = create_model(config, use_boost=use_boost)
 
-    initial_action_count = 0
-    if initial_posts:
-        initial_actions = {}
-        for post in initial_posts:
-            agent_id = post.get("poster_agent_id", 0)
-            content = post.get("content", "")
-            try:
-                agent = result.env.agent_graph.get_agent(agent_id)
-                _add_manual_action(
-                    initial_actions,
-                    agent,
-                    ManualAction(
-                        action_type=ActionType.CREATE_POST,
-                        action_args={"content": content},
-                    ),
-                )
-            except Exception:
-                pass
-        
-        if initial_actions:
-            await result.env.step(initial_actions)
-            initial_executed, last_rowid = fetch_new_actions_from_db(db_path, last_rowid, agent_names)
-            for action_data in initial_executed:
-                if action_logger:
-                    action_logger.log_action(0, action_data['agent_id'], action_data['agent_name'],
-                        action_data['action_type'], action_data['action_args'],
-                        origin='initial_post', trace_id=action_data['trace_id'])
-                total_actions += 1
-                initial_action_count += 1
-            log_info(f"Published {initial_action_count} initial actions")
-    
-    # Log round 0 end
-    if action_logger:
-        action_logger.log_round_end(0, initial_action_count, simulated_hours=0)
+        profile_path = os.path.join(simulation_dir, "reddit_profiles.json")
+        if not os.path.exists(profile_path):
+            log_info(f"Error: Profile file does not exist: {profile_path}")
+            return result
 
-    def _elapsed_hours(completed_round: int, step_minutes: int):
-        raw = (completed_round * step_minutes) / 60.0
-        return int(raw) if raw.is_integer() else round(raw, 2)
-    
-    # Main simulation loop
-    time_config = config.get("time_config", {})
-    total_hours = time_config.get("total_simulation_hours", 72)
-    minutes_per_round = time_config.get("minutes_per_round", 30)
-    total_rounds = (total_hours * 60) // minutes_per_round
-    
-    # If maximum rounds specified, truncate
-    if max_rounds is not None and max_rounds > 0:
-        original_rounds = total_rounds
-        total_rounds = min(total_rounds, max_rounds)
-        if total_rounds < original_rounds:
-            log_info(f"Rounds truncated: {original_rounds} -> {total_rounds} (max_rounds={max_rounds})")
-    
-    start_time = datetime.now()
-    start_hour = resolve_simulation_start_hour(config)
-    start_minutes = start_hour * 60
+        result.agent_graph = await generate_reddit_agent_graph(
+            profile_path=profile_path,
+            model=model,
+            available_actions=REDDIT_ACTIONS,
+        )
 
-    for round_num in range(total_rounds):
-        # Check if received exit signal
-        if _shutdown_event and _shutdown_event.is_set():
-            if main_logger:
-                main_logger.info(f"Received exit signal，at round {round_num + 1} stop simulation")
-            break
+        # Get Agent real name mapping from config (use entity_name instead of default Agent_X)
+        agent_names = get_agent_names_from_config(config)
+        # If an agent is not in config, use OASIS default name
+        for agent_id, agent in result.agent_graph.get_agents():
+            if agent_id not in agent_names:
+                agent_names[agent_id] = getattr(agent, 'name', f'Agent_{agent_id}')
 
-        simulated_minutes = start_minutes + round_num * minutes_per_round
-        simulated_hour = (simulated_minutes // 60) % 24
-        simulated_day = simulated_minutes // (60 * 24) + 1
+        db_path = os.path.join(simulation_dir, "reddit_simulation.db")
+        if os.path.exists(db_path):
+            os.remove(db_path)
 
-        event_context = None
-        scheduled_events = due_scheduled_events(config, round_num + 1, simulated_hour, "reddit")
-        if scheduled_events:
-            event_actions = {}
-            for event in scheduled_events:
-                agent_id = event.get("poster_agent_id", 0)
-                content = event.get("content", "")
-                event_context = f"{event.get('title', 'Scheduled event')}: {content}"
+        result.env = oasis.make(
+            agent_graph=result.agent_graph,
+            platform=oasis.DefaultPlatformType.REDDIT,
+            database_path=db_path,
+            semaphore=30,  # Limit maximum concurrent LLM requests to prevent API overload
+        )
+        bind_agent_database(result.agent_graph, db_path)
+
+        await result.env.reset()
+        log_info("Environment started")
+
+        if action_logger:
+            action_logger.log_simulation_start(config, max_rounds)
+
+        total_actions = 0
+        last_rowid = 0  # Track last processed row in Database (use rowid to avoid created_at format differences)
+
+        # Execute initial events
+        event_config = config.get("event_config", {})
+        initial_posts = event_config.get("initial_posts", [])
+
+        # Log round 0 start (initial event phase)
+        if action_logger:
+            action_logger.log_round_start(0, 0)  # round 0, simulated_hour 0
+
+        def _add_manual_action(actions: Dict[Any, Any], agent: Any, action: Any) -> None:
+            if agent in actions:
+                if not isinstance(actions[agent], list):
+                    actions[agent] = [actions[agent]]
+                actions[agent].append(action)
+            else:
+                actions[agent] = action
+
+        initial_action_count = 0
+        if initial_posts:
+            initial_actions = {}
+            for post in initial_posts:
+                agent_id = post.get("poster_agent_id", 0)
+                content = post.get("content", "")
                 try:
                     agent = result.env.agent_graph.get_agent(agent_id)
                     _add_manual_action(
-                        event_actions,
+                        initial_actions,
                         agent,
                         ManualAction(
                             action_type=ActionType.CREATE_POST,
                             action_args={"content": content},
                         ),
                     )
-                    if action_logger:
-                        action_logger.log_action(
-                            round_num=round_num + 1,
-                            agent_id=agent_id,
-                            agent_name=agent_names.get(agent_id, f"Agent_{agent_id}"),
-                            action_type="SCHEDULED_EVENT",
-                            action_args={"content": content, "event_type": event.get("event_type"), "title": event.get("title")},
-                            origin='scheduled_event',
-                        )
                 except Exception:
                     pass
-            if event_actions:
-                await result.env.step(event_actions)
-                scheduled_executed, last_rowid = fetch_new_actions_from_db(db_path, last_rowid, agent_names)
-                for action_data in scheduled_executed:
+
+            if initial_actions:
+                await result.env.step(initial_actions)
+                initial_executed, last_rowid = fetch_new_actions_from_db(db_path, last_rowid, agent_names)
+                for action_data in initial_executed:
                     if action_logger:
-                        action_logger.log_action(round_num + 1, action_data['agent_id'], action_data['agent_name'],
+                        action_logger.log_action(0, action_data['agent_id'], action_data['agent_name'],
                             action_data['action_type'], action_data['action_args'],
-                            origin='scheduled_event', trace_id=action_data['trace_id'])
+                            origin='initial_post', trace_id=action_data['trace_id'])
                     total_actions += 1
-                log_info(f"Triggered {len(scheduled_executed)} scheduled input actions")
-        
-        active_agents = get_active_agents_for_round(
-            result.env, config, simulated_hour, round_num
-        )
-        
-        # Log round start regardless of active agents
+                    initial_action_count += 1
+                log_info(f"Published {initial_action_count} initial actions")
+
+        # Log round 0 end
         if action_logger:
-            action_logger.log_round_start(round_num + 1, simulated_hour)
-        
-        if not active_agents:
-            # Log round end even without active agents (actions_count=0)
-            if action_logger:
-                action_logger.log_round_end(
-                    round_num + 1, 0, simulated_hours=_elapsed_hours(round_num + 1, minutes_per_round)
-                )
-            record_actions_to_short_memory(
-                simulation_dir, "reddit", round_num + 1, []
+            action_logger.log_round_end(0, initial_action_count, simulated_hours=0)
+
+        def _elapsed_hours(completed_round: int, step_minutes: int):
+            raw = (completed_round * step_minutes) / 60.0
+            return int(raw) if raw.is_integer() else round(raw, 2)
+
+        # Main simulation loop
+        time_config = config.get("time_config", {})
+        total_hours = time_config.get("total_simulation_hours", 72)
+        minutes_per_round = time_config.get("minutes_per_round", 30)
+        total_rounds = (total_hours * 60) // minutes_per_round
+
+        # If maximum rounds specified, truncate
+        if max_rounds is not None and max_rounds > 0:
+            original_rounds = total_rounds
+            total_rounds = min(total_rounds, max_rounds)
+            if total_rounds < original_rounds:
+                log_info(f"Rounds truncated: {original_rounds} -> {total_rounds} (max_rounds={max_rounds})")
+
+        start_time = datetime.now()
+        start_hour = resolve_simulation_start_hour(config)
+        start_minutes = start_hour * 60
+
+        for round_num in range(total_rounds):
+            # Check if received exit signal
+            if _shutdown_event and _shutdown_event.is_set():
+                if main_logger:
+                    main_logger.info(f"Received exit signal，at round {round_num + 1} stop simulation")
+                break
+
+            simulated_minutes = start_minutes + round_num * minutes_per_round
+            simulated_hour = (simulated_minutes // 60) % 24
+            simulated_day = simulated_minutes // (60 * 24) + 1
+
+            event_context = None
+            scheduled_events = due_scheduled_events(config, round_num + 1, simulated_hour, "reddit")
+            if scheduled_events:
+                event_actions = {}
+                event_context_parts = []
+                for event in scheduled_events:
+                    agent_id = event.get("poster_agent_id", 0)
+                    content = event.get("content", "")
+                    event_context_parts.append(f"{event.get('title', 'Scheduled event')}: {content}")
+                    try:
+                        agent = result.env.agent_graph.get_agent(agent_id)
+                        _add_manual_action(
+                            event_actions,
+                            agent,
+                            ManualAction(
+                                action_type=ActionType.CREATE_POST,
+                                action_args={"content": content},
+                            ),
+                        )
+                        if action_logger:
+                            action_logger.log_action(
+                                round_num=round_num + 1,
+                                agent_id=agent_id,
+                                agent_name=agent_names.get(agent_id, f"Agent_{agent_id}"),
+                                action_type="SCHEDULED_EVENT",
+                                action_args={"content": content, "event_type": event.get("event_type"), "title": event.get("title")},
+                                origin='scheduled_event',
+                            )
+                    except Exception:
+                        pass
+                if event_context_parts:
+                    event_context = " | ".join(event_context_parts)
+                if event_actions:
+                    await result.env.step(event_actions)
+                    scheduled_executed, last_rowid = fetch_new_actions_from_db(db_path, last_rowid, agent_names)
+                    for action_data in scheduled_executed:
+                        if action_logger:
+                            action_logger.log_action(round_num + 1, action_data['agent_id'], action_data['agent_name'],
+                                action_data['action_type'], action_data['action_args'],
+                                origin='scheduled_event', trace_id=action_data['trace_id'])
+                        total_actions += 1
+                    log_info(f"Triggered {len(scheduled_executed)} scheduled input actions")
+
+            active_agents = get_active_agents_for_round(
+                result.env, config, simulated_hour, round_num
             )
+
+            # Log round start regardless of active agents
+            if action_logger:
+                action_logger.log_round_start(round_num + 1, simulated_hour)
+
+            if not active_agents:
+                # Log round end even without active agents (actions_count=0)
+                if action_logger:
+                    action_logger.log_round_end(
+                        round_num + 1, 0, simulated_hours=_elapsed_hours(round_num + 1, minutes_per_round)
+                    )
+                record_actions_to_short_memory(
+                    simulation_dir, "reddit", round_num + 1, []
+                )
+                update_memory_summaries(simulation_dir, round_num + 1)
+                if economy_coordinator:
+                    outcome = await economy_coordinator.after_round("reddit", round_num + 1)
+                    if outcome:
+                        log_info(f"Economic tick {outcome.get('tick')}: {len(outcome.get('results', []))} intents")
+                continue
+
+            for agent_id, agent in active_agents:
+                inject_agent_forecast_memory(
+                    agent, agent_id, config, simulation_dir, "reddit", round_num + 1, simulated_hour, event_context
+                )
+
+            actions = {agent: LLMAction() for _, agent in active_agents}
+            await result.env.step(actions)
+
+            # Get actual executed actions from Database and log
+            actual_actions, last_rowid = fetch_new_actions_from_db(
+                db_path, last_rowid, agent_names
+            )
+            record_actions_to_short_memory(simulation_dir, "reddit", round_num + 1, actual_actions)
             update_memory_summaries(simulation_dir, round_num + 1)
             if economy_coordinator:
                 outcome = await economy_coordinator.after_round("reddit", round_num + 1)
                 if outcome:
                     log_info(f"Economic tick {outcome.get('tick')}: {len(outcome.get('results', []))} intents")
-            continue
-        
-        for agent_id, agent in active_agents:
-            inject_agent_forecast_memory(
-                agent, agent_id, config, simulation_dir, "reddit", round_num + 1, simulated_hour, event_context
-            )
 
-        actions = {agent: LLMAction() for _, agent in active_agents}
-        await result.env.step(actions)
-        
-        # Get actual executed actions from Database and log
-        actual_actions, last_rowid = fetch_new_actions_from_db(
-            db_path, last_rowid, agent_names
-        )
-        record_actions_to_short_memory(simulation_dir, "reddit", round_num + 1, actual_actions)
-        update_memory_summaries(simulation_dir, round_num + 1)
-        if economy_coordinator:
-            outcome = await economy_coordinator.after_round("reddit", round_num + 1)
-            if outcome:
-                log_info(f"Economic tick {outcome.get('tick')}: {len(outcome.get('results', []))} intents")
-        
-        round_action_count = 0
-        for action_data in actual_actions:
+            round_action_count = 0
+            for action_data in actual_actions:
+                if action_logger:
+                    action_logger.log_action(
+                        round_num=round_num + 1,
+                        agent_id=action_data['agent_id'],
+                        agent_name=action_data['agent_name'],
+                        action_type=action_data['action_type'],
+                        action_args=action_data['action_args'],
+                        origin='model_action', trace_id=action_data['trace_id'],
+                    )
+                    total_actions += 1
+                    round_action_count += 1
+
             if action_logger:
-                action_logger.log_action(
-                    round_num=round_num + 1,
-                    agent_id=action_data['agent_id'],
-                    agent_name=action_data['agent_name'],
-                    action_type=action_data['action_type'],
-                    action_args=action_data['action_args'],
-                    origin='model_action', trace_id=action_data['trace_id'],
+                action_logger.log_round_end(
+                    round_num + 1, round_action_count, simulated_hours=_elapsed_hours(round_num + 1, minutes_per_round)
                 )
-                total_actions += 1
-                round_action_count += 1
-        
+
+            if (round_num + 1) % 20 == 0:
+                progress = (round_num + 1) / total_rounds * 100
+                log_info(f"Day {simulated_day}, {simulated_hour:02d}:00 - Round {round_num + 1}/{total_rounds} ({progress:.1f}%)")
+
+        # Note: Do not close environment, keep for Interview use
+
         if action_logger:
-            action_logger.log_round_end(
-                round_num + 1, round_action_count, simulated_hours=_elapsed_hours(round_num + 1, minutes_per_round)
-            )
-        
-        if (round_num + 1) % 20 == 0:
-            progress = (round_num + 1) / total_rounds * 100
-            log_info(f"Day {simulated_day}, {simulated_hour:02d}:00 - Round {round_num + 1}/{total_rounds} ({progress:.1f}%)")
-    
-    # Note: Do not close environment, keep for Interview use
-    
-    if action_logger:
-        action_logger.log_simulation_end(total_rounds, total_actions)
-    
-    result.total_actions = total_actions
-    elapsed = (datetime.now() - start_time).total_seconds()
-    log_info(f"Simulation loop completed! Time taken: {elapsed:.1f}seconds, Total actions: {total_actions}")
-    
-    return result
+            action_logger.log_simulation_end(total_rounds, total_actions)
+
+        result.total_actions = total_actions
+        elapsed = (datetime.now() - start_time).total_seconds()
+        log_info(f"Simulation loop completed! Time taken: {elapsed:.1f}seconds, Total actions: {total_actions}")
+
+        return result
+    finally:
+        if economy_coordinator and hasattr(economy_coordinator, "leave"):
+            await economy_coordinator.leave("reddit")
 
 
 async def main():
@@ -1655,6 +1764,9 @@ async def main():
     
     # Create log manager
     log_manager = SimulationLogManager(simulation_dir)
+    _configure_oasis_logging = globals().get("disable_oasis_logging")
+    if callable(_configure_oasis_logging):
+        _configure_oasis_logging(getattr(log_manager, "_main_logger", None))
     twitter_logger = log_manager.get_twitter_logger() if not args.reddit_only else None
     reddit_logger = log_manager.get_reddit_logger() if not args.twitter_only else None
     

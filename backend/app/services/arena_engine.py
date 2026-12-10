@@ -1253,9 +1253,34 @@ def _run_negotiation_arena(
     opposing = [p for p in participants if p["stance"] == "opposing"]
     neutral = [p for p in participants if p["stance"] not in {"supportive", "opposing"}]
 
-    claimant = supportive[0] if supportive else participants[0]
-    respondent = opposing[0] if opposing else (participants[1] if len(participants) > 1 else participants[0])
-    mediator = neutral[0] if neutral else {
+    def _same_participant(a: Dict[str, Any], b: Dict[str, Any]) -> bool:
+        return a is b or (
+            a.get("entity_uuid") == b.get("entity_uuid")
+            and a.get("entity_name") == b.get("entity_name")
+        )
+
+    non_opposing = [p for p in participants if p["stance"] != "opposing"]
+    if supportive:
+        claimant = supportive[0]
+    elif opposing and non_opposing:
+        claimant = non_opposing[0]
+    else:
+        claimant = participants[0]
+
+    opposing_distinct = [p for p in opposing if not _same_participant(p, claimant)]
+    other_distinct = [p for p in participants if not _same_participant(p, claimant)]
+    if opposing_distinct:
+        respondent = opposing_distinct[0]
+    elif other_distinct:
+        respondent = other_distinct[0]
+    else:
+        respondent = participants[0]
+
+    neutral_distinct = [
+        p for p in neutral
+        if not _same_participant(p, claimant) and not _same_participant(p, respondent)
+    ]
+    mediator = neutral_distinct[0] if neutral_distinct else {
         "entity_uuid": "arena:settlement_mediator",
         "entity_name": "Settlement Mediator",
         "entity_type": "Mediator",
@@ -1615,20 +1640,35 @@ def run_arena(
     graph_index = _build_graph_index(graph_data)
     participants = _load_arena_participants(sim_id, sim_dir, config, graph_index)
 
+    project_requirement = ""
+    if not (config or {}).get("simulation_requirement") and getattr(state, "project_id", None):
+        try:
+            from ..models.project import ProjectManager
+
+            project = ProjectManager.get_project(state.project_id)
+            if project and getattr(project, "simulation_requirement", None):
+                project_requirement = str(project.simulation_requirement).strip()
+        except Exception as exc:
+            logger.debug("Could not load project simulation_requirement fallback for %s: %s", state.project_id, exc)
+
     arena_run_id = f"arena_{uuid.uuid4().hex[:12]}"
     run_dir = os.path.join(_arenas_root(sim_dir), arena_run_id)
     os.makedirs(run_dir, exist_ok=True)
 
     if kind == "red_team_war_room":
+        explicit_motion = str(clean_params.get("motion") or "").strip()
         raw_motion = str(
-            clean_params.get("motion")
+            explicit_motion
             or (config or {}).get("simulation_requirement")
+            or project_requirement
             or ""
         ).strip()
         if not raw_motion:
             raw_motion = f"Evaluate the primary decision proposal for simulation {sim_id}"
         if len(raw_motion) > _MAX_MOTION_CHARS:
-            raise ArenaError(f"motion must be at most {_MAX_MOTION_CHARS} characters")
+            if explicit_motion:
+                raise ArenaError(f"motion must be at most {_MAX_MOTION_CHARS} characters")
+            raw_motion = raw_motion[:_MAX_MOTION_CHARS]
         rounds = _parse_positive_int(
             clean_params.get("rounds"), "rounds", default=3, minimum=1, maximum=_MAX_WAR_ROOM_ROUNDS
         )
@@ -1656,15 +1696,19 @@ def run_arena(
             storage=storage,
         )
     elif kind == "negotiation_arena":
+        explicit_issue = str(clean_params.get("issue") or "").strip()
         raw_issue = str(
-            clean_params.get("issue")
+            explicit_issue
             or (config or {}).get("simulation_requirement")
+            or project_requirement
             or ""
         ).strip()
         if not raw_issue:
             raw_issue = f"Commercial / legal settlement negotiation for simulation {sim_id}"
         if len(raw_issue) > _MAX_MOTION_CHARS:
-            raise ArenaError(f"issue must be at most {_MAX_MOTION_CHARS} characters")
+            if explicit_issue:
+                raise ArenaError(f"issue must be at most {_MAX_MOTION_CHARS} characters")
+            raw_issue = raw_issue[:_MAX_MOTION_CHARS]
         body = _run_negotiation_arena(
             issue=raw_issue,
             participants=participants,

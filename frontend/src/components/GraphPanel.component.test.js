@@ -1,4 +1,4 @@
-import { shallowMount } from '@vue/test-utils'
+import { mount, shallowMount } from '@vue/test-utils'
 import { afterEach, expect, it } from 'vitest'
 import GraphPanel from './GraphPanel.vue'
 
@@ -42,4 +42,46 @@ it('renders forensic highlight banner, emits clear-highlight, and offsets detail
 
   await wrapper.get('.forensic-clear-btn').trigger('click')
   expect(wrapper.emitted('clear-highlight')).toHaveLength(1)
+})
+
+it('preserves orange forensic highlight after node mouseleave and closing the detail panel', async () => {
+  wrapper = mount(GraphPanel, {
+    props: {
+      graphData: {
+        nodes: [
+          { uuid: 'n1', name: 'Commuters', labels: ['Entity', 'Group'], summary: 'Riders' },
+          { uuid: 'n2', name: 'Transit Authority', labels: ['Entity', 'Org'], summary: 'Operator' },
+        ],
+        edges: [
+          { uuid: 'e1', source_node_uuid: 'n1', target_node_uuid: 'n2', name: 'OPPOSES', fact: 'Opposes fare hike' },
+        ],
+      },
+      forensicHighlight: {
+        claimText: 'Commuters oppose fare hike',
+        nodeIds: ['n1'],
+        edgeIds: ['e1'],
+      },
+    },
+  })
+  const container = wrapper.get('.graph-container').element
+  Object.defineProperty(container, 'clientWidth', { value: 600, configurable: true })
+  Object.defineProperty(container, 'clientHeight', { value: 400, configurable: true })
+  wrapper.vm.renderGraph()
+  await wrapper.vm.$nextTick()
+
+  const circles = wrapper.findAll('svg.graph-svg g.nodes circle')
+  expect(circles).toHaveLength(2)
+  expect(circles[0].attributes('stroke')).toBe('#FF4500')
+
+  await circles[0].trigger('mouseenter')
+  await circles[0].trigger('mouseleave')
+  expect(circles[0].attributes('stroke')).toBe('#FF4500')
+
+  await circles[0].trigger('click')
+  await wrapper.vm.$nextTick()
+  expect(wrapper.find('.detail-panel').exists()).toBe(true)
+
+  wrapper.vm.closeDetailPanel()
+  await wrapper.vm.$nextTick()
+  expect(circles[0].attributes('stroke')).toBe('#FF4500')
 })

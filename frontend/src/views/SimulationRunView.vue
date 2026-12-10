@@ -77,7 +77,7 @@ import GraphPanel from '../components/GraphPanel.vue'
 import Step3Simulation from '../components/Step3Simulation.vue'
 import { getProject, getGraphData } from '../api/graph'
 import { getSimulation, getSimulationConfig, stopSimulation, closeSimulationEnv, getEnvStatus } from '../api/simulation'
-import { economySettingsFromQuery } from '../utils/economySettings'
+import { economySettingsFromQuery, normalizeEconomySettings } from '../utils/economySettings'
 
 const route = useRoute()
 const router = useRouter()
@@ -90,13 +90,19 @@ const props = defineProps({
 // Layout State
 const viewMode = ref('workbench')
 
+const hasQueryMaxRounds = route.query.maxRounds !== undefined && route.query.maxRounds !== ''
+const hasQueryRuntimeMode = route.query.runtimeMode !== undefined && route.query.runtimeMode !== ''
+const hasQueryEconomy = ['economyEnabled', 'economyInitialBalanceCents', 'economyCurrency', 'economyMaxDecisionsPerTick']
+  .some(key => route.query[key] !== undefined && route.query[key] !== '')
+
 // Data State
 const currentSimulationId = ref(route.params.simulationId)
 // Get maxRounds from query param during init to ensure child components get value immediately
-const maxRounds = ref(route.query.maxRounds ? parseInt(route.query.maxRounds) : null)
+const maxRounds = ref(hasQueryMaxRounds ? parseInt(route.query.maxRounds) : null)
 // Runtime mode ('realistic' default, 'fast' for cheap preview) from query param
 const runtimeMode = ref(route.query.runtimeMode === 'fast' ? 'fast' : 'realistic')
-const economySettings = ref(economySettingsFromQuery(route.query))
+const economySettings = ref(hasQueryEconomy ? economySettingsFromQuery(route.query) : null)
+let isUnmounted = false
 const minutesPerRound = ref(30) // Default 30 minutes per round
 // Number of seeded ensemble runs configured in Step 2 (>1 enables the ensemble action)
 const ensembleRuns = ref(1)
@@ -220,20 +226,55 @@ const loadSimulationData = async () => {
 
     // Get simulation information
     const simRes = await getSimulation(currentSimulationId.value)
+    if (isUnmounted) return
     if (simRes.success && simRes.data) {
       const simData = simRes.data
       
-      // Get simulation config to get minutes_per_round + ensemble_runs
+      // Get simulation config to hydrate minutes_per_round, ensemble_runs, runtimeMode, maxRounds, economySettings
       try {
         const configRes = await getSimulationConfig(currentSimulationId.value)
-        if (configRes.success && configRes.data?.time_config?.minutes_per_round) {
-          minutesPerRound.value = configRes.data.time_config.minutes_per_round
-          addLog(`Time config: ${minutesPerRound.value} min/round`)
-        }
-        const configuredRuns = Number(configRes.data?.ensemble_runs)
-        if (Number.isFinite(configuredRuns) && configuredRuns > 1) {
-          ensembleRuns.value = configuredRuns
-          addLog(`Ensemble configured: ${ensembleRuns.value} seeded runs available`)
+        if (isUnmounted) return
+        if (configRes.success && configRes.data) {
+          const cfg = configRes.data
+          if (cfg.time_config?.minutes_per_round) {
+            minutesPerRound.value = cfg.time_config.minutes_per_round
+            addLog(`Time config: ${minutesPerRound.value} min/round`)
+          }
+          const configuredRuns = Number(cfg.ensemble_runs)
+          if (Number.isFinite(configuredRuns) && configuredRuns > 1) {
+            ensembleRuns.value = configuredRuns
+            addLog(`Ensemble configured: ${ensembleRuns.value} seeded runs available`)
+          }
+          if (!hasQueryRuntimeMode) {
+            const configuredMode = String(
+              cfg.runtime_mode
+              || cfg.prediction_settings?.runtime_mode
+              || simData.prediction_settings?.runtime_mode
+              || ''
+            ).trim().toLowerCase()
+            if (configuredMode === 'fast' || configuredMode === 'realistic') {
+              runtimeMode.value = configuredMode
+              addLog(`Hydrated runtime mode from config: ${configuredMode}`)
+            }
+          }
+          if (!hasQueryMaxRounds) {
+            const configuredMaxRounds = Number(cfg.max_rounds ?? cfg.prediction_settings?.max_rounds)
+            if (Number.isFinite(configuredMaxRounds) && configuredMaxRounds > 0) {
+              maxRounds.value = Math.floor(configuredMaxRounds)
+              addLog(`Hydrated max rounds from config: ${maxRounds.value}`)
+            }
+          }
+          if (!hasQueryEconomy) {
+            const configuredEconomy = cfg.economy || cfg.prediction_settings?.economy
+            if (configuredEconomy && typeof configuredEconomy === 'object') {
+              try {
+                economySettings.value = normalizeEconomySettings(configuredEconomy)
+                addLog(`Hydrated economic twin from config: ${economySettings.value.enabled ? 'enabled' : 'disabled'}`)
+              } catch {
+                // Keep default economy settings if persisted config block is invalid
+              }
+            }
+          }
         }
       } catch (configErr) {
         addLog(`Failed to get time config, using default: ${minutesPerRound.value} min/round`)
@@ -242,6 +283,7 @@ const loadSimulationData = async () => {
       // Get project information
       if (simData.project_id) {
         const projRes = await getProject(simData.project_id)
+        if (isUnmounted) return
         if (projRes.success && projRes.data) {
           projectData.value = projRes.data
           addLog(`Project loaded: ${projRes.data.project_id}`)
@@ -269,6 +311,7 @@ const loadGraph = async (graphId) => {
 
   try {
     const res = await getGraphData(graphId)
+    if (isUnmounted) return
     if (res.success) {
       graphData.value = res.data
       if (!isSimulating.value) {
@@ -276,9 +319,9 @@ const loadGraph = async (graphId) => {
       }
     }
   } catch (err) {
-    addLog(`Graph load failed: ${err.message}`)
+    if (!isUnmounted) addLog(`Graph load failed: ${err.message}`)
   } finally {
-    graphLoading.value = false
+    if (!isUnmounted) graphLoading.value = false
   }
 }
 
@@ -319,12 +362,13 @@ onMounted(() => {
   if (maxRounds.value) {
     addLog(`Custom simulation rounds: ${maxRounds.value}`)
   }
-  addLog(`Economic twin ${economySettings.value.enabled ? 'enabled' : 'disabled'}`)
+  addLog(`Economic twin ${economySettings.value?.enabled ? 'enabled' : 'disabled'}`)
   
   loadSimulationData()
 })
 
 onUnmounted(() => {
+  isUnmounted = true
   stopGraphRefresh()
 })
 </script>

@@ -261,7 +261,7 @@ def source_fidelity_issues(llm, content, grounding, review_callback=None):
             result = llm.chat_json(messages=messages, temperature=0.0, max_tokens=4096,
                 **({'response_callback': review_callback} if review_callback else {}))
         except ValueError as exc:
-            if attempt or (str(exc) != 'invalid_llm_json' and not isinstance(exc, EmptyLLMResponseError)):
+            if attempt or (not str(exc).startswith('invalid_llm_json') and not isinstance(exc, EmptyLLMResponseError)):
                 raise
             messages.append({'role': 'user', 'content': 'Return the requested JSON object only, with exact source spans.'})
             continue

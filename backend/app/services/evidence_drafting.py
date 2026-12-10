@@ -417,7 +417,7 @@ class EvidenceDraftingService:
                     entry['parse_error'] = 'invalid_json_or_model_output'
                     preserve()
                     raw = attempt.get('raw_completion_text')
-                    if (attempt_number or str(exc) != 'invalid_llm_json' or not isinstance(raw, str)
+                    if (attempt_number or not str(exc).startswith('invalid_llm_json') or not isinstance(raw, str)
                             or attempt.get('raw_truncated')):
                         raise
                     # A second request is admitted/accounted by the same workflow.

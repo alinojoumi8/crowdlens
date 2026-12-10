@@ -20,6 +20,7 @@ from __future__ import annotations
 from collections import Counter
 from datetime import datetime, timezone
 import logging
+import math
 import re
 from typing import Any, Dict, List, Optional, Tuple
 import uuid
@@ -75,9 +76,31 @@ def _infer_polarity(outcome_label: str, requested_polarity: str = "auto") -> str
     return "neutral"
 
 
+def _is_unavailable_snapshot(snapshot: Optional[Dict[str, Any]]) -> bool:
+    if not isinstance(snapshot, dict) or not snapshot:
+        return True
+    if str(snapshot.get("status") or "").strip().lower() == "unavailable":
+        return True
+    meta = snapshot.get("_meta")
+    if isinstance(meta, dict) and str(meta.get("status") or "").strip().lower() == "unavailable":
+        return True
+    return False
+
+
+def _snapshot_point_estimate(snapshot: Optional[Dict[str, Any]]) -> Optional[float]:
+    if not isinstance(snapshot, dict) or _is_unavailable_snapshot(snapshot):
+        return None
+    raw = snapshot.get("point_estimate")
+    if isinstance(raw, (int, float)) and not isinstance(raw, bool):
+        val = float(raw)
+        if math.isfinite(val):
+            return val
+    return None
+
+
 def extract_snapshot_probabilities(snapshot: Optional[Dict[str, Any]]) -> Dict[str, float]:
     """Extract normalized {outcome: probability} mapping from a CaseVersion prediction snapshot."""
-    if not isinstance(snapshot, dict):
+    if not isinstance(snapshot, dict) or _is_unavailable_snapshot(snapshot):
         return {}
     probs: Dict[str, float] = {}
     meta = snapshot.get("_meta") if isinstance(snapshot.get("_meta"), dict) else {}
@@ -89,9 +112,14 @@ def extract_snapshot_probabilities(snapshot: Optional[Dict[str, Any]]) -> Dict[s
             label = str(row.get("outcome") or "").strip()
             if not label:
                 continue
+            raw_p = row.get("probability")
+            if isinstance(raw_p, bool):
+                continue
             try:
-                val = float(row.get("probability"))
+                val = float(raw_p)
             except (TypeError, ValueError):
+                continue
+            if not math.isfinite(val):
                 continue
             probs[label] = max(0.0, min(1.0, val))
 
@@ -100,7 +128,9 @@ def extract_snapshot_probabilities(snapshot: Optional[Dict[str, Any]]) -> Dict[s
             if key.startswith("_") or key in {"confidence", "point_estimate"}:
                 continue
             if isinstance(raw, (int, float)) and not isinstance(raw, bool):
-                probs[str(key).strip()] = max(0.0, min(1.0, float(raw)))
+                val = float(raw)
+                if math.isfinite(val):
+                    probs[str(key).strip()] = max(0.0, min(1.0, val))
 
     total = sum(probs.values())
     if total > 0 and abs(total - 1.0) > 0.01 and len(probs) >= 2:
@@ -173,9 +203,19 @@ def compute_brier_metrics(
 
     numeric_metrics: Dict[str, Any] = {}
     if point_estimate is not None and actual_numeric_value is not None:
+        if isinstance(actual_numeric_value, bool):
+            raise CalibrationError("actual_numeric_value must be a number")
+        try:
+            act_f = float(actual_numeric_value)
+        except (TypeError, ValueError) as exc:
+            raise CalibrationError("actual_numeric_value must be a number") from exc
+        if not math.isfinite(act_f):
+            raise CalibrationError("actual_numeric_value must be a finite number")
         try:
             est_f = float(point_estimate)
-            act_f = float(actual_numeric_value)
+        except (TypeError, ValueError):
+            est_f = None
+        if est_f is not None and math.isfinite(est_f):
             abs_err = round(abs(act_f - est_f), 4)
             pct_err = round((abs_err / abs(act_f)) * 100.0, 2) if act_f != 0 else None
             numeric_metrics = {
@@ -184,8 +224,6 @@ def compute_brier_metrics(
                 "numeric_abs_error": abs_err,
                 "numeric_pct_error": pct_err,
             }
-        except (TypeError, ValueError):
-            pass
 
     return {
         "actual_outcome": matched_label,
@@ -204,6 +242,19 @@ def compute_brier_metrics(
     }
 
 
+def _select_usable_snapshot(version: Optional[CaseVersion]) -> Dict[str, Any]:
+    """Return the latest scorable snapshot (real probabilities, then numeric estimate), skipping empty ones."""
+    if not version or not version.prediction_snapshots:
+        return {}
+    for snap in reversed(version.prediction_snapshots):
+        if extract_snapshot_probabilities(snap):
+            return snap
+    for snap in reversed(version.prediction_snapshots):
+        if _snapshot_point_estimate(snap) is not None:
+            return snap
+    return {}
+
+
 def _select_target_version(case: Case, version_id: Optional[str]) -> Optional[CaseVersion]:
     if not case.versions:
         return None
@@ -212,7 +263,15 @@ def _select_target_version(case: Case, version_id: Optional[str]) -> Optional[Ca
             if v.version_id == version_id:
                 return v
         raise CalibrationError(f"Case version does not exist: {version_id}")
-    # Prefer latest version that has a prediction snapshot
+    # Prefer latest version that has a real probability snapshot
+    for v in reversed(case.versions):
+        if any(extract_snapshot_probabilities(snap) for snap in (v.prediction_snapshots or [])):
+            return v
+    # Next prefer latest version with a finite numeric point estimate
+    for v in reversed(case.versions):
+        if any(_snapshot_point_estimate(snap) is not None for snap in (v.prediction_snapshots or [])):
+            return v
+    # Fallback to latest version that has any snapshot, else the newest version
     for v in reversed(case.versions):
         if v.prediction_snapshots:
             return v
@@ -379,12 +438,14 @@ def record_case_outcome(
             parsed_numeric = float(actual_numeric_value)
         except (TypeError, ValueError) as exc:
             raise CalibrationError("actual_numeric_value must be a number") from exc
+        if not math.isfinite(parsed_numeric):
+            raise CalibrationError("actual_numeric_value must be a finite number")
 
     polarity = _infer_polarity(outcome_text, actual_polarity)
     version = _select_target_version(case, version_id)
-    snapshot = version.prediction_snapshots[-1] if (version and version.prediction_snapshots) else {}
+    snapshot = _select_usable_snapshot(version)
     probs = extract_snapshot_probabilities(snapshot)
-    point_estimate = snapshot.get("point_estimate") if isinstance(snapshot, dict) else None
+    point_estimate = _snapshot_point_estimate(snapshot)
 
     if probs:
         metrics = compute_brier_metrics(
@@ -442,8 +503,26 @@ def record_case_outcome(
         "postmortem": postmortem,
     }
 
-    case.outcomes.append(outcome_record)
-    CaseManager.save_case(case)
+    repo = getattr(CaseManager, "_repository", None)
+    if repo is not None and callable(getattr(repo, "mutate_case", None)):
+        def _append_outcome(payload: Dict[str, Any]) -> Dict[str, Any]:
+            outcomes = list(payload.get("outcomes") or [])
+            outcomes.append(outcome_record)
+            payload["outcomes"] = outcomes
+            return payload
+
+        updated_payload = repo.mutate_case(case.case_id, _append_outcome)
+        if updated_payload is None:
+            raise CalibrationError(f"Case does not exist: {case_id}")
+        persisted_outcomes = list(updated_payload.get("outcomes") or [])
+    else:
+        fresh_case = CaseManager.get_case(case.case_id)
+        if not fresh_case:
+            raise CalibrationError(f"Case does not exist: {case_id}")
+        fresh_case.outcomes.append(outcome_record)
+        CaseManager.save_case(fresh_case)
+        persisted_outcomes = list(fresh_case.outcomes or [])
+
     logger.info(
         "Recorded case outcome: case_id=%s outcome_id=%s horizon=%s scored=%s brier=%s",
         case.case_id,
@@ -456,7 +535,7 @@ def record_case_outcome(
     return {
         "schema_version": SCHEMA_VERSION,
         "outcome": outcome_record,
-        "calibration": _summarize_outcomes(case.outcomes, case_id=case.case_id),
+        "calibration": _summarize_outcomes(persisted_outcomes, case_id=case.case_id),
     }
 
 
