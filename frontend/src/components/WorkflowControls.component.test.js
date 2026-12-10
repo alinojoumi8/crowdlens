@@ -1,11 +1,12 @@
 import { mount, flushPromises } from '@vue/test-utils'
 import { afterEach, expect, it, vi } from 'vitest'
 import WorkflowControls from './WorkflowControls.vue'
-import { authorizeWorkflow, getExecutionConfiguration, getWorkflow, reauthorizeWorkflow, resolveWorkflow, stopWorkflow } from '../api/execution'
+import { authorizeWorkflow, estimateWorkflowRuntime, getExecutionConfiguration, getWorkflow, reauthorizeWorkflow, resolveWorkflow, stopWorkflow } from '../api/execution'
 vi.mock('../api/execution', () => ({
   getExecutionConfiguration: vi.fn().mockResolvedValue({success:true,data:{provider:'synthetic',model:'synthetic',controls_available:true,configured:true}}),
   authorizeWorkflow: vi.fn(), resolveWorkflow:vi.fn().mockResolvedValue({data:{workflow_id:null}}),
-  getWorkflow:vi.fn(), stopWorkflow:vi.fn(), reauthorizeWorkflow:vi.fn()
+  getWorkflow:vi.fn(), stopWorkflow:vi.fn(), reauthorizeWorkflow:vi.fn(),
+  estimateWorkflowRuntime: vi.fn().mockResolvedValue({success:true,data:null})
 }))
 let wrapper
 afterEach(() => { wrapper?.unmount(); vi.clearAllMocks(); vi.useRealTimers() })
@@ -385,4 +386,181 @@ it('generates request keys safely when crypto.randomUUID is unavailable', async 
   } finally {
     Object.defineProperty(crypto, 'randomUUID', { value: originalRandomUUID, configurable: true })
   }
+})
+
+it('renders pre-authorization runtime estimate and applies suggested limits only when clicked', async () => {
+  vi.useFakeTimers()
+  estimateWorkflowRuntime.mockResolvedValueOnce({
+    success: true,
+    data: {
+      provider: 'ollama',
+      model: 'qwen2.5:14b',
+      runtime_tier: 'local_model',
+      parameter_size: '14B',
+      estimated_requests_min: 45,
+      estimated_requests_max: 80,
+      recommended_max_requests: 110,
+      estimated_seconds_min: 120,
+      estimated_seconds_max: 300,
+      recommended_max_minutes: 10
+    }
+  })
+
+  wrapper = mount(WorkflowControls, {
+    props: {
+      authorize: true,
+      inputDescription: 'brief.md (12000 bytes); explore impact',
+      inputFingerprint: 'fp_1',
+      estimateContext: { file_bytes: 12000, file_count: 1, url_count: 0 }
+    }
+  })
+  await flushPromises()
+  await vi.advanceTimersByTimeAsync(160)
+  await flushPromises()
+
+  expect(estimateWorkflowRuntime).toHaveBeenCalledWith({ file_bytes: 12000, file_count: 1, url_count: 0 })
+  const strip = wrapper.get('.runtime-estimate')
+  expect(strip.attributes('role')).toBe('status')
+  expect(strip.text()).toContain('Estimated run: ~45–80 requests · ~2–5 min')
+  expect(strip.text()).toContain('local model · 14B')
+
+  const inputs = wrapper.findAll('.allowance-inputs input[type="number"]')
+  // Estimate must never silently overwrite user defaults
+  expect(inputs[0].element.value).toBe('60')
+  expect(inputs[1].element.value).toBe('30')
+
+  const applyBtn = wrapper.get('.apply-estimate-btn')
+  expect(applyBtn.text()).toContain('Apply suggested limits (110 reqs / 10 min)')
+  await applyBtn.trigger('click')
+  expect(inputs[0].element.value).toBe('110')
+  expect(inputs[1].element.value).toBe('10')
+})
+
+it('refreshes execution configuration and re-runs estimate on crowdlens:model-changed and cleans up on unmount', async () => {
+  vi.useFakeTimers()
+  getExecutionConfiguration
+    .mockResolvedValueOnce({ data: { provider: 'ollama', model: 'qwen2.5:32b', controls_available: true, configured: true } })
+    .mockResolvedValueOnce({ data: { provider: 'ollama', model: 'llama3.1:8b', controls_available: true, configured: true } })
+  estimateWorkflowRuntime
+    .mockResolvedValueOnce({
+      data: {
+        provider: 'ollama', model: 'qwen2.5:32b', runtime_tier: 'local', parameter_size: '32B',
+        estimated_requests_min: 30, estimated_requests_max: 50, recommended_max_requests: 70,
+        estimated_seconds_min: 360, estimated_seconds_max: 600, recommended_max_minutes: 15
+      }
+    })
+    .mockResolvedValueOnce({
+      data: {
+        provider: 'ollama', model: 'llama3.1:8b', runtime_tier: 'local', parameter_size: '8B',
+        estimated_requests_min: 30, estimated_requests_max: 50, recommended_max_requests: 70,
+        estimated_seconds_min: 40, estimated_seconds_max: 90, recommended_max_minutes: 5
+      }
+    })
+
+  wrapper = mount(WorkflowControls, {
+    props: {
+      authorize: true,
+      inputDescription: 'brief.md; test',
+      inputFingerprint: 'fp_2',
+      estimateContext: { file_bytes: 5000, file_count: 1, url_count: 0 }
+    }
+  })
+  await flushPromises()
+  await vi.advanceTimersByTimeAsync(160)
+  await flushPromises()
+  expect(wrapper.text()).toContain('qwen2.5:32b')
+  expect(wrapper.get('.runtime-estimate').text()).toContain('local model · 32B')
+
+  window.dispatchEvent(new CustomEvent('crowdlens:model-changed', { detail: { provider: 'ollama', model: 'llama3.1:8b' } }))
+  await flushPromises()
+  expect(getExecutionConfiguration).toHaveBeenCalledTimes(2)
+  expect(estimateWorkflowRuntime).toHaveBeenCalledTimes(2)
+  expect(wrapper.text()).toContain('llama3.1:8b')
+  expect(wrapper.get('.runtime-estimate').text()).toContain('~40–90s')
+  expect(wrapper.get('.runtime-estimate').text()).toContain('local model · 8B')
+
+  wrapper.unmount()
+  window.dispatchEvent(new CustomEvent('crowdlens:model-changed', { detail: { provider: 'ollama', model: 'other' } }))
+  await flushPromises()
+  expect(getExecutionConfiguration).toHaveBeenCalledTimes(2)
+})
+
+it('stays non-blocking and silent if estimateWorkflowRuntime fails', async () => {
+  vi.useFakeTimers()
+  estimateWorkflowRuntime.mockRejectedValueOnce(new Error('estimator down'))
+  wrapper = mount(WorkflowControls, {
+    props: {
+      authorize: true,
+      inputDescription: 'brief.md; test',
+      inputFingerprint: 'fp_err',
+      estimateContext: { file_bytes: 2048, file_count: 1, url_count: 1 }
+    }
+  })
+  await flushPromises()
+  await vi.advanceTimersByTimeAsync(160)
+  await flushPromises()
+  expect(wrapper.find('.runtime-estimate').exists()).toBe(false)
+  expect(wrapper.find('[role="alert"]').exists()).toBe(false)
+})
+
+it('discards stale out-of-order estimate responses and preserves user-edited limits on estimate updates', async () => {
+  vi.useFakeTimers()
+  let resolveFirst, resolveSecond
+  estimateWorkflowRuntime
+    .mockReturnValueOnce(new Promise(resolve => { resolveFirst = resolve }))
+    .mockReturnValueOnce(new Promise(resolve => { resolveSecond = resolve }))
+
+  wrapper = mount(WorkflowControls, {
+    props: {
+      authorize: true,
+      inputDescription: 'brief.md; test',
+      inputFingerprint: 'fp_stale',
+      estimateContext: { file_bytes: 1000, file_count: 1, url_count: 0 }
+    }
+  })
+  await flushPromises()
+  const inputs = wrapper.findAll('.allowance-inputs input[type="number"]')
+  await inputs[0].setValue('175')
+  await inputs[1].setValue('45')
+
+  // Fire first estimate
+  await vi.advanceTimersByTimeAsync(160)
+  expect(estimateWorkflowRuntime).toHaveBeenCalledTimes(1)
+
+  // Change estimateContext before first response settles, then resolve stale response first
+  await wrapper.setProps({ estimateContext: { file_bytes: 9000, file_count: 2, url_count: 1 } })
+  resolveFirst({
+    data: {
+      runtime_tier: 'hosted_api',
+      estimated_requests_min: 10,
+      estimated_requests_max: 20,
+      recommended_max_requests: 30,
+      estimated_seconds_min: 30,
+      estimated_seconds_max: 60,
+      recommended_max_minutes: 5
+    }
+  })
+  await flushPromises()
+  expect(wrapper.find('.runtime-estimate').exists()).toBe(false)
+
+  // Fire second estimate and resolve
+  await vi.advanceTimersByTimeAsync(160)
+  expect(estimateWorkflowRuntime).toHaveBeenCalledTimes(2)
+  resolveSecond({
+    data: {
+      runtime_tier: 'hosted_api',
+      estimated_requests_min: 50,
+      estimated_requests_max: 90,
+      recommended_max_requests: 120,
+      estimated_seconds_min: 120,
+      estimated_seconds_max: 240,
+      recommended_max_minutes: 8
+    }
+  })
+  await flushPromises()
+
+  expect(wrapper.get('.runtime-estimate').text()).toContain('~50–90 requests · ~2–4 min')
+  // User edits must remain intact until Apply is clicked
+  expect(inputs[0].element.value).toBe('175')
+  expect(inputs[1].element.value).toBe('45')
 })

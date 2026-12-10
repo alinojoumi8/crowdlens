@@ -182,7 +182,7 @@
 
             <div :style="s.btnSection">
               <h2 class="setup-heading">3 / Authorize and start</h2>
-              <WorkflowControls authorize :input-description="authorizationInput" :input-fingerprint="inputFingerprint" @authorized="workflowId = $event" />
+              <WorkflowControls authorize :input-description="authorizationInput" :input-fingerprint="inputFingerprint" :estimate-context="estimateContext" @authorized="workflowId = $event" />
               <p v-if="error" class="setup-error" role="alert" :style="{ color: '#B91C1C', fontSize: '0.85rem', margin: '8px 0' }">{{ error }}</p>
               <p id="start-help" class="setup-help" role="status">{{ startHelp }}</p>
               <button class="start-scenario" aria-describedby="start-help" :style="s.startEngineBtn" @click="startSimulation" :disabled="!canSubmit || loading">
@@ -313,6 +313,11 @@ const fileInput = ref(null)
 const parsedUrls = computed(() =>
   urlText.value.split(/[\s,]+/).map(u => u.trim()).filter(Boolean)
 )
+const estimateContext = computed(() => ({
+  file_bytes: files.value.reduce((s, f) => s + (f.size || 0), 0),
+  file_count: files.value.length,
+  url_count: parsedUrls.value.length,
+}))
 watch([files, () => formData.value.simulationRequirement, parsedUrls], async () => {
   const token = ++inputGeneration
   workflowId.value = null; inputFingerprint.value = ''

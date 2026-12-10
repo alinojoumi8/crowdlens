@@ -4,6 +4,21 @@
       <p>Provider: <strong>{{ configuration?.provider || 'Loading' }}</strong> · Model: <strong>{{ configuration?.model || 'Loading' }}</strong></p>
       <p v-if="displayedFallback" class="fallback-provider">Backup when rate limited: <strong>{{ displayedFallback.provider }}</strong> · Model: <strong>{{ displayedFallback.model }}</strong>. Backup calls count toward the same limits.</p>
       <p>Authorize generation for: {{ inputDescription || 'Add source documents or links and describe the scenario first.' }}</p>
+      <div v-if="estimate && !workflowId" class="runtime-estimate" role="status">
+        <span class="runtime-estimate-summary">
+          Estimated run: ~{{ estimateRequestRange }} requests · ~{{ estimateTimeRange }}
+        </span>
+        <span v-if="estimateTierBadge" class="runtime-estimate-tier">{{ estimateTierBadge }}</span>
+        <button
+          v-if="hasRecommendedLimits"
+          type="button"
+          class="apply-estimate-btn"
+          :disabled="busy || !!workflowId"
+          @click="applySuggestedLimits"
+        >
+          Apply suggested limits ({{ estimate.recommended_max_requests }} reqs / {{ estimate.recommended_max_minutes }} min)
+        </button>
+      </div>
       <div class="allowance-inputs">
         <label>Maximum requests <input v-model.number="maxRequests" type="number" min="1" max="100000" /></label>
         <label>Maximum minutes <input v-model.number="maxMinutes" type="number" min="1" max="1440" /></label>
@@ -119,11 +134,19 @@
 <script setup>
 import { ref, computed, useId, watch, onMounted, onUnmounted } from 'vue'
 import { noOverlap } from '../utils/poller'
-import { getExecutionConfiguration, authorizeWorkflow, resolveWorkflow, getWorkflow, stopWorkflow, reauthorizeWorkflow } from '../api/execution'
-const props = defineProps({ authorize: Boolean, inputDescription: String, inputFingerprint: String, resource: String, pendingId: String })
+import { getExecutionConfiguration, authorizeWorkflow, resolveWorkflow, getWorkflow, stopWorkflow, reauthorizeWorkflow, estimateWorkflowRuntime } from '../api/execution'
+const props = defineProps({
+  authorize: Boolean,
+  inputDescription: String,
+  inputFingerprint: String,
+  resource: String,
+  pendingId: String,
+  estimateContext: { type: Object, default: null }
+})
 const authorizationHelpId = useId()
 const emit = defineEmits(['authorized', 'stopped'])
 const configuration = ref(null), status = ref(null), workflowId = ref(null), error = ref(''), pollError = ref(''), busy = ref(false)
+const estimate = ref(null)
 const maxRequests = ref(60), maxMinutes = ref(30)
 const spendEnabled = ref(false), budgetUsd = ref(''), reserveUsd = ref(''), inputRate = ref(''), outputRate = ref(''), priceReference = ref('')
 const renewBudget = ref('')
@@ -158,6 +181,118 @@ const renewRequests = ref(60), renewMinutes = ref(30), acknowledgeUnknown = ref(
 let isUnmounted = false
 let renewalKey = generateRequestKey()
 let timer, generation = 0, authorizationKey = generateRequestKey()
+let estimateTimer = null, estimateGeneration = 0, configGeneration = 0
+
+const hasEstimateSources = ctx => {
+  if (!ctx || typeof ctx !== 'object') return false
+  return (Number(ctx.file_count) || 0) > 0 || (Number(ctx.url_count) || 0) > 0 || (Number(ctx.file_bytes) || 0) > 0
+}
+const formatEstimateTimeRange = (minSec, maxSec) => {
+  const lo = Math.max(0, Math.round(Number(minSec) || 0))
+  const hi = Math.max(lo, Math.round(Number(maxSec) || lo))
+  if (hi < 120) return lo === hi ? `${lo}s` : `${lo}–${hi}s`
+  if (hi < 7200) {
+    const loMin = Math.max(1, Math.floor(lo / 60))
+    const hiMin = Math.max(loMin, Math.ceil(hi / 60))
+    return loMin === hiMin ? `${loMin} min` : `${loMin}–${hiMin} min`
+  }
+  const loHr = (lo / 3600).toFixed(1).replace(/\.0$/, '')
+  const hiHr = (hi / 3600).toFixed(1).replace(/\.0$/, '')
+  return loHr === hiHr ? `${loHr} hr` : `${loHr}–${hiHr} hr`
+}
+const estimateRequestRange = computed(() => {
+  if (!estimate.value) return ''
+  const lo = Math.max(0, Math.round(Number(estimate.value.estimated_requests_min) || 0))
+  const hi = Math.max(lo, Math.round(Number(estimate.value.estimated_requests_max) || lo))
+  return lo === hi ? `${lo}` : `${lo}–${hi}`
+})
+const estimateTimeRange = computed(() => {
+  if (!estimate.value) return ''
+  return formatEstimateTimeRange(estimate.value.estimated_seconds_min, estimate.value.estimated_seconds_max)
+})
+const estimateTierBadge = computed(() => {
+  if (!estimate.value) return ''
+  const raw = String(estimate.value.runtime_tier || '').toLowerCase()
+  let label = ''
+  if (raw.includes('local')) label = 'local model'
+  else if (raw.includes('hosted') || raw.includes('cloud') || raw.includes('api') || raw.includes('remote')) label = 'hosted API'
+  else if (raw.includes('demo') || raw.includes('offline')) label = 'static demo'
+  else if (raw) label = raw.replaceAll('_', ' ')
+  const size = estimate.value.parameter_size ? String(estimate.value.parameter_size).trim() : ''
+  if (label && size) return `${label} · ${size}`
+  return label || size
+})
+const hasRecommendedLimits = computed(() => {
+  const reqs = Number(estimate.value?.recommended_max_requests)
+  const mins = Number(estimate.value?.recommended_max_minutes)
+  return Number.isFinite(reqs) && reqs >= 1 && Number.isFinite(mins) && mins >= 1
+})
+const applySuggestedLimits = () => {
+  if (!estimate.value || busy.value || workflowId.value) return
+  const reqs = Number(estimate.value.recommended_max_requests)
+  const mins = Number(estimate.value.recommended_max_minutes)
+  if (Number.isFinite(reqs) && reqs >= 1) maxRequests.value = Math.min(100000, Math.round(reqs))
+  if (Number.isFinite(mins) && mins >= 1) maxMinutes.value = Math.min(1440, Math.round(mins))
+}
+const clearEstimateTimer = () => {
+  if (estimateTimer) {
+    clearTimeout(estimateTimer)
+    estimateTimer = null
+  }
+}
+const runEstimate = async payload => {
+  const token = ++estimateGeneration
+  try {
+    const res = await estimateWorkflowRuntime(payload)
+    if (isUnmounted || token !== estimateGeneration || !props.authorize || workflowId.value) return
+    const data = res?.data
+    if (data && (data.estimated_requests_min != null || data.estimated_requests_max != null)) {
+      estimate.value = data
+    } else {
+      estimate.value = null
+    }
+  } catch {
+    if (isUnmounted || token !== estimateGeneration) return
+    estimate.value = null
+  }
+}
+const scheduleEstimate = () => {
+  clearEstimateTimer()
+  estimateGeneration++
+  if (isUnmounted || !props.authorize || workflowId.value || !hasEstimateSources(props.estimateContext)) {
+    estimate.value = null
+    return
+  }
+  const payload = { ...props.estimateContext }
+  estimateTimer = setTimeout(() => {
+    estimateTimer = null
+    if (!isUnmounted && props.authorize && !workflowId.value) {
+      runEstimate(payload)
+    }
+  }, 150)
+}
+const loadConfiguration = async () => {
+  const token = ++configGeneration
+  try {
+    const res = await getExecutionConfiguration()
+    if (isUnmounted || token !== configGeneration) return
+    configuration.value = res.data
+    error.value = ''
+  } catch (exc) {
+    if (isUnmounted || token !== configGeneration) return
+    error.value = errorMessage(exc)
+  }
+}
+const handleModelChanged = async () => {
+  if (isUnmounted) return
+  if (!workflowId.value) authorizationKey = generateRequestKey()
+  await loadConfiguration()
+  if (isUnmounted) return
+  if (props.authorize && !workflowId.value && hasEstimateSources(props.estimateContext)) {
+    clearEstimateTimer()
+    await runEstimate({ ...props.estimateContext })
+  }
+}
 const readableError = code => ({
   quota_not_configured: 'Shared quotas are not configured. Ask the administrator to set account and global limits.',
   quota_admission_closed: 'New work is paused by the administrator. Existing output is retained; contact the administrator before continuing.',
@@ -305,15 +440,12 @@ watch(() => props.resource, () => {
 watch(() => [props.inputDescription,props.inputFingerprint], () => {
   generation++; workflowId.value = null; status.value = null; authorizationKey = generateRequestKey(); emit('authorized', null)
 })
+watch([() => props.estimateContext, () => props.authorize, workflowId], scheduleEstimate, { deep: true })
 onMounted(async () => {
-  try {
-    const res = await getExecutionConfiguration()
-    if (isUnmounted) return
-    configuration.value = res.data
-  } catch (exc) {
-    if (isUnmounted) return
-    error.value = errorMessage(exc)
-  }
+  window.addEventListener('crowdlens:model-changed', handleModelChanged)
+  scheduleEstimate()
+  await loadConfiguration()
+  if (isUnmounted) return
   await pollRefresh()
   if (isUnmounted) return
   timer = setInterval(pollRefresh, 2000)
@@ -321,6 +453,10 @@ onMounted(async () => {
 onUnmounted(() => {
   isUnmounted = true
   generation++
+  estimateGeneration++
+  configGeneration++
+  clearEstimateTimer()
+  window.removeEventListener('crowdlens:model-changed', handleModelChanged)
   if (timer) {
     clearInterval(timer)
     timer = null
@@ -342,4 +478,8 @@ button:disabled { cursor: default; opacity: .6; }
 .attach-existing-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .6rem 1rem; }
 .attach-workflow-form { margin-top: .8rem; padding-top: .8rem; border-top: 1px solid #d4dde7; display: grid; gap: .5rem; }
 .attach-confirm { display: flex; align-items: center; gap: .45rem; font-weight: 600; }
+.runtime-estimate { display: flex; flex-wrap: wrap; align-items: center; gap: .45rem .65rem; margin: .5rem 0 .65rem; padding: .5rem .7rem; border: 1px solid #cbd5e1; border-radius: 4px; background: #eef4fa; font-size: 12.5px; }
+.runtime-estimate-summary { font-weight: 600; color: #1f2a36; }
+.runtime-estimate-tier { padding: .1rem .45rem; border-radius: 999px; background: #dce7f3; color: #254b73; font-size: 11.5px; font-weight: 600; }
+.apply-estimate-btn { min-height: 32px; padding: .25rem .6rem; font-size: 12px; background: #fff; color: #254b73; border: 1px solid #254b73; border-radius: 4px; }
 </style>

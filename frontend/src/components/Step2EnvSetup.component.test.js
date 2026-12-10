@@ -3,9 +3,13 @@ import { afterEach, expect, it, vi } from 'vitest'
 import Step2EnvSetup from './Step2EnvSetup.vue'
 import { prepareSimulation, getSimulation, getPrepareStatus, getSimulationProfilesRealtime, getSimulationConfigRealtime } from '../api/simulation'
 import { generateReport } from '../api/report'
+import { estimateWorkflowRuntime } from '../api/execution'
 const mockPush = vi.fn()
 vi.mock('vue-router', () => ({ useRouter: () => ({ push: mockPush }) }))
 vi.mock('../api/report', () => ({ generateReport: vi.fn() }))
+vi.mock('../api/execution', () => ({
+  estimateWorkflowRuntime: vi.fn().mockResolvedValue({ success: true, data: null })
+}))
 vi.mock('../api/simulation', () => ({
   prepareSimulation: vi.fn(), getSimulation: vi.fn(), getPrepareStatus: vi.fn(),
   getSimulationProfilesRealtime: vi.fn(), getSimulationConfig: vi.fn(),
@@ -306,4 +310,112 @@ it('stops config polling on preparation failure and never leaks intervals after 
   await vi.advanceTimersByTimeAsync(6000)
   await flushPromises()
   expect(getSimulationConfigRealtime).toHaveBeenCalledTimes(callsAtFail)
+})
+
+it('displays a live Step 2 runtime estimate strip and updates it when simulation settings change', async () => {
+  vi.useFakeTimers()
+  getSimulation.mockResolvedValue({ success: true, data: {} })
+  getPrepareStatus.mockResolvedValue({ success: true, data: { status: 'not_started' } })
+  estimateWorkflowRuntime
+    .mockResolvedValueOnce({
+      success: true,
+      data: {
+        provider: 'openrouter',
+        model: 'deepseek/deepseek-chat',
+        runtime_tier: 'hosted_api',
+        parameter_size: null,
+        estimated_requests_min: 80,
+        estimated_requests_max: 140,
+        recommended_max_requests: 190,
+        estimated_seconds_min: 180,
+        estimated_seconds_max: 420,
+        recommended_max_minutes: 10
+      }
+    })
+    .mockResolvedValueOnce({
+      success: true,
+      data: {
+        provider: 'openrouter',
+        model: 'deepseek/deepseek-chat',
+        runtime_tier: 'hosted_api',
+        parameter_size: null,
+        estimated_requests_min: 25,
+        estimated_requests_max: 45,
+        recommended_max_requests: 60,
+        estimated_seconds_min: 45,
+        estimated_seconds_max: 100,
+        recommended_max_minutes: 5
+      }
+    })
+
+  wrapper = mount(Step2EnvSetup, {
+    props: {
+      simulationId: 'sim_est',
+      systemLogs: [],
+      graphData: {
+        nodes: [
+          { uuid: 'e1', name: 'Alice', labels: ['Entity', 'Person'] },
+          { uuid: 'e2', name: 'Bob', labels: ['Entity', 'Person'] },
+          { uuid: 'e3', name: 'Carol', labels: ['Entity', 'Person'] }
+        ]
+      }
+    }
+  })
+  await flushPromises()
+  await vi.advanceTimersByTimeAsync(220)
+  await flushPromises()
+
+  expect(estimateWorkflowRuntime).toHaveBeenCalledWith(expect.objectContaining({
+    preset: 'standard_litigation_prediction',
+    report_depth: 'standard',
+    runtime_mode: 'realistic',
+    platform: 'parallel',
+    agent_count: 3,
+    rounds: 72
+  }))
+  const pill = wrapper.get('.step2-estimate-pill')
+  expect(pill.attributes('role')).toBe('status')
+  expect(pill.text()).toContain('Estimated run')
+  expect(pill.text()).toContain('~80–140 requests · ~3–7 min')
+  expect(pill.text()).toContain('hosted API')
+
+  // Switch preset to Quick and change platform to single feed
+  await fieldSelect(wrapper, 'Preset').setValue('quick_legal_read')
+  const platformSelect = wrapper.findAll('label').find(l => l.text().includes('Platform')).get('select')
+  await platformSelect.setValue('twitter')
+  await vi.advanceTimersByTimeAsync(220)
+  await flushPromises()
+
+  expect(estimateWorkflowRuntime).toHaveBeenLastCalledWith(expect.objectContaining({
+    preset: 'quick_legal_read',
+    report_depth: 'fast',
+    platform: 'twitter',
+    agent_count: 3,
+    rounds: 24
+  }))
+  expect(wrapper.get('.step2-estimate-pill').text()).toContain('~25–45 requests · ~45–100s')
+})
+
+it('keeps Step 2 non-blocking when estimateWorkflowRuntime rejects and cancels pending timer on unmount', async () => {
+  vi.useFakeTimers()
+  getSimulation.mockResolvedValue({ success: true, data: {} })
+  getPrepareStatus.mockResolvedValue({ success: true, data: { status: 'not_started' } })
+  estimateWorkflowRuntime.mockRejectedValueOnce(new Error('offline'))
+
+  wrapper = mount(Step2EnvSetup, { props: { simulationId: 'sim_est_err', systemLogs: [] } })
+  await flushPromises()
+  await vi.advanceTimersByTimeAsync(220)
+  await flushPromises()
+
+  expect(wrapper.find('.step2-estimate-pill').exists()).toBe(false)
+  expect(wrapper.find('[role="alert"]').exists()).toBe(false)
+  wrapper.unmount()
+
+  // Mount and unmount before 200ms debounce fires — must not call estimator
+  estimateWorkflowRuntime.mockClear()
+  wrapper = mount(Step2EnvSetup, { props: { simulationId: 'sim_est_unmount', systemLogs: [] } })
+  wrapper.unmount()
+  await vi.advanceTimersByTimeAsync(500)
+  await flushPromises()
+  expect(estimateWorkflowRuntime).not.toHaveBeenCalled()
 })
