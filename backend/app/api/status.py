@@ -1,12 +1,38 @@
 """Application status: liveness is separate from non-generation readiness."""
+import os
 from pathlib import Path
-from flask import current_app, jsonify
+from flask import current_app, g, jsonify, request
 
-from ..config import Config
+from ..config import Config, LOCAL_OPEN_PROVIDERS, normalize_provider_name
 from ..utils.build_identity import runtime_identity
 from ..services.jev_policy import decision_configuration
+from ..services import readiness
 from ..services.readiness import disk_readiness, model_metadata
 from . import status_bp
+
+
+def _is_oidc_mode() -> bool:
+    app_mode = current_app.config.get('AUTH_MODE')
+    cfg_mode = getattr(Config, 'AUTH_MODE', 'local')
+    return (app_mode == 'oidc') or (cfg_mode == 'oidc')
+
+
+def _can_select_local_model() -> bool:
+    if _is_oidc_mode():
+        user = getattr(g, 'auth_user', None)
+        return isinstance(user, dict) and user.get('role') == 'admin'
+    return True
+
+
+def _attach_llm_status_fields(llm: dict, provider: str) -> dict:
+    llm['base_url'] = Config.LLM_BASE_URL
+    installed = llm.get('installed_models') if isinstance(llm.get('installed_models'), list) else []
+    llm['local_selectable'] = bool(
+        provider in LOCAL_OPEN_PROVIDERS
+        and len(installed) > 0
+        and _can_select_local_model()
+    )
+    return llm
 
 
 def storage_readiness(app):
@@ -44,14 +70,15 @@ def get_status():
     control = control_db.health_status() if control_db else {'healthy':False,'error':'Control database not initialized'}
     control['migration'] = current_app.extensions.get('control_db_migration', {})
     control['runner_reconciliation'] = current_app.extensions.get('simulation_reconciliation', {'checked':0,'alive':0,'interrupted':0})
+    provider = normalize_provider_name(Config.LLM_DEFAULT_PROVIDER)
     llm = model_metadata(
-        Config.LLM_DEFAULT_PROVIDER,
+        provider,
         Config.LLM_BASE_URL,
         Config.LLM_MODEL_NAME,
         Config.LLM_API_KEY,
         'chat',
     )
-    llm['base_url'] = Config.LLM_BASE_URL
+    _attach_llm_status_fields(llm, provider)
     graph_backend = str(current_app.config.get('GRAPH_BACKEND', Config.GRAPH_BACKEND) or 'neo4j').strip().lower()
     neo4j = storage.health_status() if storage else {'healthy':False,'backend':graph_backend,'error':'GraphStorage not initialized','uri':Config.NEO4J_URI}
     embedding = neo4j.get('embedding', {'healthy':False, 'state':'unavailable','error':'GraphStorage not initialized'})
@@ -67,3 +94,57 @@ def get_status():
     response = jsonify(success=True,data=data)
     response.headers['Cache-Control'] = 'no-store'
     return response
+
+
+@status_bp.route('/status/select-local-model', methods=['POST'])
+def select_local_model():
+    """Safely switch the active in-process model to an already-installed local model."""
+    if not _can_select_local_model():
+        return jsonify(success=False, error='administrator_required'), 403
+
+    provider = normalize_provider_name(Config.LLM_DEFAULT_PROVIDER)
+    if provider not in LOCAL_OPEN_PROVIDERS:
+        return jsonify(success=False, error='local_provider_required'), 400
+
+    payload = request.get_json(silent=True)
+    raw_model = payload.get('model') if isinstance(payload, dict) else None
+    if not isinstance(raw_model, str) or not raw_model.strip():
+        return jsonify(success=False, error='model_not_installed'), 400
+    model = raw_model.strip()
+
+    readiness.MODEL_CACHE.clear()
+    probe = model_metadata(
+        provider,
+        Config.LLM_BASE_URL,
+        Config.LLM_MODEL_NAME or model,
+        Config.LLM_API_KEY,
+        'chat',
+    )
+    installed = probe.get('installed_models') if isinstance(probe, dict) else None
+    if not isinstance(installed, list) or model not in installed:
+        return jsonify(success=False, error='model_not_installed'), 400
+
+    # In-process update only: never modify .env or pull models.
+    Config.LLM_MODEL_NAME = model
+    os.environ['LLM_MODEL_NAME'] = model
+    readiness.MODEL_CACHE.clear()
+    fresh_llm = model_metadata(
+        provider,
+        Config.LLM_BASE_URL,
+        model,
+        Config.LLM_API_KEY,
+        'chat',
+    )
+    if isinstance(fresh_llm, dict):
+        _attach_llm_status_fields(fresh_llm, provider)
+
+    response = jsonify(
+        success=True,
+        data={
+            'provider': provider,
+            'model': model,
+            'llm': fresh_llm,
+        },
+    )
+    response.headers['Cache-Control'] = 'no-store'
+    return response, 200

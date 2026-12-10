@@ -945,6 +945,141 @@ def run_all_benchmark_packs(*, work_dir: Optional[str] = None) -> Dict[str, Any]
     }
 
 
+def _md_escape(value: Any) -> str:
+    return str(value if value is not None else "").replace("|", "\\|").replace("\n", " ").strip()
+
+
+def _pack_status_label(metrics: Dict[str, Any]) -> str:
+    arena_ok = bool(metrics.get("domain_arena_verified"))
+    stance_acc = float(metrics.get("stance_accuracy_pct", 0.0) or 0.0)
+    catch_rate = float(metrics.get("hallucination_catch_rate_pct", 0.0) or 0.0)
+    if not arena_ok:
+        return "FAIL"
+    if stance_acc >= 80.0 and catch_rate >= 80.0:
+        return "PASS"
+    return "WARN"
+
+
+def render_benchmark_scorecard_markdown(
+    payload: Dict[str, Any],
+    *,
+    provider: Optional[str] = None,
+    model: Optional[str] = None,
+    graph_backend: Optional[str] = None,
+) -> str:
+    """Render a clean Markdown benchmark scorecard for a single pack or the 5-pack suite."""
+    if not isinstance(payload, dict):
+        raise BenchmarkError("Benchmark scorecard payload must be a dictionary")
+
+    if isinstance(payload.get("results"), list):
+        rows = [r for r in payload["results"] if isinstance(r, dict)]
+    elif payload.get("pack_id") and isinstance(payload.get("metrics"), dict):
+        rows = [payload]
+    else:
+        raise BenchmarkError("Benchmark scorecard payload is missing pack results")
+
+    mode = str(payload.get("mode") or "deterministic_offline_sqlite")
+    is_offline = "offline" in mode.lower() or "deterministic" in mode.lower()
+    provider_label = provider or ("offline-deterministic" if is_offline else (Config.LLM_DEFAULT_PROVIDER or "unknown"))
+    model_label = model or (
+        "deterministic-offline (0 LLM calls)" if is_offline else (Config.LLM_MODEL_NAME or "unknown")
+    )
+    backend_label = graph_backend or ("sqlite" if "sqlite" in mode.lower() else (Config.GRAPH_BACKEND or "sqlite"))
+
+    timestamp = (
+        payload.get("executed_at")
+        or (rows[0].get("executed_at") if rows else None)
+        or datetime.now(timezone.utc).isoformat()
+    )
+
+    lines = [
+        "# CrowdLens Benchmark Scorecard",
+        "",
+        f"- **Mode:** `{_md_escape(mode)}`",
+        f"- **Provider:** `{_md_escape(provider_label)}`",
+        f"- **Model:** `{_md_escape(model_label)}`",
+        f"- **Graph Backend:** `{_md_escape(backend_label)}`",
+        f"- **Timestamp:** `{_md_escape(timestamp)}`",
+        "",
+        "| Pack ID | Domain | Arena | Stance Accuracy | Radar Score | Grounding Rate | Wall Time | Status |",
+        "| --- | --- | --- | ---: | ---: | ---: | ---: | --- |",
+    ]
+
+    passed = 0
+    stance_vals: List[float] = []
+    fidelity_vals: List[float] = []
+    catch_vals: List[float] = []
+    radar_vals: List[float] = []
+    grounding_vals: List[float] = []
+    wall_vals: List[float] = []
+    all_arenas_ok = True
+
+    for row in rows:
+        m = row.get("metrics") or {}
+        pack_id = _md_escape(row.get("pack_id", "unknown"))
+        domain = _md_escape(row.get("domain", "unknown"))
+        arena = _md_escape(m.get("domain_arena_type", "unknown"))
+        stance_acc = float(m.get("stance_accuracy_pct", 0.0) or 0.0)
+        fidelity = float(m.get("source_fidelity_pct", 0.0) or 0.0)
+        catch_rate = float(m.get("hallucination_catch_rate_pct", 0.0) or 0.0)
+        radar_score = m.get("evidence_radar_score", 0)
+        grounding = float(
+            m.get("war_room_grounding_rate_pct", m.get("source_fidelity_pct", 0.0)) or 0.0
+        )
+        wall_ms = float(m.get("wall_time_ms", 0.0) or 0.0)
+        status = _pack_status_label(m)
+        if status == "PASS":
+            passed += 1
+        if not bool(m.get("domain_arena_verified")):
+            all_arenas_ok = False
+
+        stance_vals.append(stance_acc)
+        fidelity_vals.append(fidelity)
+        catch_vals.append(catch_rate)
+        radar_vals.append(float(radar_score or 0.0))
+        grounding_vals.append(grounding)
+        wall_vals.append(wall_ms)
+
+        lines.append(
+            f"| `{pack_id}` | `{domain}` | `{arena}` | {stance_acc:.1f}% | "
+            f"{radar_score}/100 | {grounding:.1f}% | {wall_ms:.1f} ms | {status} |"
+        )
+
+    n = max(1, len(rows))
+    agg = payload.get("aggregate") if isinstance(payload.get("aggregate"), dict) else {}
+    mean_stance = agg.get("mean_stance_accuracy_pct", round(sum(stance_vals) / n, 1))
+    mean_fidelity = agg.get("mean_source_fidelity_pct", round(sum(fidelity_vals) / n, 1))
+    mean_catch = agg.get("mean_hallucination_catch_rate_pct", round(sum(catch_vals) / n, 1))
+    mean_radar = agg.get("mean_evidence_radar_score", round(sum(radar_vals) / n, 1))
+    mean_grounding = round(sum(grounding_vals) / n, 1)
+    total_wall_ms = agg.get("total_wall_time_ms", round(sum(wall_vals), 2))
+    arenas_verified = agg.get("all_domain_arenas_verified", all_arenas_ok)
+
+    lines.extend([
+        "",
+        "## Overall Summary",
+        "",
+        f"- **Packs Passed:** {passed}/{len(rows)}",
+        f"- **Mean Stance Accuracy:** {float(mean_stance):.1f}%",
+        f"- **Mean Source Fidelity:** {float(mean_fidelity):.1f}% (Hallucination Catch: {float(mean_catch):.1f}%)",
+        f"- **Mean Evidence Radar Score:** {float(mean_radar):.1f}/100",
+        f"- **Mean War Room Grounding Rate:** {mean_grounding:.1f}%",
+        f"- **All Domain Arenas Verified:** {'Yes' if arenas_verified else 'No'}",
+        f"- **Total Wall Time:** {float(total_wall_ms):.1f} ms",
+    ])
+
+    honest_note = payload.get("honest_note") or (
+        "Deterministic offline SQLite baseline (0 LLM calls). Re-run against live local or hosted "
+        "models to compare end-to-end model quality and latency."
+        if is_offline
+        else None
+    )
+    if honest_note:
+        lines.extend(["", f"> {honest_note}"])
+
+    return "\n".join(lines) + "\n"
+
+
 def ingest_local_documents_to_simulation(
     sources: List[Tuple[str, str]],
     *,

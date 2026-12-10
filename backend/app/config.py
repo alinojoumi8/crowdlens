@@ -21,6 +21,21 @@ def _csv_list(value: str) -> list[str]:
     return [item.strip() for item in value.split(',') if item.strip()]
 
 
+LOCAL_OPEN_PROVIDERS = {'ollama', 'vllm', 'llamacpp'}
+_PROVIDER_ALIASES = {
+    'llama.cpp': 'llamacpp',
+    'llama-cpp': 'llamacpp',
+    'llama_cpp': 'llamacpp',
+    'llama-server': 'llamacpp',
+}
+
+
+def normalize_provider_name(provider) -> str:
+    """Normalize provider identifiers and local open-weight aliases."""
+    normalized = (provider or '').strip().lower()
+    return _PROVIDER_ALIASES.get(normalized, normalized)
+
+
 class Config:
     """Flask configuration class"""
 
@@ -160,8 +175,8 @@ class Config:
     def validate(cls):
         """Validate required configuration"""
         errors = []
-        provider = (cls.LLM_DEFAULT_PROVIDER or '').strip().lower()
-        if not (cls.LLM_API_KEY or '').strip() and provider != 'ollama':
+        provider = normalize_provider_name(cls.LLM_DEFAULT_PROVIDER)
+        if not (cls.LLM_API_KEY or '').strip() and provider not in LOCAL_OPEN_PROVIDERS:
             errors.append("LLM_API_KEY not configured (set to any non-empty value, e.g. 'ollama')")
         if cls.GRAPH_BACKEND not in {'neo4j', 'sqlite'}:
             errors.append(f"Unsupported GRAPH_BACKEND '{cls.GRAPH_BACKEND}' (expected 'neo4j' or 'sqlite')")
