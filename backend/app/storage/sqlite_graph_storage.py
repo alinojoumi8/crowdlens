@@ -1436,20 +1436,51 @@ class SqliteGraphStorage(GraphStorage):
             query_vector = self._embedding.embed(query)
 
         with self._transaction() as conn:
+            vec_weight = float(getattr(Config, "RETRIEVAL_VECTOR_WEIGHT", self.VECTOR_WEIGHT))
+            kw_weight = float(getattr(Config, "RETRIEVAL_KEYWORD_WEIGHT", self.KEYWORD_WEIGHT))
             if scope in ("edges", "both"):
+                candidate_limit = max(limit * 3, 15) if getattr(Config, "RETRIEVAL_RERANK_ENABLED", True) else limit * 2
                 vec_hits = (
-                    self._vector_search_edges(conn, graph_id, query_vector, limit * 2)
+                    self._vector_search_edges(conn, graph_id, query_vector, candidate_limit)
                     if query_vector
                     else []
                 )
-                kw_hits = self._keyword_search_edges(conn, graph_id, query, limit * 2)
-                result["edges"] = _merge_hybrid_scores(
+                kw_hits = self._keyword_search_edges(conn, graph_id, query, candidate_limit)
+                merged_edges = _merge_hybrid_scores(
                     vec_hits,
                     kw_hits,
-                    limit=limit,
-                    vector_weight=self.VECTOR_WEIGHT,
-                    keyword_weight=self.KEYWORD_WEIGHT,
+                    limit=candidate_limit if getattr(Config, "RETRIEVAL_RERANK_ENABLED", True) else limit,
+                    vector_weight=vec_weight,
+                    keyword_weight=kw_weight,
                 )
+                if getattr(Config, "RETRIEVAL_RERANK_ENABLED", True) and merged_edges:
+                    from ..services.retrieval_reranker import rerank_edges
+
+                    node_rows = conn.execute(
+                        "SELECT uuid, name FROM entities WHERE graph_id = ?",
+                        (graph_id,),
+                    ).fetchall()
+                    nodes_by_uuid = {r["uuid"]: {"uuid": r["uuid"], "name": r["name"]} for r in node_rows}
+                    deg_rows = conn.execute(
+                        """
+                        SELECT entity_uuid, COUNT(*) AS deg FROM (
+                            SELECT source_uuid AS entity_uuid FROM relations WHERE graph_id = ?
+                            UNION ALL
+                            SELECT target_uuid AS entity_uuid FROM relations WHERE graph_id = ?
+                        ) GROUP BY entity_uuid
+                        """,
+                        (graph_id, graph_id),
+                    ).fetchall()
+                    entity_degrees = {r["entity_uuid"]: int(r["deg"]) for r in deg_rows}
+                    result["edges"] = rerank_edges(
+                        query,
+                        merged_edges,
+                        limit=limit,
+                        nodes_by_uuid=nodes_by_uuid,
+                        entity_degrees=entity_degrees,
+                    )
+                else:
+                    result["edges"] = merged_edges[:limit]
 
             if scope in ("nodes", "both"):
                 vec_hits = (
@@ -1462,8 +1493,8 @@ class SqliteGraphStorage(GraphStorage):
                     vec_hits,
                     kw_hits,
                     limit=limit,
-                    vector_weight=self.VECTOR_WEIGHT,
-                    keyword_weight=self.KEYWORD_WEIGHT,
+                    vector_weight=vec_weight,
+                    keyword_weight=kw_weight,
                 )
 
             edges = result.get("edges", [])

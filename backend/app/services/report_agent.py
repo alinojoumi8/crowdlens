@@ -531,6 +531,8 @@ class Report:
     source_grounding: Dict[str, Any] = field(default_factory=dict)
     revision: Dict[str, Any] = field(default_factory=dict)
     evidence_only: bool = False
+    llm_provider: str = ""
+    llm_model: str = ""
     
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -555,6 +557,8 @@ class Report:
             "source_grounding": self.source_grounding,
             "revision": self.revision,
             **({"evidence_only": True} if self.evidence_only else {}),
+            **({"llm_provider": self.llm_provider} if self.llm_provider else {}),
+            **({"llm_model": self.llm_model} if self.llm_model else {}),
         }
 
 
@@ -1096,6 +1100,7 @@ class ReportAgent:
         report_depth: str = "standard",
         evidence_only: Optional[bool] = None,
         legal_authorities=None,
+        llm_task: str = "report",
     ):
         """
         Initialize Report Agent
@@ -1149,7 +1154,7 @@ class ReportAgent:
             self.MAX_TOOL_CALLS_PER_SECTION = max(self.MAX_TOOL_CALLS_PER_SECTION, 8)
             self.MAX_REFLECTION_ROUNDS = max(self.MAX_REFLECTION_ROUNDS, 3)
 
-        self.llm = llm_client or LLMClient()
+        self.llm = llm_client or LLMClient(task=llm_task or 'report')
         if graph_tools is None:
             raise ValueError(
                 "graph_tools (GraphToolsService) is required. "
@@ -1176,6 +1181,61 @@ class ReportAgent:
         self.console_logger: Optional[ReportConsoleLogger] = None
 
         logger.info(f"ReportAgent initialization complete: graph_id={graph_id}, simulation_id={simulation_id}")
+
+    @staticmethod
+    def _provider_from_base_url(base_url: str) -> str:
+        lowered = str(base_url or "").strip().lower()
+        if "venice.ai" in lowered:
+            return "venice"
+        if "openrouter.ai" in lowered:
+            return "openrouter"
+        if "api.openai.com" in lowered:
+            return "openai"
+        if "anthropic.com" in lowered:
+            return "anthropic"
+        if "minimax" in lowered:
+            return "minimax"
+        if "generativelanguage.googleapis.com" in lowered:
+            return "gemini"
+        if "localhost" in lowered or "127.0.0.1" in lowered or ":11434" in lowered:
+            return "ollama"
+        return str(Config.LLM_DEFAULT_PROVIDER or "").strip().lower()
+
+    def _resolve_llm_identity(self, *, prefer_observed: bool = False) -> tuple:
+        """Return (provider, model) recorded for report provenance and cross-model comparison.
+
+        When prefer_observed is True and actual LLM calls were observed during generation
+        (including failover to a backup client), reports the exact executed model(s)
+        rather than the pre-call configured default.
+        """
+        llm = getattr(self, "llm", None)
+        if prefer_observed and llm is not None and callable(getattr(llm, "observed_models", None)):
+            observed = llm.observed_models()
+            if observed:
+                unique_models: List[str] = []
+                unique_providers: List[str] = []
+                for obs_url, obs_model in observed:
+                    clean_m = str(obs_model or "").strip()
+                    if clean_m and clean_m not in unique_models:
+                        unique_models.append(clean_m)
+                    prov = self._provider_from_base_url(obs_url)
+                    if prov and prov not in unique_providers:
+                        unique_providers.append(prov)
+                if unique_models:
+                    provider_label = (
+                        unique_providers[0]
+                        if len(unique_providers) == 1
+                        else ("mixed" if len(unique_providers) > 1 else "")
+                    )
+                    model_label = unique_models[0] if len(unique_models) == 1 else " + ".join(unique_models)
+                    return provider_label, model_label
+
+        if llm is not None and callable(getattr(llm, "_effective_model", None)):
+            model = str(llm._effective_model() or "").strip()
+        else:
+            model = str(getattr(llm, "model", "") or Config.resolve_model_for_task("report") or "").strip()
+        base_url = str(getattr(llm, "base_url", "") or Config.LLM_BASE_URL or "").strip()
+        return self._provider_from_base_url(base_url), model
 
     def _resolve_source_scope(self, report=None) -> Dict[str, Optional[str]]:
         config = self.simulation_config if isinstance(self.simulation_config, dict) else {}
@@ -3111,6 +3171,9 @@ class ReportAgent:
             report_id = f"report_{uuid.uuid4().hex[:12]}"
         start_time = datetime.now()
         
+        if getattr(self, "llm", None) is not None and callable(getattr(self.llm, "reset_observed_models", None)):
+            self.llm.reset_observed_models()
+        llm_provider, llm_model = self._resolve_llm_identity(prefer_observed=False)
         report = Report(
             report_id=report_id,
             simulation_id=self.simulation_id,
@@ -3120,6 +3183,8 @@ class ReportAgent:
             report_mode=self.report_mode,
             report_depth=self.report_depth,
             evidence_only=getattr(self, "evidence_only", False),
+            llm_provider=llm_provider,
+            llm_model=llm_model,
             created_at=datetime.now().isoformat()
         )
         timing = PhaseTimer("report_generation", metadata={
@@ -3347,6 +3412,13 @@ class ReportAgent:
                     total_time_seconds=total_time_seconds
                 )
             
+            # Reconcile recorded model identity with actually-executed model(s) (handles fallback/mixed runs)
+            final_provider, final_model = self._resolve_llm_identity(prefer_observed=True)
+            if final_provider:
+                report.llm_provider = final_provider
+            if final_model:
+                report.llm_model = final_model
+
             # savefinalReport
             ReportManager.save_report(report)
             ReportManager.update_progress(
@@ -5000,6 +5072,8 @@ class ReportManager:
             source_grounding=data.get('source_grounding', {}),
             revision=data.get('revision', {}),
             evidence_only=data.get('evidence_only') is True,
+            llm_provider=str(data.get('llm_provider') or ''),
+            llm_model=str(data.get('llm_model') or ''),
         )
     
     @classmethod

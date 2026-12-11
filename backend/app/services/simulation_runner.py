@@ -22,11 +22,14 @@ import uuid
 from contextvars import copy_context
 from functools import wraps
 from collections import Counter, defaultdict
-from typing import Dict, Any, List, Optional, Union
+from typing import TYPE_CHECKING, Dict, Any, List, Optional, Union
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import Enum
 from queue import Queue
+
+if TYPE_CHECKING:
+    from ..storage.neo4j_storage import GraphStorage
 
 from ..config import Config
 from ..utils.logger import get_logger

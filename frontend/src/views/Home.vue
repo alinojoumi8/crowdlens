@@ -7,6 +7,9 @@
         <a href="/cases" class="cases-link" :style="s.githubLink" style="cursor: pointer;" @click.prevent="router.push('/cases')">
           Cases
         </a>
+        <a href="/compare-models" class="cases-link" :style="s.githubLink" style="cursor: pointer;" @click.prevent="router.push('/compare-models')">
+          Model Diff
+        </a>
         <a href="https://github.com/alinojoumi8/crowdlens" target="_blank" rel="noopener noreferrer" class="github-link" :style="s.githubLink">
           Source on GitHub <span>↗</span>
         </a>
@@ -118,6 +121,9 @@
                 </button>
                 <button type="button" class="source-picker" @click="openDemoStep('/case/' + DEMO_IDS.caseId + '/compare')">
                   Compare Case Versions (v1 vs v2)
+                </button>
+                <button type="button" class="source-picker" @click="openDemoStep('/compare-models')">
+                  Try Cross-Model Diff (Venice vs. MiniMax)
                 </button>
               </div>
               <p :style="{ marginTop: '16px', fontSize: '0.82rem', color: '#555', lineHeight: '1.5' }">

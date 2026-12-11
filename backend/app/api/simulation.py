@@ -2902,7 +2902,7 @@ def _stateless_interview_one(
         + f"Interview question:\n{clean_question}"
     )
 
-    answer = LLMClient().chat(
+    answer = LLMClient(task="chat").chat(
         messages=[
             {"role": "system", "content": system_prompt},
             {"role": "user", "content": user_prompt},

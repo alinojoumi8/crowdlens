@@ -165,4 +165,35 @@ describe('static demo API adapter', () => {
       err => err.response?.status === 404
     )
   })
+
+  it('serves offline Cross-Model Diff showcase candidates and BSL Venice vs MiniMax diff', async () => {
+    const { handleDemoRequest } = createDemoApiAdapter()
+
+    const cands = await handleDemoRequest({ method: 'get', url: '/api/report/compare-models/candidates' })
+    assert.ok(cands.data.data.total >= 4)
+    assert.equal(cands.data.data.reports[0].report_id, DEMO_IDS.bslVeniceReportId)
+    assert.equal(cands.data.data.reports[1].report_id, DEMO_IDS.bslMinimaxReportId)
+
+    const bslDiff = await handleDemoRequest({
+      method: 'get',
+      url: '/api/report/compare-models',
+      params: { left: DEMO_IDS.bslVeniceReportId, right: DEMO_IDS.bslMinimaxReportId },
+    })
+    assert.equal(bslDiff.data.data.scope_match.same_simulation, true)
+    assert.equal(bslDiff.data.data.scope_match.same_model, false)
+    assert.equal(bslDiff.data.data.forecast_comparison.modal_agreement, false)
+    assert.equal(bslDiff.data.data.stance_comparison.flipped_count, 1)
+
+    const evDiff = await handleDemoRequest({
+      method: 'get',
+      url: '/api/report/compare-models',
+      params: { left: DEMO_IDS.evidenceReportId, right: DEMO_IDS.forecastReportId },
+    })
+    assert.equal(evDiff.data.data.forecast_comparison.available, false)
+
+    await assert.rejects(
+      () => handleDemoRequest({ method: 'get', url: '/api/report/compare-models', params: { left: 'x', right: 'x' } }),
+      err => err.response?.status === 400
+    )
+  })
 })

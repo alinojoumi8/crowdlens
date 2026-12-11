@@ -174,13 +174,28 @@ class LLMClient:
         timeout: float = 300.0,
         *,
         fallback: bool = True,
+        task: Optional[str] = None,
     ):
         self.fallback = fallback
+        self.task = task
+        self._explicit_model = model
         self._backup_client = None
         self._thread_state = threading.local()
+        self._usage_lock = threading.Lock()
+        self._observed_models: List[tuple] = []
         self.api_key = api_key or Config.LLM_API_KEY
         self.base_url = base_url or Config.LLM_BASE_URL
-        self.model = model or Config.LLM_MODEL_NAME
+        if model:
+            self.model = model
+        elif task:
+            routed = Config.resolve_model_for_task(task)
+            if routed != Config.LLM_MODEL_NAME:
+                from ..services.workflow_execution import current_scope, scope_authorizes
+                if current_scope() and not scope_authorizes(routed, self.base_url):
+                    routed = Config.LLM_MODEL_NAME
+            self.model = routed
+        else:
+            self.model = Config.LLM_MODEL_NAME
         self.timeout = timeout
 
         normalized_provider = normalize_provider_name(Config.LLM_DEFAULT_PROVIDER)
@@ -238,6 +253,56 @@ class LLMClient:
             params["disable_thinking"] = True
         return params
 
+    def _effective_model(self) -> str:
+        """Resolve the active model at call time so shared clients respect workflow scope."""
+        task = getattr(self, "task", None)
+        explicit = getattr(self, "_explicit_model", None)
+        if task and not explicit:
+            routed = Config.resolve_model_for_task(task)
+            if routed != Config.LLM_MODEL_NAME:
+                from ..services.workflow_execution import current_scope, scope_authorizes
+                if current_scope() and not scope_authorizes(routed, self.base_url):
+                    return Config.LLM_MODEL_NAME
+            return routed
+        return self.model
+
+    def _record_used_model(self, base_url: str, model: str) -> None:
+        """Record an actually executed (base_url, model) pair for accurate provenance."""
+        clean_model = str(model or "").strip()
+        clean_url = str(base_url or "").strip()
+        if not clean_model:
+            return
+        lock = getattr(self, "_usage_lock", None)
+        if lock is not None:
+            with lock:
+                self._observed_models.append((clean_url, clean_model))
+        elif hasattr(self, "_observed_models"):
+            self._observed_models.append((clean_url, clean_model))
+
+    def reset_observed_models(self) -> None:
+        lock = getattr(self, "_usage_lock", None)
+        if lock is not None:
+            with lock:
+                self._observed_models.clear()
+        elif hasattr(self, "_observed_models"):
+            self._observed_models.clear()
+
+    def observed_models(self) -> List[tuple]:
+        """Return deduplicated (base_url, model) pairs observed across completed calls."""
+        lock = getattr(self, "_usage_lock", None)
+        if lock is not None:
+            with lock:
+                raw = list(self._observed_models)
+        else:
+            raw = list(getattr(self, "_observed_models", []))
+        seen = set()
+        ordered = []
+        for pair in raw:
+            if pair not in seen:
+                seen.add(pair)
+                ordered.append(pair)
+        return ordered
+
     def _is_anthropic_compatible(self) -> bool:
         """Check if we're talking to an Anthropic Messages compatible endpoint."""
         return 'anthropic' in (self.base_url or '') or (self.base_url or '').rstrip('/').endswith('/coding')
@@ -274,11 +339,12 @@ class LLMClient:
             else:
                 chat_messages.append({"role": role, "content": content})
 
+        effective_model = self._effective_model()
         effective_max_tokens = 4096 if max_tokens is None else max_tokens
         effort = reasoning_effort or "low"
         body: Dict[str, Any] = {
-            "model": self.model,
-            **anthropic_output_settings(self.model, effective_max_tokens, effort=effort),
+            "model": effective_model,
+            **anthropic_output_settings(effective_model, effective_max_tokens, effort=effort),
             "messages": chat_messages,
         }
         if system_messages:
@@ -306,10 +372,11 @@ class LLMClient:
             data = response.json()
         except Exception:
             if usage_callback:
-                usage_callback('anthropic', self.model, {}, (time.monotonic() - started) * 1000)
+                usage_callback('anthropic', effective_model, {}, (time.monotonic() - started) * 1000)
             raise
+        resolved_model = data.get('model') or effective_model
         if usage_callback:
-            usage_callback('anthropic', data.get('model', self.model), data.get('usage', {}),
+            usage_callback('anthropic', resolved_model, data.get('usage', {}),
                            (time.monotonic() - started) * 1000)
 
         stop_reason = data.get("stop_reason")
@@ -349,6 +416,7 @@ class LLMClient:
                 "Completed sections are preserved; retry the unfinished operation.",
                 finish_reason=stop_reason,
             )
+        self._record_used_model(self.base_url, resolved_model)
         return content
 
     def _post_anthropic_with_retry(
@@ -365,7 +433,7 @@ class LLMClient:
 
         for attempt in range(max_retries + 1):
             try:
-                with transport_attempt(self.model, self.base_url, attempt + 1) as receipt:
+                with transport_attempt(body.get("model") or self._effective_model(), self.base_url, attempt + 1) as receipt:
                     response = requests.post(
                         url, headers=headers, json=body,
                         timeout=self.timeout if request_timeout is None else request_timeout,
@@ -433,20 +501,25 @@ class LLMClient:
                     response_format=response_format, request_timeout=request_timeout,
                     request_max_retries=request_max_retries, usage_callback=usage_callback,
                     reasoning_effort=reasoning_effort)
+        effective_model = self._effective_model()
         backup = self._backup()
-        if backup and primary_limited(self.model, self.base_url):
+        if backup and primary_limited(effective_model, self.base_url):
             result = backup.chat(**call)
             self._last_finish_reason = getattr(backup, "_last_finish_reason", None)
+            for b_url, b_model in backup.observed_models() or [(backup.base_url, backup.model)]:
+                self._record_used_model(b_url, b_model)
             return result
         try:
             return self._chat_once(**call, failover_on_limit=backup is not None)
         except Exception as exc:
             if not backup or not is_limit_error(exc):
                 raise
-            logger.warning("Main LLM %s is rate limited (%s); using backup %s", self.model, exc, backup.model)
-            mark_primary_limited(self.model, self.base_url)
+            logger.warning("Main LLM %s is rate limited (%s); using backup %s", effective_model, exc, backup.model)
+            mark_primary_limited(effective_model, self.base_url)
             result = backup.chat(**call)
             self._last_finish_reason = getattr(backup, "_last_finish_reason", None)
+            for b_url, b_model in backup.observed_models() or [(backup.base_url, backup.model)]:
+                self._record_used_model(b_url, b_model)
             return result
 
     def _chat_once(
@@ -515,15 +588,16 @@ class LLMClient:
         overrides['max_retries'] = 0
         if overrides:
             client = client.with_options(**overrides)
+        effective_model = self._effective_model()
         started = time.monotonic()
         try:
             retries = request_max_retries if request_max_retries is not None else 2
             for attempt in range(retries + 1):
                 try:
-                    with transport_attempt(self.model, self.base_url, attempt + 1) as receipt:
+                    with transport_attempt(effective_model, self.base_url, attempt + 1) as receipt:
                         response = create_chat_completion(
                             client,
-                            model=self.model,
+                            model=effective_model,
                             messages=messages,
                             temperature=temperature,
                             max_tokens=max_tokens,
@@ -542,11 +616,12 @@ class LLMClient:
                     time.sleep(min(30, 2 ** (attempt + 1)))
         except Exception:
             if usage_callback:
-                usage_callback('openai_compatible', self.model, {}, (time.monotonic() - started) * 1000)
+                usage_callback('openai_compatible', effective_model, {}, (time.monotonic() - started) * 1000)
             raise
+        resolved_model = getattr(response, 'model', None) or effective_model
         if usage_callback:
             usage = response.usage.model_dump() if getattr(response, 'usage', None) else {}
-            usage_callback('openai_compatible', response.model or self.model, usage, (time.monotonic() - started) * 1000)
+            usage_callback('openai_compatible', resolved_model, usage, (time.monotonic() - started) * 1000)
 
         choices = getattr(response, "choices", None) or []
         if not choices:
@@ -559,6 +634,7 @@ class LLMClient:
                 'LLM returned no usable answer text.',
                 finish_reason=finish_reason,
             )
+        self._record_used_model(self.base_url, resolved_model)
         return content
 
     def chat_json(
@@ -617,9 +693,12 @@ class LLMClient:
                     response_format={"type": "json_object"},
                     **backup_extra,
                 )
-                if backup and primary_limited(self.model, self.base_url):
+                effective_model = self._effective_model()
+                if backup and primary_limited(effective_model, self.base_url):
                     response = backup.chat(**backup_call)
                     self._last_finish_reason = getattr(backup, "_last_finish_reason", None)
+                    for b_url, b_model in backup.observed_models() or [(backup.base_url, backup.model)]:
+                        self._record_used_model(b_url, b_model)
                 else:
                     options: Dict[str, Any] = {
                         "temperature": temperature,
@@ -633,10 +712,10 @@ class LLMClient:
                         body: Dict[str, Any] = {}
                         for http_attempt in range(http_retries + 1):
                             try:
-                                with transport_attempt(self.model, self.base_url, http_attempt + 1) as receipt:
+                                with transport_attempt(effective_model, self.base_url, http_attempt + 1) as receipt:
                                     native_response = requests.post(
                                         f"{base_url}/api/chat",
-                                        json={"model": self.model, "messages": messages, "stream": False,
+                                        json={"model": effective_model, "messages": messages, "stream": False,
                                               "think": False, "format": "json", "options": options},
                                         timeout=self.timeout if request_timeout is None else request_timeout,
                                     )
@@ -646,6 +725,7 @@ class LLMClient:
                                     receipt['usage'] = {key: value for key, value in {
                                         'input_tokens': body.get('prompt_eval_count'), 'output_tokens': body.get('eval_count')
                                     }.items() if value is not None}
+                                self._record_used_model(self.base_url, body.get("model") or effective_model)
                                 break
                             except (
                                 requests.exceptions.ConnectionError,
@@ -669,19 +749,21 @@ class LLMClient:
                                 time.sleep(min(30, 2 ** (http_attempt + 1)))
                         self._last_finish_reason = body.get("done_reason")
                         if usage_callback:
-                            usage_callback('ollama', body.get('model', self.model),
+                            usage_callback('ollama', body.get('model', effective_model),
                                 {'input_tokens': body.get('prompt_eval_count'), 'output_tokens': body.get('eval_count')},
                                 (time.monotonic() - started) * 1000)
                         response = (body.get("message") or {}).get("content", "")
                     except Exception as exc:
                         if usage_callback:
-                            usage_callback('ollama', self.model, {}, (time.monotonic() - started) * 1000)
+                            usage_callback('ollama', effective_model, {}, (time.monotonic() - started) * 1000)
                         if not backup or not is_limit_error(exc):
                             raise
-                        logger.warning("Main LLM %s is rate limited (%s); using backup %s", self.model, exc, backup.model)
-                        mark_primary_limited(self.model, self.base_url)
+                        logger.warning("Main LLM %s is rate limited (%s); using backup %s", effective_model, exc, backup.model)
+                        mark_primary_limited(effective_model, self.base_url)
                         response = backup.chat(**backup_call)
                         self._last_finish_reason = getattr(backup, "_last_finish_reason", None)
+                        for b_url, b_model in backup.observed_models() or [(backup.base_url, backup.model)]:
+                            self._record_used_model(b_url, b_model)
                 if response_callback is not None:
                     response_callback(response)
                 finish_reason = getattr(self, "_last_finish_reason", None)

@@ -6,6 +6,9 @@ export const DEMO_IDS = Object.freeze({
   evidenceReportId: 'report_demo_atlas_evidence',
   forecastReportId: 'report_demo_atlas_forecast',
   proposalId: 'prop_demo_atlas_s1',
+  bslSimulationId: 'sim_demo_bsl',
+  bslVeniceReportId: 'report_demo_bsl_venice',
+  bslMinimaxReportId: 'report_demo_bsl_minimax',
 })
 
 export function isDemoMode(env = import.meta.env) {

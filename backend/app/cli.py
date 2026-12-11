@@ -382,6 +382,15 @@ def build_parser() -> argparse.ArgumentParser:
     p_cal.add_argument("--uploads-dir", default=None, help="Optional uploads directory containing cases/.")
     p_cal.add_argument("--json", action="store_true")
 
+    # crowdlens retrieval-eval
+    p_ret = sub.add_parser(
+        "retrieval-eval",
+        help="Evaluate hybrid graph-aware reranking + temporal edge decay vs. baseline.",
+    )
+    p_ret.add_argument("--format", choices=("text", "markdown", "json"), default="text")
+    p_ret.add_argument("--json", action="store_true", help="Emit JSON output (alias for --format json).")
+    p_ret.add_argument("-o", "--output", default=None, help="Optional output file path.")
+
     # crowdlens mcp
     sub.add_parser("mcp", help="Start the CrowdLens Stdio MCP Server for AI coding agents.")
 
@@ -520,6 +529,37 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 f"  Note:             {s.get('honest_note')}"
             )
             _emit_output(ledger, as_json=args.json, output_path=None, text=text)
+            return 0
+
+        if args.command == "retrieval-eval":
+            from .services.retrieval_benchmark import render_retrieval_eval_markdown, run_retrieval_benchmark
+
+            result = run_retrieval_benchmark(
+                graph_weight=Config.RETRIEVAL_GRAPH_WEIGHT,
+                decay_half_life_days=Config.RETRIEVAL_TEMPORAL_DECAY_DAYS,
+                expired_penalty=Config.RETRIEVAL_EXPIRED_PENALTY,
+            )
+            fmt = "json" if (args.json or args.format == "json") else args.format
+            md_text = render_retrieval_eval_markdown(result) if fmt == "markdown" else None
+            if args.output:
+                out = Path(args.output).expanduser().resolve()
+                out.parent.mkdir(parents=True, exist_ok=True)
+                if fmt == "markdown" or (out.suffix.lower() in {".md", ".markdown"} and fmt != "json"):
+                    out.write_text(render_retrieval_eval_markdown(result), encoding="utf-8")
+                else:
+                    out.write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
+            if fmt == "json":
+                print(json.dumps(result, ensure_ascii=False, indent=2))
+            elif fmt == "markdown" and md_text is not None:
+                print(md_text, end="")
+            else:
+                s = result["summary"]
+                print(
+                    f"CrowdLens Retrieval Reranking Eval ({s['total_cases']} cases)\n"
+                    f"  MRR@5:    {s['baseline']['mrr@5']:.3f} -> {s['reranked']['mrr@5']:.3f} ({s['delta']['mrr@5']:+.3f})\n"
+                    f"  NDCG@5:   {s['baseline']['ndcg@5']:.3f} -> {s['reranked']['ndcg@5']:.3f} ({s['delta']['ndcg@5']:+.3f})\n"
+                    f"  Recall@5: {s['baseline']['recall@5']:.3f} -> {s['reranked']['recall@5']:.3f} ({s['delta']['recall@5']:+.3f})"
+                )
             return 0
 
         if args.command == "mcp":

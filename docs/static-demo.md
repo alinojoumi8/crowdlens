@@ -5,6 +5,7 @@ CrowdLens can be built as a **zero-backend, zero-LLM static demo bundle** (`fron
 ## What Is Included
 
 - **100% fictional scenario (*Project Atlas — \$49/mo Pro Tier Pricing Change*):** 3 fictional source documents, 10 knowledge-graph entities, 12 typed edges, 6 graph-grounded stakeholder personas, and 4 completed simulation rounds.
+- **Cross-Model Diff showcase (*CoreDB BSL 1.1 Relicensing Stress Test*):** Pre-loaded side-by-side comparison of **Venice (`deepseek-v4-1-flash-1017-uncensored`)** vs. **MiniMax (`MiniMax-M3`)** at `/compare-models` showing consensus scoring, modal-outcome flip alerts, stakeholder stance shifts, citation Jaccard overlap, and evidence-only fallback.
 - **Evidence-only vs. 5-seed forecast modes:** Switch directly between the source-grounded evidence-only report (zero invented probabilities) and the calibrated 5-seed scenario forecast report.
 - **Interactive in-browser workflows (session-only, no backend):**
   - Explore the D3 knowledge graph and ontology schema (Step 1).
@@ -43,6 +44,13 @@ Configure single-page-app fallback so direct deep links (such as `/report/report
   }
   ```
 - **Cloudflare Pages / Netlify:** SPA fallback or `_redirects` rule `/* /index.html 200`.
+
+### Automated GitHub Pages Deployment
+
+The repository includes [`.github/workflows/deploy-demo.yml`](../.github/workflows/deploy-demo.yml) to build `frontend/dist-demo/` with hash routing, `.nojekyll`, and a `404.html` SPA fallback and deploy it directly to GitHub Pages:
+
+1. In your GitHub repository, open **Settings → Pages** and set **Source** to **GitHub Actions**.
+2. Trigger **Actions → Deploy Static Demo to GitHub Pages → Run workflow** for a one-off deploy, or set repository variable `ENABLE_DEMO_PAGES=true` (and optional `DEMO_BASE_PATH=/` for a custom domain) to auto-deploy whenever `frontend/` changes on `main`.
 
 ### Subpath or hosts without SPA rewrites (e.g. GitHub Pages)
 

@@ -112,7 +112,7 @@ class NERExtractor:
     SINGLE_PASS_MAX_CHARS = 4500
 
     def __init__(self, llm_client: Optional[LLMClient] = None, max_retries: int = 2):
-        self.llm = llm_client or LLMClient()
+        self.llm = llm_client or LLMClient(task='graph')
         self.max_retries = max_retries
 
     def extract(self, text: str, ontology: Dict[str, Any]) -> Dict[str, Any]:

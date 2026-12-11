@@ -148,11 +148,19 @@ class WorkflowLedger:
 
     def authorize(self, *, request_key, provider, model, base_url, input_description,
                   max_requests, max_seconds, confirmed, consumed_requests=0, input_fingerprint=None, resources=(), spend=None,
-                  fallback=None):
+                  fallback=None, task_models=None):
         self._limits(max_requests, max_seconds, confirmed)
         if fallback is not None and not (isinstance(fallback, dict) and all(
                 isinstance(fallback.get(k), str) and 0 < len(fallback[k]) <= 500 for k in ('provider', 'model', 'base_url'))):
             raise ValueError('invalid_fallback_identity')
+        clean_task_models = None
+        if task_models is not None:
+            if not isinstance(task_models, dict) or not all(
+                isinstance(k, str) and 0 < len(k) <= 64 and isinstance(v, str) and 0 < len(v) <= 500
+                for k, v in task_models.items()
+            ):
+                raise ValueError('invalid_task_models')
+            clean_task_models = {k: v for k, v in sorted(task_models.items()) if v != model} or None
         if not all(isinstance(x, str) and 0 < len(x) <= 500 for x in
                    (request_key, provider, model, base_url, input_description)):
             raise ValueError('invalid_authorization_identity')
@@ -170,10 +178,12 @@ class WorkflowLedger:
             raise ValueError('invalid_input_fingerprint')
         with self.transaction() as db:
             managed = quotas.managed(db)
-            # Priced and administrator-quota workflows price one model, so they get no backup.
+            # Priced and administrator-quota workflows price one model, so they get no backup or multi-model routing.
             if fallback is not None and not managed and spend is None:
                 identity['fallback'] = dict(provider=fallback['provider'], model=fallback['model'],
                                             endpoint_identity=endpoint_identity(fallback['base_url']))
+            if clean_task_models and not managed and spend is None:
+                identity['task_models'] = clean_task_models
             request_identity = dict(identity)
             if consumed_requests and (managed or spend is not None):
                 raise ValueError('legacy_usage_cannot_be_priced')
@@ -330,9 +340,15 @@ class WorkflowLedger:
     def _authorized_provider(record, model, base_url):
         """The provider this workflow authorized for model and endpoint, else None."""
         endpoint = endpoint_identity(base_url)
-        for item in (record, record.get('fallback') or {}):
-            if item.get('model') == model and item.get('endpoint_identity') == endpoint:
-                return item['provider']
+        if record.get('endpoint_identity') == endpoint:
+            if record.get('model') == model:
+                return record['provider']
+            task_models = record.get('task_models')
+            if isinstance(task_models, dict) and model in task_models.values():
+                return record['provider']
+        fb = record.get('fallback') or {}
+        if fb.get('model') == model and fb.get('endpoint_identity') == endpoint:
+            return fb['provider']
         return None
 
     def authorizes(self, wid, model, base_url):

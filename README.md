@@ -54,7 +54,8 @@ before you commit to it.
 - **A pricing change.** Upload the pricing page and announcement. Run the **Pricing & Market Adoption Lab** (backed by double-entry wallet & switching-cost accounting) or **Fork & Inject Event** to diff two pricing options side by side.
 - **A launch message or policy draft.** Stress-test arguments in the **Red-Team War Room** (where claims lacking document support are live-flagged `[UNSUPPORTED BY SOURCES]`) and click any report claim to highlight its knowledge-graph provenance.
 - **A commercial or legal negotiation.** Explore offers, counteroffers, ZOPA overlap, and deadlock triggers in the **Negotiation & Settlement Arena**.
-- **Automated PRDs & RFCs in CI or coding agents.** Run the headless CLI (`./scripts/crowdlens`) or connect the stdio MCP server (`crowdlens mcp`) directly from your editor or pipeline.
+- **Cross-Model Diff & Calibration:** Run the same scenario through multiple LLM providers or models and open **Model Diff** (`/compare-models`) to inspect consensus scores, forecast probability deltas, modal-outcome flip alerts, stakeholder stance shifts, and citation Jaccard overlap.
+- **Automated PRDs & RFCs in CI or coding agents.** Run the headless CLI (`./scripts/crowdlens`), evaluate hybrid retrieval reranking (`./scripts/crowdlens retrieval-eval`), or connect the stdio MCP server (`crowdlens mcp`) directly from your editor or pipeline.
 
 ## How it works
 
@@ -192,7 +193,7 @@ CrowdLens works out of the box with local OpenAI-compatible servers without sett
 - **vLLM:** `LLM_DEFAULT_PROVIDER=vllm`, `LLM_BASE_URL=http://localhost:8000/v1` (probes `/v1/models`).
 - **llama.cpp (`llama-server`):** `LLM_DEFAULT_PROVIDER=llamacpp` (or `llama.cpp`), `LLM_BASE_URL=http://localhost:8080/v1` (probes `/v1/models`).
 
-Hosted OpenAI-compatible and Anthropic-compatible providers are also supported, including **Venice AI** (`LLM_DEFAULT_PROVIDER=venice`, `VENICE_API_KEY`, `VENICE_BASE_URL=https://api.venice.ai/api/v1`, with `/v1/models` readiness probing and automatic `venice_parameters` control).
+Hosted OpenAI-compatible and Anthropic-compatible providers are also supported, including **Venice AI** (`LLM_DEFAULT_PROVIDER=venice`, `VENICE_API_KEY`, `VENICE_BASE_URL=https://api.venice.ai/api/v1`, with `/v1/models` readiness probing and automatic `venice_parameters` control). Optional **per-task model routing** (`LLM_MODEL_ONTOLOGY`, `LLM_MODEL_GRAPH`, `LLM_MODEL_PROFILES`, `LLM_MODEL_SIMULATION`, `LLM_MODEL_REPORT`, `LLM_MODEL_CHAT`) lets you pair faster models for graph/simulation steps with stronger synthesis models for final reports on the same authorized endpoint.
 
 Once reachable, the Readiness panel lists detected models and allows switching the active in-process model to any installed local model without modifying `.env` or triggering hidden downloads.
 
@@ -204,6 +205,12 @@ Once reachable, the Readiness panel lists detected models and allows switching t
 
 # Export a Markdown benchmark scorecard across all 5 starter packs
 ./scripts/crowdlens benchmark run all --scorecard -o scorecard.md
+
+# Evaluate graph-aware temporal retrieval reranking against the baseline
+./scripts/crowdlens retrieval-eval --format markdown
+
+# Run repository lint & static typecheck gates
+UV_PYTHON=3.11 pnpm lint && UV_PYTHON=3.11 pnpm typecheck
 
 # Audit a PRD, RFC, or policy draft with Missing Evidence Radar + Red-Team War Room
 ./scripts/crowdlens run docs/my-prd.md --requirement "Evaluate Q3 pricing rollout risks" --min-radar-score 60

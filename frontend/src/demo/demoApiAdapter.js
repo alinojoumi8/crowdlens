@@ -683,8 +683,386 @@ function buildDemoRuntimeEstimate(body = {}) {
   }
 }
 
+function seedDemoModelDiffReports(state) {
+  if (state.reports[DEMO_IDS.evidenceReportId]) {
+    state.reports[DEMO_IDS.evidenceReportId].llm_provider ||= 'venice'
+    state.reports[DEMO_IDS.evidenceReportId].llm_model ||= 'deepseek-v4-1-flash-1017-uncensored'
+  }
+  if (state.reports[DEMO_IDS.forecastReportId]) {
+    state.reports[DEMO_IDS.forecastReportId].llm_provider ||= 'venice'
+    state.reports[DEMO_IDS.forecastReportId].llm_model ||= 'deepseek-v4-1-flash-1017-uncensored'
+  }
+
+  if (!state.reports[DEMO_IDS.bslVeniceReportId]) {
+    state.reports[DEMO_IDS.bslVeniceReportId] = {
+      report_id: DEMO_IDS.bslVeniceReportId,
+      simulation_id: DEMO_IDS.bslSimulationId,
+      graph_id: DEMO_IDS.graphId,
+      simulation_requirement: 'Evaluate stakeholder backlash and fork risk if CoreDB shifts from Apache 2.0 to BSL 1.1.',
+      report_mode: 'prediction',
+      report_depth: 'fast',
+      status: 'completed',
+      evidence_only: false,
+      llm_provider: 'venice',
+      llm_model: 'deepseek-v4-1-flash-1017-uncensored',
+      created_at: '2026-12-11T04:36:26Z',
+      completed_at: '2026-12-11T04:36:52Z',
+      timing: { total_seconds: 26.3 },
+      quality_score: { score: 98, status: 'pass', threshold: 80, deductions: [] },
+      validation_issues: [],
+      forecast: {
+        confidence: 'medium',
+        probabilities: [
+          { outcome: 'Base case materializes', probability: 0.48, confidence: 'medium' },
+          { outcome: 'Upside case materializes', probability: 0.24, confidence: 'medium' },
+          { outcome: 'Downside case materializes', probability: 0.28, confidence: 'medium' },
+        ],
+      },
+      outline: {
+        title: 'CoreDB BSL 1.1 Relicensing Stress Test (Venice DeepSeek)',
+        summary: 'Base case prevails: OSS maintainers protest loudly, while enterprise buyers remain anchored if a plugin carve-out ships within 14 days.',
+        sections: [
+          {
+            title: 'Stakeholder Reactions: Maintainers, Foundation & Cloud Vendors',
+            content: 'Lead maintainer Elena Vance strongly opposes the BSL 1.1 license change and warns of a community fork [doc_bsl_memo]. Cloud vendor lead Marcus Cole cautiously supports commercial guardrails if managed-service exclusions are clarified [twitter:trace:14]. Foundation counsel Nadia Okafor calls for an Apache 2.0 plugin carve-out [doc_oss_charter].',
+          },
+          {
+            title: 'Fork Risk & Commercial Retention Signals',
+            content: 'Community fork risk remains manageable if migration tooling stays Apache 2.0 [doc_bsl_memo] [reddit:trace:08].',
+          },
+          {
+            title: 'Mitigation Options & Decision Triggers',
+            content: 'Publishing a 4-year change-date guarantee and plugin carve-out lowers enterprise churn risk [doc_oss_charter].',
+          },
+        ],
+      },
+      markdown_content:
+        '## Stakeholder Reactions: Maintainers, Foundation & Cloud Vendors\n' +
+        'Lead maintainer Elena Vance strongly opposes the BSL 1.1 license change and warns of a community fork [doc_bsl_memo]. ' +
+        'Cloud vendor lead Marcus Cole cautiously supports commercial guardrails if managed-service exclusions are clarified [twitter:trace:14]. ' +
+        'Foundation counsel Nadia Okafor calls for an Apache 2.0 plugin carve-out [doc_oss_charter].\n\n' +
+        '## Fork Risk & Commercial Retention Signals\n' +
+        'Community fork risk remains manageable if migration tooling stays Apache 2.0 [doc_bsl_memo] [reddit:trace:08].\n\n' +
+        '## Mitigation Options & Decision Triggers\n' +
+        'Publishing a 4-year change-date guarantee and plugin carve-out lowers enterprise churn risk [doc_oss_charter].',
+    }
+  }
+
+  if (!state.reports[DEMO_IDS.bslMinimaxReportId]) {
+    state.reports[DEMO_IDS.bslMinimaxReportId] = {
+      report_id: DEMO_IDS.bslMinimaxReportId,
+      simulation_id: DEMO_IDS.bslSimulationId,
+      graph_id: DEMO_IDS.graphId,
+      simulation_requirement: 'Evaluate stakeholder backlash and fork risk if CoreDB shifts from Apache 2.0 to BSL 1.1.',
+      report_mode: 'prediction',
+      report_depth: 'standard',
+      status: 'completed',
+      evidence_only: false,
+      llm_provider: 'minimax',
+      llm_model: 'MiniMax-M3',
+      created_at: '2026-12-11T04:42:10Z',
+      completed_at: '2026-12-11T04:43:14Z',
+      timing: { total_seconds: 64.2 },
+      quality_score: { score: 86, status: 'pass', threshold: 80, deductions: [] },
+      validation_issues: [{ code: 'limited_evidence', blocking: false, message: 'Enterprise ARR exposure is unstated in sources.' }],
+      forecast: {
+        confidence: 'low',
+        probabilities: [
+          { outcome: 'Base case materializes', probability: 0.31, confidence: 'low' },
+          { outcome: 'Upside case materializes', probability: 0.16, confidence: 'low' },
+          { outcome: 'Downside case materializes', probability: 0.53, confidence: 'medium' },
+        ],
+      },
+      outline: {
+        title: 'CoreDB BSL 1.1 Relicensing Stress Test (MiniMax M3)',
+        summary: 'Downside dominates: coordinated fork announcement by maintainers and cloud-partner retaliation trigger enterprise renewal freezes.',
+        sections: [
+          {
+            title: 'Stakeholder Reactions: Maintainers, Foundation & Cloud Vendors',
+            content: 'Lead maintainer Elena Vance opposes the relicensing and launches an open-governance fork [doc_bsl_memo]. Cloud vendor lead Marcus Cole rejects the BSL terms and prepares a competing managed fork [reddit:trace:19]. Foundation counsel Nadia Okafor urges neutral arbitration and a clear carve-out [doc_oss_charter].',
+          },
+          {
+            title: 'Enterprise Procurement Freeze & Switching Risk',
+            content: 'Mid-market legal teams halt renewals until license audit ambiguity clears [doc_procurement_faq].',
+          },
+        ],
+      },
+      markdown_content:
+        '## Stakeholder Reactions: Maintainers, Foundation & Cloud Vendors\n' +
+        'Lead maintainer Elena Vance opposes the relicensing and launches an open-governance fork [doc_bsl_memo]. ' +
+        'Cloud vendor lead Marcus Cole rejects the BSL terms and prepares a competing managed fork [reddit:trace:19]. ' +
+        'Foundation counsel Nadia Okafor urges neutral arbitration and a clear carve-out [doc_oss_charter].\n\n' +
+        '## Enterprise Procurement Freeze & Switching Risk\n' +
+        'Mid-market legal teams halt renewals until license audit ambiguity clears [doc_procurement_faq].',
+    }
+  }
+}
+
+function summarizeDemoReport(report) {
+  const text = report.markdown_content || (report.outline?.sections || []).map(s => s.content || '').join('\n')
+  const words = text.trim() ? text.trim().split(/\s+/).length : 0
+  return {
+    report_id: report.report_id,
+    simulation_id: report.simulation_id,
+    graph_id: report.graph_id,
+    title: report.outline?.title || report.report_id,
+    simulation_requirement: report.simulation_requirement || '',
+    status: report.status || 'completed',
+    report_mode: report.report_mode || 'prediction',
+    report_depth: report.report_depth || 'standard',
+    evidence_only: Boolean(report.evidence_only || report.forecast?.status === 'unavailable'),
+    llm_provider: report.llm_provider || 'unrecorded',
+    llm_model: report.llm_model || 'unrecorded',
+    quality_score: report.quality_score?.score ?? null,
+    elapsed_seconds: report.timing?.total_seconds ?? null,
+    section_count: report.outline?.sections?.length || 0,
+    word_count: words,
+    validation_issue_count: (report.validation_issues || []).length,
+    forecast_confidence: report.forecast?.confidence || null,
+    created_at: report.created_at || '',
+    completed_at: report.completed_at || '',
+  }
+}
+
+function extractDemoCitations(report) {
+  const text = report.markdown_content || (report.outline?.sections || []).map(s => s.content || '').join('\n')
+  const found = new Set()
+  for (const m of text.matchAll(/\b(?:doc_[a-zA-Z0-9_-]{3,}|(?:twitter|reddit):trace:[a-zA-Z0-9_:-]+)\b/gi)) {
+    found.add(m[0].toLowerCase())
+  }
+  return Array.from(found).sort()
+}
+
+function buildDemoModelDiff(state, leftId, rightId) {
+  const left = state.reports[leftId]
+  const right = state.reports[rightId]
+  const leftMeta = summarizeDemoReport(left)
+  const rightMeta = summarizeDemoReport(right)
+
+  const sameSimulation = left.simulation_id === right.simulation_id
+  const sameModel = leftMeta.llm_model !== 'unrecorded' && leftMeta.llm_model === rightMeta.llm_model
+  const sameProvider = leftMeta.llm_provider !== 'unrecorded' && leftMeta.llm_provider === rightMeta.llm_provider
+
+  const leftProbs = !leftMeta.evidence_only && Array.isArray(left.forecast?.probabilities) ? left.forecast.probabilities : []
+  const rightProbs = !rightMeta.evidence_only && Array.isArray(right.forecast?.probabilities) ? right.forecast.probabilities : []
+  const forecastAvailable = leftProbs.length > 0 && rightProbs.length > 0
+
+  let forecastComparison = {
+    available: false,
+    left_status: leftMeta.evidence_only ? 'evidence_only' : 'available',
+    right_status: rightMeta.evidence_only ? 'evidence_only' : 'available',
+    outcomes: [],
+    left_modal_outcome: null,
+    right_modal_outcome: null,
+    modal_agreement: null,
+    max_abs_delta_pp: 0,
+    mean_abs_delta_pp: 0,
+    l1_distance_pp: 0,
+  }
+
+  if (forecastAvailable) {
+    const norm = label => {
+      const low = String(label || '').toLowerCase()
+      if (low.includes('base')) return 'base'
+      if (low.includes('upside')) return 'upside'
+      if (low.includes('downside')) return 'downside'
+      return low.replace(/[^a-z0-9]+/g, '_')
+    }
+    const lMap = Object.fromEntries(leftProbs.map(p => [norm(p.outcome), p]))
+    const rMap = Object.fromEntries(rightProbs.map(p => [norm(p.outcome), p]))
+    const keys = Array.from(new Set([...Object.keys(lMap), ...Object.keys(rMap)]))
+    const outcomes = keys.map(key => {
+      const lp = Number(lMap[key]?.probability || 0) * 100
+      const rp = Number(rMap[key]?.probability || 0) * 100
+      const delta = Number((rp - lp).toFixed(1))
+      return {
+        key,
+        label: rMap[key]?.outcome || lMap[key]?.outcome || key,
+        left_probability: Number(lp.toFixed(1)),
+        right_probability: Number(rp.toFixed(1)),
+        delta_pp: delta,
+        abs_delta_pp: Number(Math.abs(delta).toFixed(1)),
+      }
+    })
+    const lModal = leftProbs.reduce((best, cur) => (cur.probability > best.probability ? cur : best), leftProbs[0])
+    const rModal = rightProbs.reduce((best, cur) => (cur.probability > best.probability ? cur : best), rightProbs[0])
+    const absDeltas = outcomes.map(o => o.abs_delta_pp)
+    forecastComparison = {
+      available: true,
+      left_status: 'available',
+      right_status: 'available',
+      outcomes,
+      left_modal_outcome: lModal.outcome,
+      right_modal_outcome: rModal.outcome,
+      modal_agreement: norm(lModal.outcome) === norm(rModal.outcome),
+      max_abs_delta_pp: Math.max(...absDeltas, 0),
+      mean_abs_delta_pp: Number((absDeltas.reduce((a, b) => a + b, 0) / Math.max(1, absDeltas.length)).toFixed(1)),
+      l1_distance_pp: Number(absDeltas.reduce((a, b) => a + b, 0).toFixed(1)),
+    }
+  }
+
+  const lCites = extractDemoCitations(left)
+  const rCites = extractDemoCitations(right)
+  const rSet = new Set(rCites)
+  const lSet = new Set(lCites)
+  const shared = lCites.filter(c => rSet.has(c))
+  const unionSize = new Set([...lCites, ...rCites]).size
+  const citeJaccard = unionSize > 0 ? Number((shared.length / unionSize).toFixed(3)) : null
+
+  const isBslPair = new Set([leftId, rightId]).has(DEMO_IDS.bslVeniceReportId) && new Set([leftId, rightId]).has(DEMO_IDS.bslMinimaxReportId)
+  const stakeholders = isBslPair
+    ? [
+        {
+          entity: 'Marcus Cole (Cloud Vendor)',
+          left_stance: leftId === DEMO_IDS.bslVeniceReportId ? 'cautious' : 'opposed',
+          right_stance: rightId === DEMO_IDS.bslMinimaxReportId ? 'opposed' : 'cautious',
+          flipped: true,
+          left_excerpt: leftId === DEMO_IDS.bslVeniceReportId
+            ? 'Cloud vendor lead Marcus Cole cautiously supports commercial guardrails if managed-service exclusions are clarified.'
+            : 'Cloud vendor lead Marcus Cole rejects the BSL terms and prepares a competing managed fork.',
+          right_excerpt: rightId === DEMO_IDS.bslMinimaxReportId
+            ? 'Cloud vendor lead Marcus Cole rejects the BSL terms and prepares a competing managed fork.'
+            : 'Cloud vendor lead Marcus Cole cautiously supports commercial guardrails if managed-service exclusions are clarified.',
+        },
+        {
+          entity: 'Elena Vance (Core Maintainer)',
+          left_stance: 'opposed',
+          right_stance: 'opposed',
+          flipped: false,
+          left_excerpt: 'Lead maintainer Elena Vance strongly opposes the BSL 1.1 license change and warns of a community fork.',
+          right_excerpt: 'Lead maintainer Elena Vance opposes the relicensing and launches an open-governance fork.',
+        },
+        {
+          entity: 'Nadia Okafor (Foundation Counsel)',
+          left_stance: 'cautious',
+          right_stance: 'cautious',
+          flipped: false,
+          left_excerpt: 'Foundation counsel Nadia Okafor calls for an Apache 2.0 plugin carve-out.',
+          right_excerpt: 'Foundation counsel Nadia Okafor urges neutral arbitration and a clear carve-out.',
+        },
+      ]
+    : []
+
+  const flippedCount = stakeholders.filter(s => s.flipped).length
+  const agreedCount = stakeholders.length - flippedCount
+  const stanceRatio = stakeholders.length > 0 ? Number((agreedCount / stakeholders.length).toFixed(3)) : null
+
+  const leftSections = (left.outline?.sections || []).map(s => s.title)
+  const rightSections = (right.outline?.sections || []).map(s => s.title)
+
+  const weights = []
+  if (forecastComparison.available) {
+    let fc = Math.max(0, 100 - forecastComparison.max_abs_delta_pp * 2.5)
+    if (!forecastComparison.modal_agreement) fc = Math.max(0, fc - 20)
+    weights.push([fc, 0.4])
+  }
+  if (citeJaccard != null) weights.push([citeJaccard * 100, 0.25])
+  if (stanceRatio != null) weights.push([stanceRatio * 100, 0.2])
+  weights.push([isBslPair ? 52 : 76, 0.15])
+  const wSum = weights.reduce((acc, [, w]) => acc + w, 0) || 1
+  const consensusScore = Math.max(0, Math.min(100, Math.round(weights.reduce((acc, [s, w]) => acc + s * w, 0) / wSum)))
+  const consensusBand = consensusScore >= 75 ? 'high' : consensusScore >= 45 ? 'moderate' : 'divergent'
+
+  const alerts = []
+  if (forecastComparison.available && forecastComparison.modal_agreement === false) {
+    alerts.push({
+      severity: 'warning',
+      code: 'modal_outcome_flip',
+      title: 'Modal forecast outcome flipped',
+      detail: `Left predicts '${forecastComparison.left_modal_outcome}' while right predicts '${forecastComparison.right_modal_outcome}' — outcome is model-sensitive.`,
+    })
+  }
+  if (forecastComparison.available && forecastComparison.max_abs_delta_pp >= 15) {
+    alerts.push({
+      severity: 'warning',
+      code: 'large_probability_divergence',
+      title: `Large forecast divergence (${forecastComparison.max_abs_delta_pp.toFixed(1)} pp)`,
+      detail: 'At least one scenario branch shifted by 15 percentage points or more between models.',
+    })
+  }
+  if (flippedCount > 0) {
+    alerts.push({
+      severity: 'warning',
+      code: 'stakeholder_stance_flip',
+      title: `${flippedCount} stakeholder stance shift(s) detected`,
+      detail: `Different inferred polarity for: ${stakeholders.filter(s => s.flipped).map(s => s.entity).join(', ')}.`,
+    })
+  }
+  if (!sameSimulation) {
+    alerts.push({
+      severity: 'info',
+      code: 'cross_simulation_comparison',
+      title: 'Cross-simulation comparison',
+      detail: 'These reports belong to different demo scenarios; differences reflect both scenario and model changes.',
+    })
+  } else if (sameModel) {
+    alerts.push({
+      severity: 'info',
+      code: 'same_model_comparison',
+      title: `Same-model comparison (${leftMeta.llm_model})`,
+      detail: 'Both reports used the same model; compare the BSL Venice vs. MiniMax showcase pair to inspect cross-model sensitivity.',
+    })
+  }
+
+  return {
+    left: leftMeta,
+    right: rightMeta,
+    scope_match: {
+      same_simulation: sameSimulation,
+      same_graph: left.graph_id === right.graph_id,
+      same_provider: sameProvider,
+      same_model: sameModel,
+    },
+    consensus: {
+      score: consensusScore,
+      band: consensusBand,
+      signals_used: weights.length,
+    },
+    alerts,
+    forecast_comparison: forecastComparison,
+    grounding_comparison: {
+      left_citation_count: lCites.length,
+      right_citation_count: rCites.length,
+      shared_citations: shared,
+      left_only_citations: lCites.filter(c => !rSet.has(c)),
+      right_only_citations: rCites.filter(c => !lSet.has(c)),
+      citation_jaccard: citeJaccard,
+      left_issue_codes: (left.validation_issues || []).map(i => i.code || 'issue'),
+      right_issue_codes: (right.validation_issues || []).map(i => i.code || 'issue'),
+      validation_issue_delta: (right.validation_issues || []).length - (left.validation_issues || []).length,
+      left_quality_score: leftMeta.quality_score,
+      right_quality_score: rightMeta.quality_score,
+      quality_score_delta:
+        leftMeta.quality_score != null && rightMeta.quality_score != null
+          ? Number((rightMeta.quality_score - leftMeta.quality_score).toFixed(1))
+          : null,
+    },
+    stance_comparison: {
+      evaluated_count: stakeholders.length,
+      agreed_count: agreedCount,
+      flipped_count: flippedCount,
+      agreement_ratio: stanceRatio,
+      stakeholders,
+    },
+    section_comparison: {
+      left_sections: leftSections,
+      right_sections: rightSections,
+      shared_sections: leftSections.filter(s => rightSections.includes(s)),
+      left_only_sections: leftSections.filter(s => !rightSections.includes(s)),
+      right_only_sections: rightSections.filter(s => !leftSections.includes(s)),
+      lexical_jaccard: isBslPair ? 0.52 : 0.76,
+      shared_themes: isBslPair
+        ? ['bsl', 'relicensing', 'maintainers', 'fork', 'carve-out', 'enterprise', 'apache']
+        : ['atlas', 'pricing', 'monthly', 'annual', 'harborcli', 'audit'],
+      left_distinct_themes: isBslPair ? ['guardrails', 'migration'] : ['evidence-only'],
+      right_distinct_themes: isBslPair ? ['procurement', 'arbitration'] : ['ensemble'],
+    },
+  }
+}
+
 export function createDemoApiAdapter(initialState = createInitialDemoState()) {
   const state = initialState
+  seedDemoModelDiffReports(state)
   state.arenas ||= [buildDemoArenaRun(state, DEMO_IDS.simulationId, 'red_team_war_room', {}, 1)]
   state.arenaCounter ||= 2
   state.caseOutcomes ||= {}
@@ -1191,6 +1569,41 @@ export function createDemoApiAdapter(initialState = createInitialDemoState()) {
     }
     if (method === 'get' && /^\/api\/simulation\/[^/]+$/.test(pathname)) {
       return Promise.resolve(okResponse(config, clone(state.simulation)))
+    }
+
+    // Cross-Model Diff (offline showcase)
+    if (method === 'get' && pathname === '/api/report/compare-models/candidates') {
+      const orderedIds = [
+        DEMO_IDS.bslVeniceReportId,
+        DEMO_IDS.bslMinimaxReportId,
+        DEMO_IDS.forecastReportId,
+        DEMO_IDS.evidenceReportId,
+        ...Object.keys(state.reports).filter(
+          id =>
+            ![
+              DEMO_IDS.bslVeniceReportId,
+              DEMO_IDS.bslMinimaxReportId,
+              DEMO_IDS.forecastReportId,
+              DEMO_IDS.evidenceReportId,
+            ].includes(id)
+        ),
+      ]
+      const list = orderedIds
+        .map(id => state.reports[id])
+        .filter(Boolean)
+        .filter(r => !params.simulation_id || r.simulation_id === params.simulation_id)
+        .map(summarizeDemoReport)
+      return Promise.resolve(okResponse(config, { reports: list, total: list.length }))
+    }
+
+    if (method === 'get' && pathname === '/api/report/compare-models') {
+      const leftId = String(params.left || '').trim()
+      const rightId = String(params.right || '').trim()
+      if (!leftId || !rightId) return errorResponse(config, 400, 'missing_report_ids')
+      if (leftId === rightId) return errorResponse(config, 400, 'same_report_id')
+      if (!state.reports[leftId]) return errorResponse(config, 404, `report_not_found:${leftId}`)
+      if (!state.reports[rightId]) return errorResponse(config, 404, `report_not_found:${rightId}`)
+      return Promise.resolve(okResponse(config, buildDemoModelDiff(state, leftId, rightId)))
     }
 
     // Report generation & chat

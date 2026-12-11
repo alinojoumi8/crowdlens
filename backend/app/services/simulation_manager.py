@@ -15,10 +15,13 @@ import shutil
 import threading
 from contextlib import contextmanager
 from contextvars import copy_context
-from typing import Dict, Any, List, Optional
+from typing import TYPE_CHECKING, Dict, Any, List, Optional
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import Enum
+
+if TYPE_CHECKING:
+    from ..storage.neo4j_storage import GraphStorage
 
 from ..config import Config
 from .task_execution import OwnershipLost, simulation_write, publication_guard
