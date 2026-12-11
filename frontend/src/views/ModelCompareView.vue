@@ -86,8 +86,8 @@
               <span class="meta-chip" :class="{ 'chip-accent': diff.scope_match.same_simulation }">
                 {{ diff.scope_match.same_simulation ? 'Same Simulation' : 'Cross-Simulation' }}
               </span>
-              <span class="meta-chip" :class="{ 'chip-accent': !diff.scope_match.same_model }">
-                {{ diff.scope_match.same_model ? 'Same Model Rerun' : 'Cross-Model Comparison' }}
+              <span class="meta-chip" :class="{ 'chip-accent': isVerifiedCrossModel }">
+                {{ modelComparisonLabel }}
               </span>
               <span class="meta-chip">
                 {{ diff.consensus.signals_used }} Signals Compared
@@ -413,6 +413,22 @@ const diff = ref(null)
 
 const canCompare = computed(() => Boolean(leftId.value && rightId.value && leftId.value !== rightId.value))
 
+const hasRecordedModels = computed(() => {
+  if (!diff.value) return false
+  const lModel = diff.value.left?.llm_model
+  const rModel = diff.value.right?.llm_model
+  return Boolean(lModel && lModel !== 'unrecorded' && rModel && rModel !== 'unrecorded')
+})
+
+const isVerifiedCrossModel = computed(
+  () => hasRecordedModels.value && !diff.value?.scope_match?.same_model
+)
+
+const modelComparisonLabel = computed(() => {
+  if (!hasRecordedModels.value) return 'Run Comparison (Model Unrecorded)'
+  return diff.value?.scope_match?.same_model ? 'Same Model Rerun' : 'Cross-Model Comparison'
+})
+
 const formatModelBadge = (side) => {
   const provider = side?.llm_provider && side.llm_provider !== 'unrecorded' ? side.llm_provider : ''
   const model = side?.llm_model && side.llm_model !== 'unrecorded' ? side.llm_model : ''
@@ -422,11 +438,22 @@ const formatModelBadge = (side) => {
   return 'Model unrecorded'
 }
 
+const truncateLabel = (text, maxLen = 38) => {
+  const clean = String(text || '').trim()
+  if (clean.length <= maxLen) return clean
+  const slice = clean.slice(0, maxLen)
+  const lastSpace = slice.lastIndexOf(' ')
+  return `${(lastSpace >= 16 ? slice.slice(0, lastSpace) : slice).trimEnd()}…`
+}
+
 const formatCandidateOption = (item) => {
-  const title = (item.title || item.report_id || '').slice(0, 48)
-  const modelPart = formatModelBadge(item)
-  const scorePart = item.quality_score != null ? ` · Q${item.quality_score}` : ''
-  return `${title} [${modelPart}${scorePart}] (${item.report_id})`
+  const title = truncateLabel(item.title || item.report_id || '', 38)
+  const badge = formatModelBadge(item)
+  const parts = []
+  if (badge !== 'Model unrecorded') parts.push(badge)
+  if (item.quality_score != null) parts.push(`Q${item.quality_score}`)
+  const suffix = parts.length ? ` [${parts.join(' · ')}]` : ''
+  return `${title}${suffix} (${item.report_id})`
 }
 
 const formatBand = (band) => {

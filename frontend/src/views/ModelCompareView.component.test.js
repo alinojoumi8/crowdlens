@@ -200,4 +200,42 @@ describe('ModelCompareView', () => {
     expect(wrapper.text()).toContain('Evidence-Only / No Probabilities')
     expect(wrapper.text()).toContain('omitted')
   })
+
+  it('labels legacy reports honestly as Run Comparison when model metadata is unrecorded and truncates dropdown titles cleanly', async () => {
+    mocks.getModelDiffCandidates.mockResolvedValue({
+      success: true,
+      data: {
+        total: 2,
+        reports: [
+          { report_id: 'r_old_1', simulation_id: 's1', title: 'Relicensing to BSL 1.1 in a Simulated 30-Day Stress Test', llm_provider: 'unrecorded', llm_model: 'unrecorded', quality_score: 100 },
+          { report_id: 'r_old_2', simulation_id: 's1', title: 'Future Prediction Report', llm_provider: 'unrecorded', llm_model: 'unrecorded', quality_score: 100 },
+        ],
+      },
+    })
+    mocks.compareModels.mockResolvedValue({
+      success: true,
+      data: {
+        left: { report_id: 'r_old_1', simulation_id: 's1', title: 'Relicensing to BSL 1.1 in a Simulated 30-Day Stress Test', llm_provider: 'unrecorded', llm_model: 'unrecorded', report_mode: 'prediction', report_depth: 'fast', quality_score: 100, elapsed_seconds: 26.3, section_count: 5, word_count: 3520, validation_issue_count: 0 },
+        right: { report_id: 'r_old_2', simulation_id: 's1', title: 'Future Prediction Report', llm_provider: 'unrecorded', llm_model: 'unrecorded', report_mode: 'prediction', report_depth: 'fast', quality_score: 100, elapsed_seconds: 39.8, section_count: 3, word_count: 3020, validation_issue_count: 0 },
+        scope_match: { same_simulation: true, same_graph: true, same_provider: false, same_model: false },
+        consensus: { score: 70, band: 'moderate', signals_used: 4 },
+        alerts: [],
+        forecast_comparison: { available: false, outcomes: [] },
+        stance_comparison: { evaluated_count: 0, agreed_count: 0, flipped_count: 0, stakeholders: [] },
+        grounding_comparison: { left_citation_count: 0, right_citation_count: 0, shared_citations: [], left_only_citations: [], right_only_citations: [], citation_jaccard: null },
+        section_comparison: { lexical_jaccard: 0.34, shared_themes: [], left_sections: [], right_sections: [] },
+      },
+    })
+
+    const router = buildRouter()
+    await router.isReady()
+    const wrapper = mount(ModelCompareView, { global: { plugins: [router] } })
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('Run Comparison (Model Unrecorded)')
+    expect(wrapper.text()).not.toContain('Cross-Model Comparison')
+    const firstOptionText = wrapper.findAll('select')[0].findAll('option')[1].text()
+    expect(firstOptionText).toContain('… [Q100] (r_old_1)')
+    expect(firstOptionText).not.toContain('Model unrecorded')
+  })
 })
