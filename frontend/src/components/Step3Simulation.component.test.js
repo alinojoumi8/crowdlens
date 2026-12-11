@@ -516,3 +516,34 @@ it('honors explicitly disabled economySettings even when simulation_config.json 
   }))
 })
 
+it('uses single-platform timeline layout and hides inactive platform counter for single-platform runs', async () => {
+  getSimulationConfig.mockResolvedValue({
+    success: true,
+    data: { prediction_settings: { platform: 'twitter', memory_mode: 'practical' } }
+  })
+  getRunStatus.mockResolvedValueOnce({ success: true, data: { runner_status: 'completed' } })
+  getRunStatusDetail.mockResolvedValueOnce({
+    success: true,
+    data: {
+      all_actions: [{
+        id: 'act_single_1',
+        platform: 'twitter',
+        round_num: 1,
+        agent_id: 0,
+        agent_name: 'Maintainer',
+        action_type: 'CREATE_POST',
+        origin: 'model_action',
+        action_args: { content: 'Single-platform post' },
+        timestamp: '2026-12-10T17:05:00Z'
+      }]
+    }
+  })
+
+  wrapper = mount(Step3Simulation, { props: { simulationId: 'sim_single_plat' } })
+  await flushPromises()
+
+  expect(wrapper.get('.timeline-feed').classes()).toContain('single-platform')
+  expect(wrapper.find('.breakdown-item.twitter').exists()).toBe(true)
+  expect(wrapper.find('.breakdown-item.reddit').exists()).toBe(false)
+})
+

@@ -213,3 +213,48 @@ it('shows stateless persona mode badge and disables individual chat and survey o
   expect(wrapper.get('.agent-pill').attributes('disabled')).toBeDefined()
   expect(wrapper.get('.chat-input').attributes('disabled')).toBeUndefined()
 })
+
+it('preserves Report Agent chat labels and history when opening the participant dropdown before selecting an agent', async () => {
+  getSimulationProfilesRealtime.mockResolvedValue({
+    success: true,
+    data: { profiles: [{ username: 'adam_retter_773', profession: 'Maintainer' }] }
+  })
+  getEnvStatus.mockResolvedValueOnce({
+    success: true,
+    data: { env_alive: true, interview_available: true, interview_mode: 'live' }
+  })
+  chatWithReport.mockResolvedValueOnce({
+    success: true,
+    data: { response: 'Maintainer fork risk is highest.', tool_calls: [], sources: [] }
+  })
+
+  wrapper = mount(Step5Interaction, {
+    props: { reportId: 'report_chat_switch', simulationId: 'sim_chat_switch' },
+    global: { stubs: { SafeMarkdown: { props: ['content'], template: '<span>{{ content }}</span>' } } },
+  })
+  await flushPromises()
+
+  await wrapper.get('.chat-input').setValue('What is the highest risk?')
+  await wrapper.get('.send-btn').trigger('click')
+  await flushPromises()
+
+  expect(wrapper.text()).toContain('Report Agent')
+  expect(wrapper.text()).toContain('What is the highest risk?')
+
+  // Opening the agent dropdown must NOT prematurely switch chatTarget or relabel Report Agent bubbles
+  await wrapper.get('.agent-pill').trigger('click')
+  await flushPromises()
+  expect(wrapper.text()).toContain('Report Agent')
+  expect(wrapper.find('.dropdown-menu').exists()).toBe(true)
+
+  // Selecting an agent saves Report Agent history and opens a clean thread for that agent
+  await wrapper.get('.dropdown-item').trigger('click')
+  await flushPromises()
+  expect(wrapper.text()).not.toContain('What is the highest risk?')
+
+  // Returning to Report Agent restores the cached conversation
+  await wrapper.findAll('.tab-pill').find(b => b.text().includes('Chat with Report Agent')).trigger('click')
+  await flushPromises()
+  expect(wrapper.text()).toContain('What is the highest risk?')
+  expect(wrapper.text()).toContain('Report Agent')
+})

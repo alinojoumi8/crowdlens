@@ -976,6 +976,8 @@ onUnmounted(() => {
   position: relative;
   width: 100%;
   height: 100%;
+  display: flex;
+  flex-direction: column;
   background-color: #FAFAFA;
   background-image: radial-gradient(#D0D0D0 1.5px, transparent 1.5px);
   background-size: 24px 24px;
@@ -983,17 +985,15 @@ onUnmounted(() => {
 }
 
 .panel-header {
-  position: absolute;
-  top: 0;
-  left: 0;
-  right: 0;
-  padding: 16px 20px;
+  position: relative;
+  flex-shrink: 0;
+  padding: 12px 20px;
   z-index: 10;
   display: flex;
   justify-content: space-between;
   align-items: center;
-  background: linear-gradient(to bottom, rgba(255,255,255,0.95), rgba(255,255,255,0));
-  pointer-events: none;
+  background: rgba(255, 255, 255, 0.96);
+  border-bottom: 1px solid #EAEAEA;
 }
 
 .panel-title {
@@ -1044,8 +1044,10 @@ onUnmounted(() => {
 @keyframes spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
 
 .graph-container {
+  position: relative;
+  flex: 1;
+  min-height: 0;
   width: 100%;
-  height: 100%;
 }
 
 .graph-view, .graph-svg {
@@ -1187,10 +1189,10 @@ input:checked + .slider:before {
 /* Detail Panel - Right Side */
 .detail-panel {
   position: absolute;
-  top: 60px;
+  top: 14px;
   right: 20px;
   width: 320px;
-  max-height: calc(100% - 100px);
+  max-height: calc(100% - 40px);
   background: #FFF;
   border: 1px solid #EAEAEA;
   border-radius: 10px;
@@ -1204,8 +1206,8 @@ input:checked + .slider:before {
 }
 
 .detail-panel.below-forensic-banner {
-  top: 114px;
-  max-height: calc(100% - 144px);
+  top: 72px;
+  max-height: calc(100% - 96px);
 }
 
 .detail-panel-header {
@@ -1586,7 +1588,7 @@ input:checked + .slider:before {
 
 .forensic-focus-banner {
   position: absolute;
-  top: 56px;
+  top: 12px;
   left: 16px;
   right: 16px;
   z-index: 12;

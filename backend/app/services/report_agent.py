@@ -3005,7 +3005,7 @@ class ReportAgent:
                     section_index=section_num,
                     full_content=full_section_content.strip(),
                 )
-            logger.info(f"Sectionsaved: {report_id}/section_{section_num:02d}.md")
+            logger.info(f"Section saved: {report_id}/section_{section_num:02d}.md")
 
             with state_lock:
                 completed_indices.add(section_num)
@@ -3198,7 +3198,7 @@ class ReportAgent:
             )
             ReportManager.save_report(report)
             
-            logger.info(f"outlinesavedtofile: {report_id}/outline.json")
+            logger.info(f"Outline saved to file: {report_id}/outline.json")
             
             # Phase 2: Generate sections (parallel single-shot when eligible, sequential otherwise)
             report.status = ReportStatus.GENERATING
@@ -3289,7 +3289,7 @@ class ReportAgent:
                             full_content=full_section_content.strip()
                         )
 
-                    logger.info(f"Sectionsaved: {report_id}/section_{section_num:02d}.md")
+                    logger.info(f"Section saved: {report_id}/section_{section_num:02d}.md")
                     
                     # Update progress
                     ReportManager.update_progress(
@@ -3366,7 +3366,7 @@ class ReportAgent:
             return report
             
         except Exception as e:
-            logger.error(f"reportgeneratefailed: {str(e)}")
+            logger.error(f"Report generation failed: {str(e)}")
             report.status = ReportStatus.FAILED
             report.error = str(e)
             report.timing = timing.fail(str(e))
@@ -3379,7 +3379,7 @@ class ReportAgent:
             try:
                 ReportManager.save_report(report)
                 ReportManager.update_progress(
-                    report_id, "failed", -1, f"reportgeneratefailed: {str(e)}",
+                    report_id, "failed", -1, f"Report generation failed: {str(e)}",
                     completed_sections=completed_section_titles,
                     current_section=failed_section_title,
                     failed_section_index=failed_section_index,
@@ -3810,7 +3810,7 @@ class ReportAgent:
                 "sources": [informationsource]
             }
         """
-        logger.info(f"Report Agentchat: {message[:50]}...")
+        logger.info(f"Report Agent chat: {message[:50]}...")
         
         chat_history = chat_history or []
         
@@ -3921,6 +3921,14 @@ class ReportAgent:
             if clean_response and not malformed and not any(i.get('blocking') for i in issues):
                 return {'response': clean_response, 'tool_calls': tool_calls_made,
                         'sources': [tc.get('parameters', tc.get('params', {})).get('query', '') for tc in tool_calls_made]}
+            blocking = [i for i in issues if i.get('blocking')]
+            logger.warning(
+                'Report chat rejected response (attempt=%s, empty=%s, malformed=%s, blocking=%s)',
+                recovery_attempts + 1,
+                not bool(clean_response),
+                malformed,
+                [(i.get('code'), i.get('quote') or i.get('document_id') or i.get('message')) for i in blocking],
+            )
             if recovery_attempts:
                 raise EmptyLLMResponseError('The model did not return a usable grounded answer. Please retry the question.')
             recovery_attempts += 1
@@ -4217,7 +4225,7 @@ class ReportManager:
         
         write_text(cls._get_outline_path(report_id), json.dumps(outline.to_dict(), ensure_ascii=False, indent=2))
         
-        logger.info(f"outlinesaved: {report_id}")
+        logger.info(f"Outline saved: {report_id}")
     
     @classmethod
     @report_write
@@ -4254,7 +4262,7 @@ class ReportManager:
         file_path = cls._get_section_path(report_id, section_index)
         write_text(file_path, md_content)
 
-        logger.info(f"Sectionsaved: {report_id}/{file_suffix}")
+        logger.info(f"Section saved: {report_id}/{file_suffix}")
         return file_path
     
     @classmethod
@@ -4475,7 +4483,7 @@ class ReportManager:
         full_path = cls._get_report_markdown_path(report_id)
         write_text(full_path, md_content)
         
-        logger.info(f"completereporthasassemble: {report_id}")
+        logger.info(f"Complete report assembled: {report_id}")
         return md_content
     
     @classmethod
@@ -4626,7 +4634,7 @@ class ReportManager:
         if report.markdown_content:
             write_text(cls._get_report_markdown_path(report.report_id), report.markdown_content)
         
-        logger.info(f"reportsaved: {report.report_id}")
+        logger.info(f"Report saved: {report.report_id}")
 
     @classmethod
     def validate_report_output(cls, report: Report) -> List[Dict[str, Any]]:

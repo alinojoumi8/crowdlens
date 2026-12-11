@@ -419,3 +419,23 @@ it('keeps Step 2 non-blocking when estimateWorkflowRuntime rejects and cancels p
   await flushPromises()
   expect(estimateWorkflowRuntime).not.toHaveBeenCalled()
 })
+
+it('displays human-friendly Quick preset label instead of raw quick_legal_read in summary chips', async () => {
+  getSimulation.mockResolvedValue({
+    success: true,
+    data: {
+      status: 'ready',
+      forecast_mode: 'general',
+      forecast_horizon: '30 days',
+      ensemble_runs: 1,
+      prediction_settings: { preset: 'quick_legal_read', report_mode: 'prediction' }
+    }
+  })
+  getPrepareStatus.mockResolvedValue({ success: true, data: { status: 'completed', already_prepared: true } })
+
+  wrapper = mount(Step2EnvSetup, { props: { simulationId: 'sim_quick_label', systemLogs: [] } })
+  await flushPromises()
+
+  expect(wrapper.text()).toContain('Quick')
+  expect(wrapper.text()).not.toContain('quick_legal_read')
+})

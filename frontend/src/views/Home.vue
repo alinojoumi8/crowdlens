@@ -304,8 +304,15 @@ const loading = ref(false)
 const workflowId = ref(null)
 const inputFingerprint = ref('')
 let inputGeneration = 0
+const truncateAtWordBoundary = (text, maxLength = 500) => {
+  if (!text || text.length <= maxLength) return text
+  const cut = text.slice(0, maxLength - 1)
+  const lastSpace = cut.lastIndexOf(' ')
+  const clean = (lastSpace > Math.floor(maxLength * 0.6) ? cut.slice(0, lastSpace) : cut).replace(/[.,;:!?\s]+$/, '')
+  return `${clean}…`
+}
 const authorizationInput = computed(() => formData.value.simulationRequirement.trim() && (files.value.length || parsedUrls.value.length)
-  ? `${[...files.value.map(f => `${f.name} (${f.size} bytes)`), ...parsedUrls.value].join(', ')}; ${formData.value.simulationRequirement.trim()}`.slice(0, 500) : '')
+  ? truncateAtWordBoundary(`${[...files.value.map(f => `${f.name} (${f.size} bytes)`), ...parsedUrls.value].join(', ')}; ${formData.value.simulationRequirement.trim()}`, 500) : '')
 const error = ref('')
 const isDragOver = ref(false)
 const fileInput = ref(null)
