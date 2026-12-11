@@ -122,6 +122,9 @@
                 <button type="button" class="source-picker" @click="openDemoStep('/case/' + DEMO_IDS.caseId + '/compare')">
                   Compare Case Versions (v1 vs v2)
                 </button>
+                <button type="button" class="source-picker" @click="openDemoStep('/compare-models')">
+                  Try Cross-Model Diff (Venice vs. MiniMax)
+                </button>
               </div>
               <p :style="{ marginTop: '16px', fontSize: '0.82rem', color: '#555', lineHeight: '1.5' }">
                 Uploading your own documents and running live simulations requires a local install with Ollama or your own API key. All edits in this demo (such as saving a human claim review or accepting a revision) stay in your browser session only.
