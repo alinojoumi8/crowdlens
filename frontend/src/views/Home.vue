@@ -7,6 +7,9 @@
         <a href="/cases" class="cases-link" :style="s.githubLink" style="cursor: pointer;" @click.prevent="router.push('/cases')">
           Cases
         </a>
+        <a href="/compare-models" class="cases-link" :style="s.githubLink" style="cursor: pointer;" @click.prevent="router.push('/compare-models')">
+          Model Diff
+        </a>
         <a href="https://github.com/alinojoumi8/crowdlens" target="_blank" rel="noopener noreferrer" class="github-link" :style="s.githubLink">
           Source on GitHub <span>↗</span>
         </a>

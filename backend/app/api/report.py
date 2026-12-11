@@ -17,6 +17,7 @@ from . import report_bp
 from ..config import Config
 from ..services.task_execution import TaskBusy
 from ..services.report_agent import ReportAgent, ReportManager, ReportStatus, normalize_report_mode, normalize_report_depth
+from ..services.model_diff_service import compare_reports, list_comparable_reports
 from ..services.forecasting import (
     infer_report_mode_from_forecast,
     is_qualitative_only_requirement,
@@ -464,6 +465,40 @@ def list_reports():
     except Exception as e:
         logger.error(f"Failed to list reports: {str(e)}")
         return jsonify({"success": False, "error": str(e), "traceback": traceback.format_exc()}), 500
+
+
+@report_bp.route('/compare-models/candidates', methods=['GET'])
+def list_model_diff_candidates():
+    try:
+        simulation_id = request.args.get('simulation_id') or None
+        limit = request.args.get('limit', 100, type=int) or 100
+        reports = list_comparable_reports(simulation_id=simulation_id, limit=max(1, min(limit, 200)))
+        return jsonify({"success": True, "data": {"reports": reports, "total": len(reports)}})
+    except Exception as e:
+        logger.error(f"Failed to list comparable reports: {str(e)}")
+        return jsonify({"success": False, "error": str(e)}), 500
+
+
+@report_bp.route('/compare-models', methods=['GET'])
+def compare_models_endpoint():
+    left_id = (request.args.get('left') or '').strip()
+    right_id = (request.args.get('right') or '').strip()
+    try:
+        diff = compare_reports(left_id, right_id)
+        return jsonify({"success": True, "data": diff})
+    except ValueError as e:
+        code = str(e)
+        message = (
+            "Select two different reports to compare."
+            if code == "same_report_id"
+            else "Both 'left' and 'right' report IDs are required."
+        )
+        return jsonify({"success": False, "error": message, "code": code}), 400
+    except FileNotFoundError as e:
+        return jsonify({"success": False, "error": str(e)}), 404
+    except Exception as e:
+        logger.error(f"Failed to compare reports: {str(e)}")
+        return jsonify({"success": False, "error": str(e)}), 500
 
 
 @report_bp.route('/<report_id>/download', methods=['GET'])

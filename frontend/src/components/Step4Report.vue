@@ -28,6 +28,13 @@
                  :download="`${reportId}-web-brief.html`">
                 Export Interactive Web Brief (.html)
               </a>
+              <button
+                type="button"
+                class="report-download report-compare-models"
+                @click="router.push({ name: 'ModelCompare', query: { left: reportId } })"
+              >
+                Compare Models
+              </button>
             </div>
             <nav v-if="reportRevision.parent_report_id" class="revision-navigation" aria-label="Report revision history">
               <strong>Saved revision · Needs review</strong>

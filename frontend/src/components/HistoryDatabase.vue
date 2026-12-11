@@ -268,6 +268,14 @@
               >
                 Domain Arenas
               </button>
+              <button
+                v-if="selectedProject.report_id"
+                type="button"
+                class="modal-branch-btn"
+                @click="goToModelCompare"
+              >
+                Model Diff
+              </button>
               <a
                 v-if="selectedProject.project_id"
                 class="modal-bundle-export"
@@ -615,6 +623,12 @@ const goToBranchCompare = () => {
 const goToArenas = () => {
   if (!selectedProject.value?.simulation_id) return
   router.push({ name: 'SimulationArena', params: { simulationId: selectedProject.value.simulation_id } })
+  closeModal()
+}
+
+const goToModelCompare = () => {
+  if (!selectedProject.value?.report_id) return
+  router.push({ name: 'ModelCompare', query: { left: selectedProject.value.report_id } })
   closeModal()
 }
 

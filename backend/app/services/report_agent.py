@@ -531,6 +531,8 @@ class Report:
     source_grounding: Dict[str, Any] = field(default_factory=dict)
     revision: Dict[str, Any] = field(default_factory=dict)
     evidence_only: bool = False
+    llm_provider: str = ""
+    llm_model: str = ""
     
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -555,6 +557,8 @@ class Report:
             "source_grounding": self.source_grounding,
             "revision": self.revision,
             **({"evidence_only": True} if self.evidence_only else {}),
+            **({"llm_provider": self.llm_provider} if self.llm_provider else {}),
+            **({"llm_model": self.llm_model} if self.llm_model else {}),
         }
 
 
@@ -1177,6 +1181,30 @@ class ReportAgent:
         self.console_logger: Optional[ReportConsoleLogger] = None
 
         logger.info(f"ReportAgent initialization complete: graph_id={graph_id}, simulation_id={simulation_id}")
+
+    def _resolve_llm_identity(self) -> tuple:
+        """Return (provider, model) recorded for report provenance and cross-model comparison."""
+        llm = getattr(self, "llm", None)
+        model = str(getattr(llm, "model", "") or Config.resolve_model_for_task("report") or "").strip()
+        base_url = str(getattr(llm, "base_url", "") or Config.LLM_BASE_URL or "").strip().lower()
+        provider = ""
+        if "venice.ai" in base_url:
+            provider = "venice"
+        elif "openrouter.ai" in base_url:
+            provider = "openrouter"
+        elif "api.openai.com" in base_url:
+            provider = "openai"
+        elif "anthropic.com" in base_url:
+            provider = "anthropic"
+        elif "minimax" in base_url:
+            provider = "minimax"
+        elif "generativelanguage.googleapis.com" in base_url:
+            provider = "gemini"
+        elif "localhost" in base_url or "127.0.0.1" in base_url or ":11434" in base_url:
+            provider = "ollama"
+        else:
+            provider = str(Config.LLM_DEFAULT_PROVIDER or "").strip().lower()
+        return provider, model
 
     def _resolve_source_scope(self, report=None) -> Dict[str, Optional[str]]:
         config = self.simulation_config if isinstance(self.simulation_config, dict) else {}
@@ -3112,6 +3140,7 @@ class ReportAgent:
             report_id = f"report_{uuid.uuid4().hex[:12]}"
         start_time = datetime.now()
         
+        llm_provider, llm_model = self._resolve_llm_identity()
         report = Report(
             report_id=report_id,
             simulation_id=self.simulation_id,
@@ -3121,6 +3150,8 @@ class ReportAgent:
             report_mode=self.report_mode,
             report_depth=self.report_depth,
             evidence_only=getattr(self, "evidence_only", False),
+            llm_provider=llm_provider,
+            llm_model=llm_model,
             created_at=datetime.now().isoformat()
         )
         timing = PhaseTimer("report_generation", metadata={
@@ -5001,6 +5032,8 @@ class ReportManager:
             source_grounding=data.get('source_grounding', {}),
             revision=data.get('revision', {}),
             evidence_only=data.get('evidence_only') is True,
+            llm_provider=str(data.get('llm_provider') or ''),
+            llm_model=str(data.get('llm_model') or ''),
         )
     
     @classmethod

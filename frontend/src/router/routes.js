@@ -25,6 +25,11 @@ export const routes = [
     component: () => import('../views/BranchCompareView.vue'),
   },
   {
+    path: '/compare-models',
+    name: 'ModelCompare',
+    component: () => import('../views/ModelCompareView.vue'),
+  },
+  {
     path: '/simulation/:simulationId',
     name: 'Simulation',
     component: () => import('../views/SimulationView.vue'),

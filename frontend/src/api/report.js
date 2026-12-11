@@ -95,3 +95,20 @@ export const getWebBriefExportUrl = (reportId, format = 'html') => {
   const base = resolveApiBaseUrl(import.meta.env)
   return `${base}/api/report/${encodeURIComponent(reportId)}/export/web-brief${format === 'json' ? '?format=json' : ''}`
 }
+
+/**
+ * List completed reports eligible for Cross-Model Diff comparison
+ * @param {Object} params - { simulation_id?, limit? }
+ */
+export const getModelDiffCandidates = (params = {}) => {
+  return service.get('/api/report/compare-models/candidates', { params })
+}
+
+/**
+ * Compare two generated reports (Cross-Model Diff)
+ * @param {string} left - Left report ID
+ * @param {string} right - Right report ID
+ */
+export const compareModels = (left, right) => {
+  return service.get('/api/report/compare-models', { params: { left, right } })
+}
