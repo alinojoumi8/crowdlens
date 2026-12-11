@@ -383,7 +383,7 @@ class FastTwitterSimRunner:
 
     def _get_llm(self) -> LLMClient:
         if self.llm_client is None:
-            self.llm_client = LLMClient()
+            self.llm_client = LLMClient(task='simulation')
         return self.llm_client
 
     def _log_line(self, message: str) -> None:

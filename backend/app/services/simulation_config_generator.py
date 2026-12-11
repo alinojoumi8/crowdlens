@@ -281,7 +281,7 @@ class SimulationConfigGenerator:
     ):
         self.api_key = api_key or Config.LLM_API_KEY
         self.base_url = base_url or Config.LLM_BASE_URL
-        self.model_name = model_name or Config.LLM_MODEL_NAME
+        self.model_name = model_name or Config.resolve_model_for_task('simulation')
 
         from ..config import LOCAL_OPEN_PROVIDERS, normalize_provider_name
 
@@ -291,7 +291,8 @@ class SimulationConfigGenerator:
         self.client = LLMClient(
             api_key=self.api_key,
             base_url=self.base_url,
-            model=self.model_name,
+            model=model_name,
+            task='simulation',
         )
     
     def generate_config(

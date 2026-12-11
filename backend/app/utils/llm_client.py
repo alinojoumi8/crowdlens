@@ -174,13 +174,25 @@ class LLMClient:
         timeout: float = 300.0,
         *,
         fallback: bool = True,
+        task: Optional[str] = None,
     ):
         self.fallback = fallback
+        self.task = task
         self._backup_client = None
         self._thread_state = threading.local()
         self.api_key = api_key or Config.LLM_API_KEY
         self.base_url = base_url or Config.LLM_BASE_URL
-        self.model = model or Config.LLM_MODEL_NAME
+        if model:
+            self.model = model
+        elif task:
+            routed = Config.resolve_model_for_task(task)
+            if routed != Config.LLM_MODEL_NAME:
+                from ..services.workflow_execution import current_scope, scope_authorizes
+                if current_scope() and not scope_authorizes(routed, self.base_url):
+                    routed = Config.LLM_MODEL_NAME
+            self.model = routed
+        else:
+            self.model = Config.LLM_MODEL_NAME
         self.timeout = timeout
 
         normalized_provider = normalize_provider_name(Config.LLM_DEFAULT_PROVIDER)

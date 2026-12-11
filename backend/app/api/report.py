@@ -595,6 +595,7 @@ def chat_with_report_agent():
             report_mode=existing_report.report_mode if existing_report else "prediction",
             report_depth=existing_report.report_depth if existing_report else 'standard',
             evidence_only=existing_report.evidence_only if existing_report else False,
+            llm_task='chat',
         )
 
         result = agent.chat(message=message, chat_history=chat_history, report=existing_report)

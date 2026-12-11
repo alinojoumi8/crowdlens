@@ -167,7 +167,7 @@ class OntologyGenerator:
     SMALL_DOC_CHAR_THRESHOLD = 4500
 
     def __init__(self, llm_client: Optional[LLMClient] = None):
-        self.llm_client = llm_client or LLMClient()
+        self.llm_client = llm_client or LLMClient(task='ontology')
 
     def generate(
         self,

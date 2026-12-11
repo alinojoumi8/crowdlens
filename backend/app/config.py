@@ -80,6 +80,22 @@ class Config:
     )
     LLM_MODEL_NAME = os.environ.get('LLM_MODEL_NAME', 'qwen2.5:32b')
 
+    # Optional per-task model routing (empty falls back to LLM_MODEL_NAME on the same provider/endpoint)
+    LLM_MODEL_ONTOLOGY = os.environ.get('LLM_MODEL_ONTOLOGY', '')
+    LLM_MODEL_GRAPH = os.environ.get('LLM_MODEL_GRAPH', '')
+    LLM_MODEL_PROFILES = os.environ.get('LLM_MODEL_PROFILES', '')
+    LLM_MODEL_SIMULATION = os.environ.get('LLM_MODEL_SIMULATION', '')
+    LLM_MODEL_REPORT = os.environ.get('LLM_MODEL_REPORT', '')
+    LLM_MODEL_CHAT = os.environ.get('LLM_MODEL_CHAT', '')
+
+    # Hybrid retrieval tuning, graph-aware reranking, and temporal edge decay
+    RETRIEVAL_RERANK_ENABLED = os.environ.get('RETRIEVAL_RERANK_ENABLED', 'True').lower() == 'true'
+    RETRIEVAL_VECTOR_WEIGHT = float(os.environ.get('RETRIEVAL_VECTOR_WEIGHT', '0.60'))
+    RETRIEVAL_KEYWORD_WEIGHT = float(os.environ.get('RETRIEVAL_KEYWORD_WEIGHT', '0.40'))
+    RETRIEVAL_GRAPH_WEIGHT = float(os.environ.get('RETRIEVAL_GRAPH_WEIGHT', '0.18'))
+    RETRIEVAL_TEMPORAL_DECAY_DAYS = float(os.environ.get('RETRIEVAL_TEMPORAL_DECAY_DAYS', '180'))
+    RETRIEVAL_EXPIRED_PENALTY = float(os.environ.get('RETRIEVAL_EXPIRED_PENALTY', '0.55'))
+
     # Optional TypeSafe decision services; text generation stays with the LLM.
     TYPESAFE_API_KEY = os.environ.get('TYPESAFE_API_KEY', '')
     TYPESAFE_MODEL = os.environ.get('TYPESAFE_MODEL', 'jev-1.13.0')
@@ -183,6 +199,35 @@ class Config:
     REPORT_AGENT_MAX_REFLECTION_ROUNDS = int(os.environ.get('REPORT_AGENT_MAX_REFLECTION_ROUNDS', '2'))
     REPORT_AGENT_TEMPERATURE = float(os.environ.get('REPORT_AGENT_TEMPERATURE', '0.5'))
     REPORT_AGENT_INTERVIEW_TIMEOUT = float(os.environ.get('REPORT_AGENT_INTERVIEW_TIMEOUT', '240'))
+
+    @classmethod
+    def resolve_model_for_task(cls, task: str | None) -> str:
+        """Resolve configured model for a pipeline stage, falling back to LLM_MODEL_NAME."""
+        key = (task or '').strip().lower()
+        task_attr = {
+            'ontology': 'LLM_MODEL_ONTOLOGY',
+            'graph': 'LLM_MODEL_GRAPH',
+            'ner': 'LLM_MODEL_GRAPH',
+            'profiles': 'LLM_MODEL_PROFILES',
+            'simulation': 'LLM_MODEL_SIMULATION',
+            'report': 'LLM_MODEL_REPORT',
+            'chat': 'LLM_MODEL_CHAT',
+        }.get(key)
+        if task_attr:
+            override = (getattr(cls, task_attr, '') or '').strip()
+            if override:
+                return override
+        return cls.LLM_MODEL_NAME
+
+    @classmethod
+    def task_model_routes(cls) -> dict[str, str]:
+        """Return explicitly overridden task-to-model routes differing from LLM_MODEL_NAME."""
+        routes: dict[str, str] = {}
+        for task_name in ('ontology', 'graph', 'profiles', 'simulation', 'report', 'chat'):
+            resolved = cls.resolve_model_for_task(task_name)
+            if resolved and resolved != cls.LLM_MODEL_NAME:
+                routes[task_name] = resolved
+        return routes
 
     @classmethod
     def validate(cls):

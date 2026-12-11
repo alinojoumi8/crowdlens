@@ -139,15 +139,19 @@ def install_workflow_controls(app):
                     shared = dict(managed=True, admission_open=False, reason=exc.reason)
                     blocker = exc.reason
         fallback = configured_fallback()
+        task_models = Config.task_model_routes()
         llm_configured = bool(
             (identity['base_url'] or '').strip()
             and (identity['model'] or '').strip()
             and ((Config.LLM_API_KEY or '').strip() or _is_keyless_local_llm(identity['provider'], identity['base_url']))
         )
-        return jsonify(success=True, data=dict(provider=identity['provider'], model=identity['model'],
+        cfg_data = dict(provider=identity['provider'], model=identity['model'],
             fallback=fallback and dict(provider=fallback['provider'], model=fallback['model']),
             controls_available=ledger is not None, configured=llm_configured,
-            embeddings=Config.EMBEDDING_PROVIDER, authorization_blocker=blocker, quotas=shared))
+            embeddings=Config.EMBEDDING_PROVIDER, authorization_blocker=blocker, quotas=shared)
+        if task_models:
+            cfg_data['task_models'] = task_models
+        return jsonify(success=True, data=cfg_data)
 
     @bp.route('/estimate', methods=['POST'])
     def estimate():
@@ -277,12 +281,13 @@ def install_workflow_controls(app):
                     raise ValueError('invalid_resource')
                 if not exists:
                     raise ValueError('resource_not_found')
+            task_models = Config.task_model_routes() or None
             record = ledger.authorize(**identity, request_key=data.get('request_key'),
                 input_description=data.get('input_description'), max_requests=data.get('max_requests'),
                 max_seconds=data.get('max_seconds'), confirmed=data.get('confirmed'),
                 input_fingerprint=data.get('input_fingerprint'), resources=resources,
                 consumed_requests=data.get('consumed_requests', 0), spend=data.get('spend'),
-                fallback=configured_fallback())
+                fallback=configured_fallback(), task_models=task_models)
             return jsonify(success=True, data=ledger.status(record['workflow_id'])), 201
         except ValueError as exc:
             return jsonify(success=False, error=str(exc)), 400

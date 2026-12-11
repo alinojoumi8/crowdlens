@@ -177,7 +177,20 @@ def resolve_oasis_llm_config(
     if not boost_selected:
         explicit_api_key = os.environ.get("LLM_API_KEY", "")
         explicit_base_url = os.environ.get("LLM_BASE_URL", "")
-        model = os.environ.get("LLM_MODEL_NAME", "") or config.get("llm_model", "gpt-4o-mini")
+        model = (
+            os.environ.get("LLM_MODEL_SIMULATION", "").strip()
+            or os.environ.get("LLM_MODEL_NAME", "")
+            or config.get("llm_model", "gpt-4o-mini")
+        )
+        scope = current_scope()
+        if (
+            os.environ.get("LLM_MODEL_SIMULATION", "").strip()
+            and os.environ.get("LLM_MODEL_NAME", "").strip()
+            and scope
+            and scope.workflow_id
+            and not scope.ledger.authorizes(scope.workflow_id, model, explicit_base_url or os.environ.get("VENICE_BASE_URL") or os.environ.get("OPENAI_API_BASE_URL") or config.get("llm_base_url", ""))
+        ):
+            model = os.environ.get("LLM_MODEL_NAME", "")
         provider = os.environ.get("LLM_DEFAULT_PROVIDER", "")
         transport = os.environ.get("LLM_TRANSPORT", "")
         prelim_base = (

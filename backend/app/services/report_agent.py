@@ -1096,6 +1096,7 @@ class ReportAgent:
         report_depth: str = "standard",
         evidence_only: Optional[bool] = None,
         legal_authorities=None,
+        llm_task: str = "report",
     ):
         """
         Initialize Report Agent
@@ -1149,7 +1150,7 @@ class ReportAgent:
             self.MAX_TOOL_CALLS_PER_SECTION = max(self.MAX_TOOL_CALLS_PER_SECTION, 8)
             self.MAX_REFLECTION_ROUNDS = max(self.MAX_REFLECTION_ROUNDS, 3)
 
-        self.llm = llm_client or LLMClient()
+        self.llm = llm_client or LLMClient(task=llm_task or 'report')
         if graph_tools is None:
             raise ValueError(
                 "graph_tools (GraphToolsService) is required. "

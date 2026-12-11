@@ -232,7 +232,8 @@ class OasisProfileGenerator:
     ):
         self.api_key = api_key or Config.LLM_API_KEY
         self.base_url = base_url or Config.LLM_BASE_URL
-        self.model_name = model_name or Config.LLM_MODEL_NAME
+        self._explicit_model_name = model_name
+        self.model_name = model_name or Config.resolve_model_for_task('profiles')
 
         # Template-only profiles do not need an LLM connection or credentials.
         self.client = None
@@ -544,7 +545,7 @@ class OasisProfileGenerator:
             if not self.api_key and normalize_provider_name(Config.LLM_DEFAULT_PROVIDER) not in LOCAL_OPEN_PROVIDERS:
                 raise ValueError("LLM_API_KEY not configured")
             self.client = LLMClient(
-                api_key=self.api_key, base_url=self.base_url, model=self.model_name
+                api_key=self.api_key, base_url=self.base_url, model=self._explicit_model_name, task='profiles'
             )
 
         is_individual = self._is_individual_entity(entity_type)
@@ -1067,7 +1068,7 @@ Important:
             if not self.api_key and normalize_provider_name(Config.LLM_DEFAULT_PROVIDER) not in LOCAL_OPEN_PROVIDERS:
                 raise ValueError("LLM_API_KEY not configured")
             self.client = LLMClient(
-                api_key=self.api_key, base_url=self.base_url, model=self.model_name
+                api_key=self.api_key, base_url=self.base_url, model=self._explicit_model_name, task='profiles'
             )
 
         compact_entities = []
