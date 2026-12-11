@@ -33,6 +33,10 @@ jobs:
         run: python -m pip install uv==0.9.26
       - name: Install backend dependencies
         run: uv sync --frozen --dev
+      - name: Lint and static-check backend
+        run: |
+          uv run ruff check app scripts tests
+          uv run python ../scripts/check_static.py
       - name: Run backend tests
         run: uv run pytest -q
 
@@ -51,6 +55,10 @@ jobs:
         run: npm ci && npm audit --audit-level=moderate
       - name: Install frontend dependencies
         run: npm ci --prefix frontend
+      - name: Lint and typecheck frontend
+        run: |
+          npm run lint --prefix frontend
+          npm run typecheck --prefix frontend
       - name: Run frontend tests
         run: npm test --prefix frontend
       - name: Build frontend

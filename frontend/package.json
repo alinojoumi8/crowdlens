@@ -9,6 +9,8 @@
     "build:demo": "VITE_DEMO_MODE=true vite build --outDir dist-demo",
     "preview": "vite preview",
     "preview:demo": "vite preview --outDir dist-demo",
+    "lint": "node scripts/check-frontend.mjs --lint",
+    "typecheck": "node scripts/check-frontend.mjs --typecheck",
     "test": "npm run test:unit && npm run test:components",
     "test:unit": "node --test src/api/*.test.js src/router/*.test.js src/utils/*.test.js tests/*.test.js",
     "test:components": "vitest run"
