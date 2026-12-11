@@ -8,6 +8,7 @@ from .quota_io import open
 from ..services.workspace import owned, require, register, visible, maintenance, child_environment
 
 import os
+import re
 import sys
 import json
 import time
@@ -1798,7 +1799,8 @@ class SimulationRunner:
         agents = cls._diagnostics_by_agent(actions)
         rounds = cls._diagnostics_by_round(actions)
         platforms = cls._diagnostics_by_platform(actions)
-        topics = cls._diagnostics_by_topic(actions)
+        is_legal_mode = cls._is_legal_simulation(simulation_id)
+        topics = cls._diagnostics_by_topic(actions, legal_mode=is_legal_mode)
         off_track_agents = [
             agent for agent in agents
             if agent["off_topic_rate"] >= 0.5
@@ -1928,21 +1930,60 @@ class SimulationRunner:
         }
 
     @classmethod
-    def _diagnostics_by_topic(cls, actions: List[AgentAction]) -> Dict[str, Dict[str, Any]]:
-        topics = {
-            "evidence": {"evidence", "affidavit", "exhibit", "proof", "record"},
-            "procedure": {"motion", "hearing", "appeal", "deadline", "order", "court"},
-            "settlement": {"settlement", "offer", "without prejudice", "resolve"},
-            "damages": {"damages", "loss", "quantum", "remedy"},
-            "credibility": {"credibility", "inconsistent", "contradiction", "witness"},
+    def _is_legal_simulation(cls, simulation_id: str) -> bool:
+        """Return True for litigation/legal simulations or legacy runs without simulation_config.json."""
+        try:
+            sim_dir = os.path.join(cls.RUN_STATE_DIR, simulation_id)
+            cfg_path = os.path.join(sim_dir, "simulation_config.json")
+            if os.path.exists(cfg_path):
+                with open(cfg_path, "r", encoding="utf-8") as f:
+                    cfg = json.load(f)
+                forecast_mode = str(cfg.get("forecast_mode") or "").strip().lower()
+                report_mode = str(cfg.get("report_mode") or "").strip().lower()
+                if forecast_mode == "litigation" or report_mode in {
+                    "legal_case", "litigation_case", "motion_only", "settlement_risk", "evidence_gap"
+                }:
+                    return True
+                if forecast_mode or report_mode:
+                    return False
+        except (OSError, ValueError, TypeError):
+            pass
+        return True
+
+    @classmethod
+    def _diagnostics_by_topic(
+        cls,
+        actions: List[AgentAction],
+        *,
+        legal_mode: bool = True,
+    ) -> Dict[str, Dict[str, Any]]:
+        if legal_mode:
+            topics = {
+                "evidence": {"evidence", "affidavit", "exhibit", "proof", "record"},
+                "procedure": {"motion", "hearing", "appeal", "deadline", "order", "court"},
+                "settlement": {"settlement", "offer", "without prejudice", "resolve"},
+                "damages": {"damages", "loss", "quantum", "remedy"},
+                "credibility": {"credibility", "inconsistent", "contradiction", "witness"},
+            }
+        else:
+            topics = {
+                "adoption": {"adopt", "adoption", "migrate", "migration", "switch", "switching"},
+                "risk": {"risk", "backlash", "fork", "forks", "churn", "trust", "compliance"},
+                "pricing": {"price", "pricing", "cost", "costs", "revenue", "budget", "fee", "fees"},
+                "governance": {"license", "licensing", "policy", "grant", "terms", "governance", "transparency"},
+                "competition": {"competitor", "competitors", "alternative", "alternatives", "hyperscaler", "hyperscalers", "rival", "rivals", "market"},
+            }
+        compiled = {
+            topic: [re.compile(rf"\b{re.escape(term)}\b", re.IGNORECASE) for term in terms]
+            for topic, terms in topics.items()
         }
         result: Dict[str, Dict[str, Any]] = {}
         for action in actions:
             if not action.success:
                 continue
-            content = cls._action_content(action).lower()
-            for topic, terms in topics.items():
-                if any(term in content for term in terms):
+            content = cls._action_content(action)
+            for topic, patterns in compiled.items():
+                if any(pattern.search(content) for pattern in patterns):
                     row = result.setdefault(topic, {
                         "actions_count": 0,
                         "agents": set(),

@@ -216,12 +216,12 @@
         <div class="timeline-stats">
           <span class="total-count">TOTAL EVENTS: <span class="mono">{{ allActions.length }}</span></span>
           <span class="platform-breakdown">
-            <span class="breakdown-item twitter">
+            <span v-if="selectedPlatforms.includes('twitter')" class="breakdown-item twitter">
               <svg class="mini-icon" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"></circle><line x1="2" y1="12" x2="22" y2="12"></line><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"></path></svg>
               <span class="mono">{{ twitterActionsCount }}</span>
             </span>
-            <span class="breakdown-divider">/</span>
-            <span class="breakdown-item reddit">
+            <span v-if="selectedPlatforms.length > 1" class="breakdown-divider">/</span>
+            <span v-if="selectedPlatforms.includes('reddit')" class="breakdown-item reddit">
               <svg class="mini-icon" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"></path></svg>
               <span class="mono">{{ redditActionsCount }}</span>
             </span>
@@ -230,7 +230,7 @@
       </div>
       
       <!-- Timeline Feed -->
-      <div class="timeline-feed">
+      <div class="timeline-feed" :class="{ 'single-platform': selectedPlatforms.length === 1 }">
         <div class="timeline-axis"></div>
         
         <TransitionGroup name="timeline-item">
@@ -1989,6 +1989,26 @@ onUnmounted(() => {
 .timeline-item.reddit .timeline-card {
   margin-right: auto;
   margin-left: 32px; /* Gap from axis */
+}
+
+/* Single-platform mode: collapse 2-column split into full-width left-anchored feed */
+.timeline-feed.single-platform .timeline-axis {
+  left: 16px;
+}
+.timeline-feed.single-platform .timeline-marker {
+  left: 16px;
+}
+.timeline-feed.single-platform .timeline-item.twitter,
+.timeline-feed.single-platform .timeline-item.reddit {
+  justify-content: flex-start;
+  padding-left: 40px;
+  padding-right: 0;
+}
+.timeline-feed.single-platform .timeline-item.twitter .timeline-card,
+.timeline-feed.single-platform .timeline-item.reddit .timeline-card {
+  width: 100%;
+  margin-left: 0;
+  margin-right: 0;
 }
 
 /* Card Content Styles */

@@ -568,10 +568,6 @@ const selectSurveyTab = () => {
 const toggleAgentDropdown = () => {
   if (replyPending() || interviewsUnavailable.value || profiles.value.length === 0) return
   showAgentDropdown.value = !showAgentDropdown.value
-  if (showAgentDropdown.value) {
-    activeTab.value = 'chat'
-    chatTarget.value = 'agent'
-  }
 }
 
 const selectAgent = (agent, idx) => {
@@ -579,6 +575,7 @@ const selectAgent = (agent, idx) => {
   // Save current chat history
   saveChatHistory()
 
+  activeTab.value = 'chat'
   selectedAgent.value = agent
   selectedAgentIndex.value = idx
   chatTarget.value = 'agent'

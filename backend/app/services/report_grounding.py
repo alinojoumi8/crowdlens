@@ -189,6 +189,14 @@ def provenance_issues(content, grounding, forecast, report=None):
                 'message': 'Document citation is not an admitted original document ID.', 'document_id': identifier})
     actions = (grounding.get('simulation_activity') or {}).get('actions') or []
     normalize = lambda value: re.sub(r'\s+', ' ', value).strip()
+    def _model_action_texts(action_args):
+        if not isinstance(action_args, dict):
+            return []
+        return [
+            normalize(action_args[key])
+            for key in ('content', 'quote_content', 'comment', 'reply_content', 'text')
+            if isinstance(action_args.get(key), str) and action_args.get(key).strip()
+        ]
     paragraph_cursor = 0
     for paragraph in re.split(r'\n\s*\n', content):
         paragraph_start = content.find(paragraph, paragraph_cursor)
@@ -226,8 +234,9 @@ def provenance_issues(content, grounding, forecast, report=None):
                     for card in summary_sources
                 )
             trace = any(row.get('origin') == 'model_action'
-                        and text in normalize((row.get('action_args') or {}).get('content', ''))
-                        and f"[{row.get('reference', '')}]" in paragraph for row in actions)
+                        and f"[{row.get('reference', '')}]" in paragraph
+                        and any(text in candidate for candidate in _model_action_texts(row.get('action_args')))
+                        for row in actions)
             if not original and not trace:
                 issues.append({'code': 'unverified_quotation', 'blocking': True,
                     'message': 'Quotation is not an exact referenced original-source span or recorded model response.',
