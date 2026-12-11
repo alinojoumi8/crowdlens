@@ -225,3 +225,72 @@ def test_compare_evidence_only_and_api_endpoints(tmp_path, monkeypatch):
     assert payload["grounding_comparison"]["citation_jaccard"] == 1.0
     assert payload["consensus"]["score"] >= 75
     assert payload["consensus"]["band"] == "high"
+
+
+def test_twitter_only_csv_stakeholders_and_observed_model_identity(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from app.services.report_agent import ReportAgent
+
+    monkeypatch.setattr(Config, "UPLOAD_FOLDER", str(tmp_path))
+    reports_dir = tmp_path / "reports"
+    reports_dir.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(ReportManager, "REPORTS_DIR", str(reports_dir))
+
+    # Twitter-only simulation with ONLY twitter_profiles.csv (no reddit_profiles.json)
+    sim_dir = tmp_path / "simulations" / "sim_tw_only"
+    sim_dir.mkdir(parents=True, exist_ok=True)
+    (sim_dir / "twitter_profiles.csv").write_text(
+        "user_id,name,username,user_char,description\n"
+        "0,Sora Takahashi,sora_dev,OSS maintainer,Core contributor\n",
+        encoding="utf-8",
+    )
+
+    left = Report(
+        report_id="report_tw_1",
+        simulation_id="sim_tw_only",
+        graph_id="graph_tw",
+        simulation_requirement="Test Twitter CSV stakeholder loading",
+        status=ReportStatus.COMPLETED,
+        markdown_content="Sora Takahashi supports the Apache 2.0 plugin carve-out [doc_tw_1].",
+        created_at="2026-12-11T06:00:00",
+    )
+    right = Report(
+        report_id="report_tw_2",
+        simulation_id="sim_tw_only",
+        graph_id="graph_tw",
+        simulation_requirement="Test Twitter CSV stakeholder loading",
+        status=ReportStatus.COMPLETED,
+        markdown_content="Sora Takahashi rejects the relicensing terms and threatens a fork [doc_tw_1].",
+        created_at="2026-12-11T06:05:00",
+    )
+    _write_report(reports_dir, left)
+    _write_report(reports_dir, right)
+
+    diff = compare_reports("report_tw_1", "report_tw_2")
+    assert diff["stance_comparison"]["evaluated_count"] == 1
+    assert diff["stance_comparison"]["flipped_count"] == 1
+    assert diff["stance_comparison"]["stakeholders"][0]["entity"] == "Sora Takahashi"
+    assert diff["stance_comparison"]["stakeholders"][0]["left_stance"] == "supportive"
+    assert diff["stance_comparison"]["stakeholders"][0]["right_stance"] == "opposed"
+
+    # Observed model identity reconciles backup failover and mixed-model runs
+    agent = ReportAgent.__new__(ReportAgent)
+    agent.llm = SimpleNamespace(
+        base_url="https://api.venice.ai/api/v1",
+        model="deepseek-v4-1-flash-1017-uncensored",
+        observed_models=lambda: [("https://api.openai.com/v1", "gpt-5-mini")],
+    )
+    assert agent._resolve_llm_identity(prefer_observed=True) == ("openai", "gpt-5-mini")
+
+    agent.llm = SimpleNamespace(
+        base_url="https://api.venice.ai/api/v1",
+        model="deepseek-v4-1-flash-1017-uncensored",
+        observed_models=lambda: [
+            ("https://api.venice.ai/api/v1", "deepseek-v4-1-flash-1017-uncensored"),
+            ("https://api.openai.com/v1", "gpt-5-mini"),
+        ],
+    )
+    assert agent._resolve_llm_identity(prefer_observed=True) == (
+        "mixed",
+        "deepseek-v4-1-flash-1017-uncensored + gpt-5-mini",
+    )

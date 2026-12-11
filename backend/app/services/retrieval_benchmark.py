@@ -58,7 +58,7 @@ def _build_fixed_cases(reference_time: datetime) -> List[Dict[str, Any]]:
                     "created_at": old_ts,
                     "valid_at": old_ts,
                     "expired_at": expired_ts,
-                    "_score": 1.00,
+                    "score": 1.00,
                 },
                 {
                     "uuid": "edge_pricing_current",
@@ -69,7 +69,7 @@ def _build_fixed_cases(reference_time: datetime) -> List[Dict[str, Any]]:
                     "created_at": recent_ts,
                     "valid_at": recent_ts,
                     "expired_at": None,
-                    "_score": 0.94,
+                    "score": 0.94,
                 },
                 {
                     "uuid": "edge_pricing_noise",
@@ -80,7 +80,7 @@ def _build_fixed_cases(reference_time: datetime) -> List[Dict[str, Any]]:
                     "created_at": old_ts,
                     "valid_at": old_ts,
                     "expired_at": None,
-                    "_score": 0.80,
+                    "score": 0.80,
                 },
             ],
         },
@@ -100,7 +100,7 @@ def _build_fixed_cases(reference_time: datetime) -> List[Dict[str, Any]]:
                     "created_at": recent_ts,
                     "valid_at": recent_ts,
                     "expired_at": None,
-                    "_score": 1.00,
+                    "score": 1.00,
                 },
                 {
                     "uuid": "edge_bsl_maintainers",
@@ -142,7 +142,7 @@ def _build_fixed_cases(reference_time: datetime) -> List[Dict[str, Any]]:
                     "created_at": old_ts,
                     "valid_at": old_ts,
                     "expired_at": None,
-                    "_score": 1.00,
+                    "score": 1.00,
                 },
                 {
                     "uuid": "edge_buyer_recent",
@@ -195,7 +195,11 @@ def run_retrieval_benchmark(
     rows: List[Dict[str, Any]] = []
 
     for case in cases:
-        baseline_ranked = sorted(case["candidates"], key=lambda x: x["_score"], reverse=True)
+        baseline_ranked = sorted(
+            case["candidates"],
+            key=lambda x: x["score"] if x.get("score") is not None else x.get("_score", 0.0),
+            reverse=True,
+        )
         reranked = rerank_edges(
             case["query"],
             case["candidates"],

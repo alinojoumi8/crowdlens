@@ -14,6 +14,7 @@ Surfaces:
 
 from __future__ import annotations
 
+import csv
 import json
 import os
 import re
@@ -260,12 +261,19 @@ def _compare_forecasts(left: Report, right: Report) -> Dict[str, Any]:
 
 
 def _load_simulation_stakeholder_names(simulation_id: str) -> List[str]:
-    """Load stakeholder entity names from simulation profile files if available."""
+    """Load stakeholder entity names from Reddit JSON and Twitter CSV/JSON profile files."""
     if not simulation_id:
         return []
     sim_dir = os.path.join(Config.UPLOAD_FOLDER, "simulations", simulation_id)
     names: List[str] = []
     seen: Set[str] = set()
+
+    def _add_name(raw: Any) -> None:
+        name = str(raw or "").strip()
+        if len(name) >= 3 and name.lower() not in seen:
+            seen.add(name.lower())
+            names.append(name)
+
     for fname in ("reddit_profiles.json", "twitter_profiles.json"):
         path = os.path.join(sim_dir, fname)
         if not os.path.isfile(path):
@@ -279,12 +287,19 @@ def _load_simulation_stakeholder_names(simulation_id: str) -> List[str]:
         for item in profiles:
             if not isinstance(item, dict):
                 continue
-            name = str(item.get("name") or item.get("username") or item.get("realname") or "").strip()
-            if len(name) >= 3 and name.lower() not in seen:
-                seen.add(name.lower())
-                names.append(name)
-        if names:
-            break
+            _add_name(item.get("name") or item.get("username") or item.get("realname"))
+
+    twitter_csv = os.path.join(sim_dir, "twitter_profiles.csv")
+    if os.path.isfile(twitter_csv):
+        try:
+            with open(twitter_csv, "r", encoding="utf-8", newline="") as f:
+                for row in csv.DictReader(f):
+                    if not isinstance(row, dict):
+                        continue
+                    _add_name(row.get("name") or row.get("username") or row.get("realname"))
+        except (OSError, csv.Error):
+            pass
+
     return names[:16]
 
 

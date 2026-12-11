@@ -155,7 +155,10 @@ def rerank_edges(
         else float(expired_penalty)
     )
 
-    raw_scores = [float(e.get("_score", 0.0) or 0.0) for e in candidates]
+    raw_scores = [
+        float(e["score"]) if e.get("score") is not None else float(e.get("_score") or 0.0)
+        for e in candidates
+    ]
     max_raw = max(raw_scores) if raw_scores else 0.0
     query_tokens = _tokenize(query)
     max_deg = max(entity_degrees.values()) if entity_degrees else 1
@@ -176,13 +179,16 @@ def rerank_edges(
             expired_penalty=exp_pen,
         )
         combined = ((1.0 - g_weight) * base_norm + g_weight * g_boost) * t_factor
-        edge["_score"] = round(combined, 6)
+        final_score = round(combined, 6)
+        edge["score"] = final_score
+        if "_score" in edge:
+            edge["_score"] = final_score
         edge["_rerank_details"] = {
             "base_score": round(base_norm, 6),
             "graph_boost": g_boost,
             "temporal_factor": t_factor,
-            "final_score": round(combined, 6),
+            "final_score": final_score,
         }
 
-    candidates.sort(key=lambda item: item["_score"], reverse=True)
+    candidates.sort(key=lambda item: item["score"], reverse=True)
     return candidates[:limit] if limit is not None else candidates
