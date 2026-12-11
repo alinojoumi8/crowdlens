@@ -167,9 +167,18 @@ def test_venice_fallback_and_oasis_adapter(monkeypatch):
     assert fb["extra_body"]["venice_parameters"]["include_venice_system_prompt"] is False
     assert fb["extra_body"]["venice_parameters"]["disable_thinking"] is True
 
-    # 2. OASIS adapter resolution using VENICE_API_KEY + default base URL
-    for var in ("LLM_API_KEY", "OPENAI_API_KEY", "LLM_BASE_URL", "OPENAI_API_BASE_URL", "LLM_TRANSPORT"):
+    # LLM_FALLBACK_REASONING=on explicitly overrides disable_thinking=False so merge enables reasoning
+    monkeypatch.setenv("VENICE_DISABLE_THINKING", "true")
+    monkeypatch.setenv("LLM_FALLBACK_REASONING", "on")
+    fb_on = fallback_settings()
+    assert fb_on is not None
+    assert fb_on["extra_body"]["venice_parameters"]["disable_thinking"] is False
+
+    # 2. OASIS adapter prefers VENICE_API_KEY/VENICE_BASE_URL over unrelated OPENAI_* fallback vars
+    for var in ("LLM_API_KEY", "LLM_BASE_URL", "LLM_TRANSPORT"):
         monkeypatch.delenv(var, raising=False)
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-unrelated-openai")
+    monkeypatch.setenv("OPENAI_API_BASE_URL", "https://api.openai.com/v1")
     monkeypatch.setenv("LLM_DEFAULT_PROVIDER", "venice")
     monkeypatch.setenv("VENICE_API_KEY", "vk-oasis")
     monkeypatch.setenv("LLM_MODEL_NAME", "deepseek-v4-1-flash-1017-uncensored")
@@ -180,6 +189,10 @@ def test_venice_fallback_and_oasis_adapter(monkeypatch):
     assert cfg.api_key == "vk-oasis"
     assert cfg.base_url == "https://api.venice.ai/api/v1"
     assert cfg.model == "deepseek-v4-1-flash-1017-uncensored"
+
+    # Explicit LLM_API_KEY still takes precedence over VENICE_API_KEY
+    monkeypatch.setenv("LLM_API_KEY", "vk-explicit")
+    assert resolve_oasis_llm_config({}).api_key == "vk-explicit"
 
     # 3. CountedOpenAIModel injects venice_parameters cleanly
     model = CountedOpenAIModel(

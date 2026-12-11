@@ -47,6 +47,8 @@ def fallback_settings():
             not fallback_reasoning and os.environ.get('VENICE_DISABLE_THINKING', 'true').lower() == 'true'
         ):
             venice_params['disable_thinking'] = True
+        elif fallback_reasoning in {'on', 'true', '1', 'low', 'medium', 'high', 'max'}:
+            venice_params['disable_thinking'] = False
         extra_body['venice_parameters'] = venice_params
     return dict(provider=provider, api_key=api_key, base_url=base_url, model=model, extra_body=extra_body)
 
