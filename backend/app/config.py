@@ -22,11 +22,14 @@ def _csv_list(value: str) -> list[str]:
 
 
 LOCAL_OPEN_PROVIDERS = {'ollama', 'vllm', 'llamacpp'}
+VENICE_DEFAULT_BASE_URL = 'https://api.venice.ai/api/v1'
 _PROVIDER_ALIASES = {
     'llama.cpp': 'llamacpp',
     'llama-cpp': 'llamacpp',
     'llama_cpp': 'llamacpp',
     'llama-server': 'llamacpp',
+    'venice-ai': 'venice',
+    'venice.ai': 'venice',
 }
 
 
@@ -63,8 +66,18 @@ class Config:
 
     # LLM configuration (unified OpenAI format)
     LLM_DEFAULT_PROVIDER = os.environ.get('LLM_DEFAULT_PROVIDER', 'ollama')
-    LLM_API_KEY = os.environ.get('LLM_API_KEY')
-    LLM_BASE_URL = os.environ.get('LLM_BASE_URL', 'http://localhost:11434/v1')
+    VENICE_API_KEY = os.environ.get('VENICE_API_KEY', '')
+    VENICE_BASE_URL = os.environ.get('VENICE_BASE_URL', VENICE_DEFAULT_BASE_URL)
+    VENICE_INCLUDE_SYSTEM_PROMPT = os.environ.get('VENICE_INCLUDE_SYSTEM_PROMPT', 'false').lower() == 'true'
+    VENICE_DISABLE_THINKING = os.environ.get('VENICE_DISABLE_THINKING', 'true').lower() == 'true'
+    LLM_API_KEY = (
+        os.environ.get('LLM_API_KEY')
+        or (VENICE_API_KEY if normalize_provider_name(LLM_DEFAULT_PROVIDER) == 'venice' else None)
+    )
+    LLM_BASE_URL = (
+        os.environ.get('LLM_BASE_URL')
+        or (VENICE_BASE_URL if normalize_provider_name(LLM_DEFAULT_PROVIDER) == 'venice' else 'http://localhost:11434/v1')
+    )
     LLM_MODEL_NAME = os.environ.get('LLM_MODEL_NAME', 'qwen2.5:32b')
 
     # Optional TypeSafe decision services; text generation stays with the LLM.

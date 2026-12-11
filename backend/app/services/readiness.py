@@ -212,7 +212,7 @@ def _model_metadata(provider, base_url, model, api_key, *, purpose=None):
         return outcome('unconfigured', 'The configured endpoint URL is invalid.')
     if parsed.scheme not in {'http', 'https'} or not parsed.hostname or parsed.username or parsed.password or parsed.query or parsed.fragment:
         return outcome('unconfigured', 'Use an HTTP(S) endpoint without embedded credentials, query or fragment.')
-    if provider not in {'ollama', 'openai', 'minimax', 'gemini', 'vllm', 'llamacpp'}:
+    if provider not in {'ollama', 'openai', 'minimax', 'gemini', 'vllm', 'llamacpp', 'venice'}:
         return outcome('unverified', 'This provider has no supported non-generation metadata check.')
     base_url = base_url.rstrip('/')
     if provider == 'ollama':

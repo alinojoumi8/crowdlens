@@ -192,6 +192,8 @@ CrowdLens works out of the box with local OpenAI-compatible servers without sett
 - **vLLM:** `LLM_DEFAULT_PROVIDER=vllm`, `LLM_BASE_URL=http://localhost:8000/v1` (probes `/v1/models`).
 - **llama.cpp (`llama-server`):** `LLM_DEFAULT_PROVIDER=llamacpp` (or `llama.cpp`), `LLM_BASE_URL=http://localhost:8080/v1` (probes `/v1/models`).
 
+Hosted OpenAI-compatible and Anthropic-compatible providers are also supported, including **Venice AI** (`LLM_DEFAULT_PROVIDER=venice`, `VENICE_API_KEY`, `VENICE_BASE_URL=https://api.venice.ai/api/v1`, with `/v1/models` readiness probing and automatic `venice_parameters` control).
+
 Once reachable, the Readiness panel lists detected models and allows switching the active in-process model to any installed local model without modifying `.env` or triggering hidden downloads.
 
 ### Zero-setup CLI, MCP server & static demo (no Docker or local LLM required)

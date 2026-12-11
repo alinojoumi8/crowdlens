@@ -27,7 +27,7 @@ from openai.types.chat.chat_completion import Choice
 from openai.types.chat.chat_completion_chunk import ChatCompletionChunk
 from openai import AsyncStream, Stream
 from pydantic import BaseModel
-from app.config import LOCAL_OPEN_PROVIDERS, normalize_provider_name
+from app.config import LOCAL_OPEN_PROVIDERS, VENICE_DEFAULT_BASE_URL, normalize_provider_name
 from app.services.workflow_execution import current_scope, transport_attempt, WorkflowHalt
 from app.utils.model_limits import anthropic_output_settings
 from app.utils.llm_text import clean_model_text
@@ -96,8 +96,14 @@ def _is_ollama_url(base_url: Optional[str]) -> bool:
     return "11434" in lower or "ollama" in lower
 
 
+def _is_venice_url(base_url: Optional[str]) -> bool:
+    return "api.venice.ai" in (base_url or "").lower()
+
+
 def _infer_provider(base_url: str, model: str) -> str:
     value = f"{base_url} {model}".lower()
+    if "venice.ai" in value or "venice" in value:
+        return "venice"
     if "minimax" in value:
         return "minimax"
     if "kimi" in value or "moonshot" in value:
@@ -169,19 +175,27 @@ def resolve_oasis_llm_config(
             boost_selected = True
 
     if not boost_selected:
-        api_key = os.environ.get("LLM_API_KEY") or os.environ.get(
-            "OPENAI_API_KEY", ""
-        )
-        base_url = (
-            os.environ.get("LLM_BASE_URL")
-            or os.environ.get("OPENAI_API_BASE_URL")
-            or config.get("llm_base_url", "")
-        )
+        explicit_api_key = os.environ.get("LLM_API_KEY", "")
+        explicit_base_url = os.environ.get("LLM_BASE_URL", "")
         model = os.environ.get("LLM_MODEL_NAME", "") or config.get("llm_model", "gpt-4o-mini")
         provider = os.environ.get("LLM_DEFAULT_PROVIDER", "")
         transport = os.environ.get("LLM_TRANSPORT", "")
-        raw_base = _normalise_base_url(base_url)
+        prelim_base = (
+            explicit_base_url
+            or os.environ.get("OPENAI_API_BASE_URL")
+            or config.get("llm_base_url", "")
+        )
+        raw_base = _normalise_base_url(prelim_base)
         provider = normalize_provider_name(provider or _infer_provider(raw_base, model))
+        if provider == "venice":
+            api_key = explicit_api_key or os.environ.get("VENICE_API_KEY") or os.environ.get("OPENAI_API_KEY", "")
+            raw_base = _normalise_base_url(
+                explicit_base_url
+                or os.environ.get("VENICE_BASE_URL")
+                or VENICE_DEFAULT_BASE_URL
+            )
+        else:
+            api_key = explicit_api_key or os.environ.get("OPENAI_API_KEY", "")
         transport = (transport or _infer_transport(provider, raw_base)).lower()
         base_url = _normalise_base_url(raw_base, transport=transport)
 
@@ -665,6 +679,16 @@ class CountedOpenAIModel(AnthropicMessagesModel):
                 options = dict(existing_options)
                 options.setdefault("num_ctx", num_ctx)
                 body["options"] = options
+        if _is_venice_url(self._url):
+            existing_vp = body.get("venice_parameters") if isinstance(body.get("venice_parameters"), dict) else {}
+            vp = {
+                "include_venice_system_prompt": os.environ.get("VENICE_INCLUDE_SYSTEM_PROMPT", "false").lower() == "true",
+                "strip_thinking_response": True,
+            }
+            if os.environ.get("VENICE_DISABLE_THINKING", "true").lower() == "true":
+                vp["disable_thinking"] = True
+            vp.update(existing_vp)
+            body["venice_parameters"] = vp
         if tools:
             body['tools'] = tools
         if response_format:

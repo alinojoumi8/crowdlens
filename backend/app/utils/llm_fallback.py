@@ -29,13 +29,27 @@ def fallback_settings():
     model = os.environ.get('LLM_FALLBACK_MODEL_NAME', '').strip()
     if not (api_key and base_url and model):
         return None
-    provider = os.environ.get('LLM_FALLBACK_PROVIDER', '').strip() or 'openrouter'
+    from ..config import normalize_provider_name
+    provider = normalize_provider_name(os.environ.get('LLM_FALLBACK_PROVIDER', '').strip() or 'openrouter')
     # Some OpenRouter reasoning models spend the whole token budget on hidden
     # thinking and return no text. LLM_FALLBACK_REASONING=off turns thinking off;
     # it is opt-in because other models require reasoning and reject the field.
     extra_body = {}
     if provider == 'openrouter' and os.environ.get('LLM_FALLBACK_REASONING', '').strip().lower() == 'off':
         extra_body['reasoning'] = {'enabled': False}
+    elif provider == 'venice' or 'api.venice.ai' in base_url.lower():
+        venice_params = {
+            'include_venice_system_prompt': os.environ.get('VENICE_INCLUDE_SYSTEM_PROMPT', 'false').lower() == 'true',
+            'strip_thinking_response': True,
+        }
+        fallback_reasoning = os.environ.get('LLM_FALLBACK_REASONING', '').strip().lower()
+        if fallback_reasoning == 'off' or (
+            not fallback_reasoning and os.environ.get('VENICE_DISABLE_THINKING', 'true').lower() == 'true'
+        ):
+            venice_params['disable_thinking'] = True
+        elif fallback_reasoning in {'on', 'true', '1', 'low', 'medium', 'high', 'max'}:
+            venice_params['disable_thinking'] = False
+        extra_body['venice_parameters'] = venice_params
     return dict(provider=provider, api_key=api_key, base_url=base_url, model=model, extra_body=extra_body)
 
 
