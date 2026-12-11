@@ -98,3 +98,38 @@ def test_diagnostics_by_topic_uses_word_boundaries_and_mode_specific_topics():
     legal_topics = SimulationRunner._diagnostics_by_topic(legal_actions, legal_mode=True)
     assert "settlement" in legal_topics
     assert "procedure" in legal_topics
+
+
+def test_get_run_diagnostics_reads_simulation_config_for_general_mode(tmp_path, monkeypatch):
+    import json
+    from pathlib import Path
+
+    monkeypatch.setattr(SimulationRunner, "RUN_STATE_DIR", str(tmp_path))
+    sim_dir = Path(tmp_path) / "sim_general"
+    twitter_dir = sim_dir / "twitter"
+    twitter_dir.mkdir(parents=True)
+    (sim_dir / "simulation_config.json").write_text(
+        json.dumps({"forecast_mode": "general", "report_mode": "prediction"}),
+        encoding="utf-8",
+    )
+    (twitter_dir / "actions.jsonl").write_text(
+        json.dumps(
+            {
+                "round": 1,
+                "timestamp": "2026-12-10T17:00:00",
+                "agent_id": 0,
+                "agent_name": "Maintainer",
+                "action_type": "CREATE_POST",
+                "action_args": {
+                    "content": "Hyperscalers offering managed forks raise license governance and fork risk."
+                },
+                "success": True,
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    diagnostics = SimulationRunner.get_run_diagnostics("sim_general")
+    assert "settlement" not in diagnostics["topics"]
+    assert set(diagnostics["topics"].keys()) >= {"risk", "governance", "competition"}

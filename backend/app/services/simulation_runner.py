@@ -1933,7 +1933,7 @@ class SimulationRunner:
     def _is_legal_simulation(cls, simulation_id: str) -> bool:
         """Return True for litigation/legal simulations or legacy runs without simulation_config.json."""
         try:
-            sim_dir = cls.get_simulation_dir(simulation_id)
+            sim_dir = os.path.join(cls.RUN_STATE_DIR, simulation_id)
             cfg_path = os.path.join(sim_dir, "simulation_config.json")
             if os.path.exists(cfg_path):
                 with open(cfg_path, "r", encoding="utf-8") as f:
@@ -1946,7 +1946,7 @@ class SimulationRunner:
                     return True
                 if forecast_mode or report_mode:
                     return False
-        except Exception:
+        except (OSError, ValueError, TypeError):
             pass
         return True
 
