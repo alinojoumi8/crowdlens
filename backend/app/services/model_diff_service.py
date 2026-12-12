@@ -21,7 +21,7 @@ import re
 from collections import Counter
 from typing import Any, Dict, List, Optional, Set, Tuple
 
-from ..config import Config
+from ..config import Config, LOCAL_OPEN_PROVIDERS, normalize_provider_name
 from .report_agent import Report, ReportManager, ReportStatus
 
 _STOPWORDS = frozenset({
@@ -708,13 +708,22 @@ def _first_env(names: Tuple[str, ...]) -> str:
     return ""
 
 
+_LOCAL_PROVIDER_LABELS = {
+    "ollama": "Ollama (Local)",
+    "vllm": "vLLM (Local)",
+    "llamacpp": "llama.cpp (Local)",
+}
+
+
 def _configured_provider_entries() -> List[Dict[str, Any]]:
     """Build internal list of configured comparison providers with server-only credentials."""
     entries: Dict[str, Dict[str, Any]] = {}
-    default_provider = str(Config.LLM_DEFAULT_PROVIDER or "").strip().lower()
+    default_provider = normalize_provider_name(Config.LLM_DEFAULT_PROVIDER)
     default_url = str(Config.LLM_BASE_URL or "").strip()
     default_model = str(Config.LLM_MODEL_NAME or "").strip()
     default_key = str(Config.LLM_API_KEY or "").strip()
+    is_local_default = default_provider in LOCAL_OPEN_PROVIDERS or "11434" in default_url
+    effective_default_key = default_key or (default_provider if is_local_default else "")
 
     for spec in _PROVIDER_SPECS:
         pid = spec["provider"]
@@ -756,12 +765,13 @@ def _configured_provider_entries() -> List[Dict[str, Any]]:
             "is_default": pid == default_provider,
         }
 
-    # Include the active Config provider if it wasn't one of the named presets (e.g. custom OpenAI-compatible)
-    if default_provider and default_provider not in entries and default_key and default_url and default_model:
+    # Include the active Config provider if it wasn't one of the named presets
+    # (including keyless local open-weight providers such as Ollama, vLLM, and llama.cpp).
+    if default_provider and default_provider not in entries and effective_default_key and default_url and default_model:
         entries[default_provider] = {
             "provider": default_provider,
-            "label": default_provider.title(),
-            "api_key": default_key,
+            "label": _LOCAL_PROVIDER_LABELS.get(default_provider, default_provider.title()),
+            "api_key": effective_default_key,
             "base_url": default_url,
             "default_model": default_model,
             "suggested_models": [default_model],
@@ -789,7 +799,7 @@ def list_configured_comparison_providers() -> List[Dict[str, Any]]:
 
 def resolve_provider_credentials(provider: str) -> Dict[str, str]:
     """Resolve server-side credentials for a configured comparison provider (never accepts client URLs/keys)."""
-    target = str(provider or "").strip().lower()
+    target = normalize_provider_name(provider)
     if not target:
         raise ValueError("missing_provider")
     for item in _configured_provider_entries():

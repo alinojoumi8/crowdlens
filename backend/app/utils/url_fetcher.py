@@ -29,7 +29,8 @@ USER_AGENT = "CrowdLens/1.0 (+document ingestion)"
 # lives there and is captured separately; head's script/style/meta carry no body text.)
 _SKIP_TAGS = {
     "script", "style", "noscript", "template", "svg",
-    "nav", "footer", "aside", "form", "button", "dialog",
+    "nav", "footer", "aside", "button", "dialog",
+    "select", "option", "textarea",
 }
 # Block-level tags that should introduce a line break in the extracted text.
 _BLOCK_TAGS = {
@@ -58,6 +59,7 @@ class _HTMLTextExtractor(HTMLParser):
         self._in_title = False
         self._article_depth = 0
         self._main_depth = 0
+        self._form_skip_stack: List[bool] = []
         self.title = ""
         self._parts: List[str] = []
         self._main_parts: List[str] = []
@@ -74,6 +76,13 @@ class _HTMLTextExtractor(HTMLParser):
     def handle_starttag(self, tag, attrs):
         if tag in _SKIP_TAGS:
             self._skip_depth += 1
+        elif tag == "form":
+            # Skip newsletter/comment forms embedded inside <article>/<main>,
+            # but preserve page-level <form> wrappers (e.g. ASP.NET WebForms).
+            skip_form = self._article_depth > 0 or self._main_depth > 0
+            self._form_skip_stack.append(skip_form)
+            if skip_form:
+                self._skip_depth += 1
         if tag == "title":
             self._in_title = True
         if tag == "main":
@@ -88,6 +97,9 @@ class _HTMLTextExtractor(HTMLParser):
     def handle_endtag(self, tag):
         if tag in _SKIP_TAGS and self._skip_depth > 0:
             self._skip_depth -= 1
+        elif tag == "form" and self._form_skip_stack:
+            if self._form_skip_stack.pop() and self._skip_depth > 0:
+                self._skip_depth -= 1
         if tag == "title":
             self._in_title = False
         if tag in _BLOCK_TAGS:

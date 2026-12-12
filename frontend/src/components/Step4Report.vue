@@ -2903,8 +2903,26 @@ const startPolling = () => {
   if (isUnmounted || agentLogTimer || consoleLogTimer || reportStreamUnsub) return
 
   // A slow backend must not stack requests: each poll waits for its last call,
-  // and the first call uses the same wrapper as the timer.
-  const pollReport = noOverlap(() => Promise.all([fetchReportSnapshot(), fetchAgentLog()]))
+  // and a terminal refresh arriving mid-flight is queued once instead of dropped.
+  let reportPollInFlight = false
+  let reportPollQueued = false
+  const pollReport = async () => {
+    if (isUnmounted) return
+    if (reportPollInFlight) {
+      reportPollQueued = true
+      return
+    }
+    reportPollInFlight = true
+    try {
+      await Promise.all([fetchReportSnapshot(), fetchAgentLog()])
+    } finally {
+      reportPollInFlight = false
+      if (reportPollQueued && !isUnmounted) {
+        reportPollQueued = false
+        pollReport()
+      }
+    }
+  }
   const pollConsole = noOverlap(fetchConsoleLog)
   pollReport()
   pollConsole()

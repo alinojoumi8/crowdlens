@@ -367,4 +367,52 @@ describe('ModelCompareView', () => {
     expect(wrapper.find('.runner-card').exists()).toBe(true)
     expect(wrapper.find('select[aria-label="Comparison Provider"]').element.value).toBe('minimax')
   })
+
+  it('blocks duplicate launches while the admission POST is still pending', async () => {
+    mocks.getModelDiffCandidates.mockResolvedValue({
+      success: true,
+      data: {
+        total: 1,
+        reports: [
+          { report_id: 'report_venice_1', simulation_id: 'sim_1', title: 'Venice Run', llm_provider: 'venice', llm_model: 'deepseek-v4-1-flash-1017-uncensored', quality_score: 100 },
+        ],
+      },
+    })
+    mocks.getModelDiffProviders.mockResolvedValue({
+      success: true,
+      data: {
+        total: 2,
+        providers: [
+          { provider: 'venice', label: 'Venice AI', default_model: 'deepseek-v4-1-flash-1017-uncensored', suggested_models: ['deepseek-v4-1-flash-1017-uncensored'], is_default: true },
+          { provider: 'minimax', label: 'MiniMax', default_model: 'MiniMax-M3', suggested_models: ['MiniMax-M3'], is_default: false },
+        ],
+      },
+    })
+
+    let resolveLaunch
+    mocks.runModelDiffComparison.mockImplementation(
+      () => new Promise((resolve) => {
+        resolveLaunch = resolve
+      })
+    )
+
+    const router = buildRouter('/compare-models?left=report_venice_1&run=1')
+    await router.isReady()
+    const wrapper = mount(ModelCompareView, { global: { plugins: [router] } })
+    await flushPromises()
+
+    await wrapper.find('.confirm-row input[type="checkbox"]').setValue(true)
+    const launchBtn = wrapper.find('.runner-actions .btn-primary')
+
+    // Click twice before the admission POST resolves
+    await launchBtn.trigger('click')
+    await launchBtn.trigger('click')
+    expect(mocks.runModelDiffComparison).toHaveBeenCalledTimes(1)
+    expect(launchBtn.attributes('disabled')).toBeDefined()
+
+    // Resolve failure so button re-enables cleanly for retry
+    resolveLaunch({ success: false, error: 'busy' })
+    await flushPromises()
+    expect(launchBtn.attributes('disabled')).toBeUndefined()
+  })
 })

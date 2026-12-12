@@ -568,21 +568,39 @@ def run_model_diff_comparison():
         f"Queued {creds['label']} ({resolved_model}) comparison report...",
         completed_sections=[],
     )
-    task_manager = TaskManager()
-    task_id = task_manager.create_task(
-        task_type="report_generate",
-        metadata={
-            "simulation_id": source_report.simulation_id,
-            "report_id": new_report_id,
-            "source_report_id": source_report_id,
-            "provider": creds["provider"],
-            "model": resolved_model,
-            "report_depth": report_depth,
-        },
-        resources=[
-            {"key": f"report:{new_report_id}", "root": str(ReportManager._get_reports_dir())},
-        ],
+    baseline_authorities = (
+        list((source_report.source_grounding or {}).get("authority_sources") or [])
+        if source_report.report_mode == "legal_case"
+        else []
     )
+    task_manager = TaskManager()
+    task_metadata = {
+        "simulation_id": source_report.simulation_id,
+        "report_id": new_report_id,
+        "source_report_id": source_report_id,
+        "provider": creds["provider"],
+        "model": resolved_model,
+        "report_depth": report_depth,
+    }
+    task_resources = [
+        {"key": f"report:{new_report_id}", "root": str(ReportManager._get_reports_dir())},
+    ]
+    try:
+        if ledger is not None and workflow is not None:
+            with execution_scope(ledger, workflow["workflow_id"], workflow["epoch"]):
+                task_id = task_manager.create_task(
+                    task_type="report_generate",
+                    metadata=task_metadata,
+                    resources=task_resources,
+                )
+        else:
+            task_id = task_manager.create_task(
+                task_type="report_generate",
+                metadata=task_metadata,
+                resources=task_resources,
+            )
+    except WorkflowHalt as halt:
+        return jsonify({"success": False, "error": halt.reason, "workflow_id": halt.workflow_id}), 409
 
     def _run_comparison():
         try:
@@ -609,6 +627,7 @@ def run_model_diff_comparison():
                 report_mode=source_report.report_mode,
                 report_depth=report_depth,
                 evidence_only=source_report.evidence_only,
+                preserved_authority_sources=baseline_authorities or None,
             )
 
             def _progress_cb(stage, pct, msg):
@@ -636,9 +655,15 @@ def run_model_diff_comparison():
             task_manager.fail_task(task_id, str(exc))
 
     try:
-        task_manager.start_task(task_id, _run_comparison, (), name=f"xmodel-{new_report_id}")
+        if ledger is not None and workflow is not None:
+            with execution_scope(ledger, workflow["workflow_id"], workflow["epoch"]):
+                task_manager.start_task(task_id, _run_comparison, (), name=f"xmodel-{new_report_id}")
+        else:
+            task_manager.start_task(task_id, _run_comparison, (), name=f"xmodel-{new_report_id}")
     except TaskBusy as exc:
         return jsonify({"success": False, "error": str(exc)}), 409
+    except WorkflowHalt as halt:
+        return jsonify({"success": False, "error": halt.reason, "workflow_id": halt.workflow_id}), 409
     return jsonify({
         "success": True,
         "data": {

@@ -102,6 +102,33 @@ def test_html_extractor_falls_back_to_main_when_no_article_tag():
     assert "Footer links" not in text
 
 
+def test_html_extractor_preserves_article_inside_page_level_form():
+    article_body = (
+        "State agencies published updated implementation guidance for generative AI provenance "
+        "disclosures on public platforms. Providers must embed interoperable metadata across "
+        "image, video, and audio assets and maintain a free public verification endpoint while "
+        "limiting retention of user verification uploads strictly to compliance checks."
+    )
+    html = (
+        "<html><head><title>ASP.NET Portal Article</title></head><body>"
+        "<form id='aspnetForm' method='post'>"
+        "<nav>Portal Navigation</nav>"
+        f"<main><article><h1>Agency Guidance</h1><p>{article_body}</p>"
+        "<form><label>Subscribe</label><button>Join</button></form>"
+        "</article></main>"
+        "<footer>Portal Footer</footer>"
+        "</form></body></html>"
+    )
+    ex = _HTMLTextExtractor()
+    ex.feed(html)
+    text = ex.get_text()
+    assert "Agency Guidance" in text
+    assert "interoperable metadata" in text
+    assert "Portal Navigation" not in text
+    assert "Subscribe" not in text
+    assert "Portal Footer" not in text
+
+
 @dataclass
 class _FakeResponse:
     url: str

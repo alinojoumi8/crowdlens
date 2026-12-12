@@ -141,7 +141,7 @@
             :disabled="!canLaunchComparison"
             @click="launchComparisonRun"
           >
-            {{ activeRun ? 'Generating Comparison Report…' : 'Launch Comparison Run' }}
+            {{ launchingRun ? 'Launching Comparison Run…' : activeRun ? 'Generating Comparison Report…' : 'Launch Comparison Run' }}
           </button>
           <span v-if="runError" class="error-inline" role="alert">{{ runError }}</span>
         </div>
@@ -534,6 +534,7 @@ const runMaxRequests = ref(15)
 const runMaxSeconds = ref(240)
 const runConfirmed = ref(false)
 const runError = ref('')
+const launchingRun = ref(false)
 const activeRun = ref(null)
 let runStreamUnsub = null
 let runFallbackTimer = null
@@ -545,6 +546,7 @@ const activeSuggestedModels = computed(() => activeProviderObj.value?.suggested_
 const canLaunchComparison = computed(
   () =>
     Boolean(
+      !launchingRun.value &&
       !activeRun.value &&
       leftId.value &&
       runProvider.value &&
@@ -631,6 +633,7 @@ const startRunFallbackPoll = (reportId) => {
 
 const launchComparisonRun = async () => {
   if (!canLaunchComparison.value) return
+  launchingRun.value = true
   stopRunTracking()
   runError.value = ''
   try {
@@ -674,6 +677,8 @@ const launchComparisonRun = async () => {
     })
   } catch (err) {
     runError.value = err?.response?.data?.error || err?.message || 'Failed to launch comparison run.'
+  } finally {
+    launchingRun.value = false
   }
 }
 
