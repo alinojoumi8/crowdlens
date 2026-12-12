@@ -619,3 +619,186 @@ def compare_reports(left_report_id: str, right_report_id: str) -> Dict[str, Any]
         "stance_comparison": stance_cmp,
         "section_comparison": sections_cmp,
     }
+
+
+_PROVIDER_SPECS: List[Dict[str, Any]] = [
+    {
+        "provider": "venice",
+        "label": "Venice AI",
+        "key_envs": ("VENICE_API_KEY",),
+        "url_envs": ("VENICE_BASE_URL",),
+        "model_envs": ("VENICE_MODEL",),
+        "default_url": "https://api.venice.ai/api/v1",
+        "default_model": "deepseek-v4-1-flash-1017-uncensored",
+        "suggested_models": [
+            "deepseek-v4-1-flash-1017-uncensored",
+            "qwen-4-35b-a3b",
+            "z-ai-glm-5-3-flash",
+        ],
+    },
+    {
+        "provider": "minimax",
+        "label": "MiniMax",
+        "key_envs": ("MINIMAX_API_KEY",),
+        "url_envs": ("MINIMAX_BASE_URL",),
+        "model_envs": ("MINIMAX_MODEL",),
+        "default_url": "https://api.minimax.io/anthropic",
+        "default_model": "MiniMax-M3",
+        "suggested_models": ["MiniMax-M3"],
+    },
+    {
+        "provider": "kimi",
+        "label": "Kimi (Moonshot)",
+        "key_envs": ("KIMI_API_KEY",),
+        "url_envs": ("KIMI_BASE_URL",),
+        "model_envs": ("KIMI_MODEL",),
+        "default_url": "https://api.kimi.com/coding/v1",
+        "default_model": "kimi-k2.6",
+        "suggested_models": ["kimi-k2.6"],
+    },
+    {
+        "provider": "anthropic",
+        "label": "Anthropic",
+        "key_envs": ("ANTHROPIC_API_KEY",),
+        "url_envs": ("ANTHROPIC_BASE_URL",),
+        "model_envs": ("ANTHROPIC_MODEL",),
+        "default_url": "https://api.anthropic.com",
+        "default_model": "claude-sonnet-4-5",
+        "suggested_models": ["claude-sonnet-4-5", "claude-opus-4-1"],
+    },
+    {
+        "provider": "openai",
+        "label": "OpenAI",
+        "key_envs": ("OPENAI_API_KEY",),
+        "url_envs": ("OPENAI_API_BASE_URL",),
+        "model_envs": ("OPENAI_MODEL",),
+        "default_url": "https://api.openai.com/v1",
+        "default_model": "gpt-5-mini",
+        "suggested_models": ["gpt-5-mini", "gpt-5"],
+        "require_url_match": "api.openai.com",
+    },
+    {
+        "provider": "gemini",
+        "label": "Google Gemini",
+        "key_envs": ("GEMINI_API_KEY",),
+        "url_envs": ("GEMINI_BASE_URL",),
+        "model_envs": ("GEMINI_MODEL",),
+        "default_url": "https://generativelanguage.googleapis.com/v1beta/openai/",
+        "default_model": "gemini-2.5-flash",
+        "suggested_models": ["gemini-2.5-flash", "gemini-2.5-pro"],
+    },
+    {
+        "provider": "openrouter",
+        "label": "OpenRouter",
+        "key_envs": ("OPENROUTER_API_KEY",),
+        "url_envs": ("OPENROUTER_BASE_URL",),
+        "model_envs": ("OPENROUTER_MODEL",),
+        "default_url": "https://openrouter.ai/api/v1",
+        "default_model": "nvidia/nemotron-3-ultra-550b-a55b:free",
+        "suggested_models": ["nvidia/nemotron-3-ultra-550b-a55b:free"],
+    },
+]
+
+
+def _first_env(names: Tuple[str, ...]) -> str:
+    for name in names:
+        val = (os.environ.get(name) or "").strip()
+        if val:
+            return val
+    return ""
+
+
+def _configured_provider_entries() -> List[Dict[str, Any]]:
+    """Build internal list of configured comparison providers with server-only credentials."""
+    entries: Dict[str, Dict[str, Any]] = {}
+    default_provider = str(Config.LLM_DEFAULT_PROVIDER or "").strip().lower()
+    default_url = str(Config.LLM_BASE_URL or "").strip()
+    default_model = str(Config.LLM_MODEL_NAME or "").strip()
+    default_key = str(Config.LLM_API_KEY or "").strip()
+
+    for spec in _PROVIDER_SPECS:
+        pid = spec["provider"]
+        api_key = _first_env(spec["key_envs"])
+        base_url = _first_env(spec["url_envs"]) or spec["default_url"]
+        model = _first_env(spec["model_envs"]) or spec["default_model"]
+
+        # Fallback: if this provider is the active Config default, use Config.*
+        if not api_key and pid == default_provider and default_key:
+            api_key = default_key
+            base_url = default_url or base_url
+            model = default_model or model
+        elif pid == default_provider and default_model:
+            model = default_model
+
+        # Special handling for OpenRouter configured via LLM_FALLBACK_*
+        if pid == "openrouter" and not api_key:
+            fb_prov = (os.environ.get("LLM_FALLBACK_PROVIDER") or "").strip().lower()
+            fb_key = (os.environ.get("LLM_FALLBACK_API_KEY") or "").strip()
+            if fb_prov == "openrouter" and fb_key:
+                api_key = fb_key
+                base_url = (os.environ.get("LLM_FALLBACK_BASE_URL") or spec["default_url"]).strip()
+                model = (os.environ.get("LLM_FALLBACK_MODEL_NAME") or spec["default_model"]).strip()
+
+        if not api_key:
+            continue
+        url_guard = spec.get("require_url_match")
+        if url_guard and url_guard not in base_url.lower():
+            continue
+
+        suggested = list(dict.fromkeys([model, *spec["suggested_models"]]))
+        entries[pid] = {
+            "provider": pid,
+            "label": spec["label"],
+            "api_key": api_key,
+            "base_url": base_url,
+            "default_model": model,
+            "suggested_models": suggested,
+            "is_default": pid == default_provider,
+        }
+
+    # Include the active Config provider if it wasn't one of the named presets (e.g. custom OpenAI-compatible)
+    if default_provider and default_provider not in entries and default_key and default_url and default_model:
+        entries[default_provider] = {
+            "provider": default_provider,
+            "label": default_provider.title(),
+            "api_key": default_key,
+            "base_url": default_url,
+            "default_model": default_model,
+            "suggested_models": [default_model],
+            "is_default": True,
+        }
+
+    ordered = list(entries.values())
+    ordered.sort(key=lambda item: (not item["is_default"], item["label"].lower()))
+    return ordered
+
+
+def list_configured_comparison_providers() -> List[Dict[str, Any]]:
+    """Return safe, credential-free provider metadata for the Cross-Model Diff runner UI."""
+    return [
+        {
+            "provider": item["provider"],
+            "label": item["label"],
+            "default_model": item["default_model"],
+            "suggested_models": item["suggested_models"],
+            "is_default": item["is_default"],
+        }
+        for item in _configured_provider_entries()
+    ]
+
+
+def resolve_provider_credentials(provider: str) -> Dict[str, str]:
+    """Resolve server-side credentials for a configured comparison provider (never accepts client URLs/keys)."""
+    target = str(provider or "").strip().lower()
+    if not target:
+        raise ValueError("missing_provider")
+    for item in _configured_provider_entries():
+        if item["provider"] == target:
+            return {
+                "provider": item["provider"],
+                "label": item["label"],
+                "api_key": item["api_key"],
+                "base_url": item["base_url"],
+                "default_model": item["default_model"],
+            }
+    raise ValueError(f"provider_not_configured:{target}")

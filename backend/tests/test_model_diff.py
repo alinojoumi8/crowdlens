@@ -294,3 +294,121 @@ def test_twitter_only_csv_stakeholders_and_observed_model_identity(tmp_path, mon
         "mixed",
         "deepseek-v4-1-flash-1017-uncensored + gpt-5-mini",
     )
+
+
+def test_configured_providers_and_run_second_model_endpoint(tmp_path, monkeypatch):
+    from app.api import report as report_api
+    from app.models.task import TaskManager
+    from app.services.model_diff_service import list_configured_comparison_providers, resolve_provider_credentials
+    from app.services.task_execution import TaskRuntime
+    from app.storage.control_db import ControlDatabase
+
+    monkeypatch.setattr(Config, "UPLOAD_FOLDER", str(tmp_path))
+    monkeypatch.setattr(Config, "LLM_DEFAULT_PROVIDER", "venice")
+    monkeypatch.setattr(Config, "LLM_BASE_URL", "https://api.venice.ai/api/v1")
+    monkeypatch.setattr(Config, "LLM_MODEL_NAME", "deepseek-v4-1-flash-1017-uncensored")
+    monkeypatch.setattr(Config, "LLM_API_KEY", "vk-secret-123")
+    monkeypatch.setenv("VENICE_API_KEY", "vk-secret-123")
+    monkeypatch.setenv("MINIMAX_API_KEY", "mm-secret-456")
+    monkeypatch.setenv("MINIMAX_MODEL", "MiniMax-M3")
+
+    providers = list_configured_comparison_providers()
+    by_id = {p["provider"]: p for p in providers}
+    assert "venice" in by_id and "minimax" in by_id
+    # Never leaks API keys in public metadata
+    assert all("api_key" not in p for p in providers)
+    assert resolve_provider_credentials("minimax")["api_key"] == "mm-secret-456"
+
+    reports_dir = tmp_path / "reports"
+    reports_dir.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(ReportManager, "REPORTS_DIR", str(reports_dir))
+
+    source = Report(
+        report_id="report_src_1",
+        simulation_id="sim_src_1",
+        graph_id="graph_src_1",
+        simulation_requirement="Test 1-click second model comparison",
+        status=ReportStatus.COMPLETED,
+        llm_provider="venice",
+        llm_model="deepseek-v4-1-flash-1017-uncensored",
+        markdown_content="Source report content.",
+        created_at="2026-12-12T10:00:00",
+    )
+    _write_report(reports_dir, source)
+
+    repository = ControlDatabase(tmp_path / "control.sqlite")
+    runtime = TaskRuntime(repository)
+    monkeypatch.setattr(TaskManager, "_repository", repository)
+    monkeypatch.setattr(TaskManager, "_runtime", runtime)
+
+    created_agents = []
+
+    class _StubAgent:
+        def __init__(self, **kwargs):
+            created_agents.append(kwargs)
+
+        def generate_report(self, progress_callback=None, report_id=None):
+            if progress_callback:
+                progress_callback("completed", 100, "Done")
+            out = Report(
+                report_id=report_id,
+                simulation_id=source.simulation_id,
+                graph_id=source.graph_id,
+                simulation_requirement=source.simulation_requirement,
+                status=ReportStatus.COMPLETED,
+                llm_provider="minimax",
+                llm_model="MiniMax-M3",
+                markdown_content="Second model report content.",
+                created_at="2026-12-12T10:01:00",
+            )
+            _write_report(reports_dir, out)
+            ReportManager.update_progress(report_id, "completed", 100, "Complete")
+            return out
+
+    monkeypatch.setattr(report_api, "ReportAgent", _StubAgent)
+    monkeypatch.setattr(report_api, "GraphToolsService", lambda storage: object())
+
+    app = Flask(__name__)
+    app.register_blueprint(report_bp, url_prefix="/api/report")
+    app.extensions["neo4j_storage"] = object()
+    client = app.test_client()
+
+    try:
+        prov_resp = client.get("/api/report/compare-models/providers")
+        assert prov_resp.status_code == 200
+        assert prov_resp.json["data"]["total"] >= 2
+
+        # Rejects missing confirmation and unconfigured provider
+        assert client.post("/api/report/compare-models/run", json={"source_report_id": "report_src_1", "provider": "minimax"}).status_code == 400
+        assert client.post("/api/report/compare-models/run", json={"source_report_id": "report_src_1", "provider": "nonexistent_provider", "confirmed": True}).status_code == 400
+
+        run_resp = client.post(
+            "/api/report/compare-models/run",
+            json={
+                "source_report_id": "report_src_1",
+                "provider": "minimax",
+                "model": "MiniMax-M3",
+                "report_depth": "fast",
+                "confirmed": True,
+                "max_requests": 10,
+                "max_seconds": 120,
+            },
+        )
+        assert run_resp.status_code == 202
+        launched = run_resp.json["data"]
+        assert launched["provider"] == "minimax"
+        assert launched["model"] == "MiniMax-M3"
+        assert launched["report_id"].startswith("report_")
+
+        # Wait briefly for background stub worker to complete
+        import time
+        for _ in range(40):
+            task = TaskManager().get_task(launched["task_id"])
+            if task and task.status.value in {"completed", "failed"}:
+                break
+            time.sleep(0.05)
+        assert TaskManager().get_task(launched["task_id"]).status.value == "completed"
+        assert len(created_agents) == 1
+        assert created_agents[0]["llm_client"].model == "MiniMax-M3"
+    finally:
+        runtime.close()

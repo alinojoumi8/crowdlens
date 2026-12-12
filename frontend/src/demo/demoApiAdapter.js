@@ -1596,6 +1596,10 @@ export function createDemoApiAdapter(initialState = createInitialDemoState()) {
       return Promise.resolve(okResponse(config, { reports: list, total: list.length }))
     }
 
+    if (method === 'get' && pathname === '/api/report/compare-models/providers') {
+      return Promise.resolve(okResponse(config, { providers: [], total: 0 }))
+    }
+
     if (method === 'get' && pathname === '/api/report/compare-models') {
       const leftId = String(params.left || '').trim()
       const rightId = String(params.right || '').trim()

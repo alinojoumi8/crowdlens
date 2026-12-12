@@ -11,6 +11,14 @@
         <button type="button" class="btn-outline" @click="router.push('/simulation/compare')">
           Branch Diff
         </button>
+        <button
+          v-if="!staticDemoMode && providers.length > 0 && leftId"
+          type="button"
+          class="btn-accent"
+          @click="showRunDrawer = !showRunDrawer"
+        >
+          {{ showRunDrawer ? 'Hide Runner' : '+ Run Second Model' }}
+        </button>
       </div>
     </header>
 
@@ -63,11 +71,107 @@
         </p>
       </section>
 
+      <!-- 1-Click Run Second Model Drawer -->
+      <section v-if="showRunDrawer && !staticDemoMode && leftId" class="runner-card" aria-label="Run second model comparison">
+        <div class="section-head">
+          <h2>Run Second Model on Same Simulation</h2>
+          <span class="meta-chip">Baseline: {{ leftId }}</span>
+        </div>
+        <p class="muted-note">
+          Generate a fresh report on the exact same simulation and knowledge graph using another configured provider/model,
+          streaming live progress via SSE and opening the Cross-Model Diff automatically on completion.
+        </p>
+
+        <div class="runner-grid">
+          <label class="picker-field">
+            <span class="field-label">Provider</span>
+            <select v-model="runProvider" aria-label="Comparison Provider" @change="onProviderChange">
+              <option v-for="p in providers" :key="p.provider" :value="p.provider">
+                {{ p.label }}{{ p.is_default ? ' (Active Default)' : '' }}
+              </option>
+            </select>
+          </label>
+
+          <label class="picker-field">
+            <span class="field-label">Model</span>
+            <input
+              v-model="runModel"
+              type="text"
+              list="compare-model-suggestions"
+              aria-label="Comparison Model"
+              placeholder="Model identifier"
+            />
+            <datalist id="compare-model-suggestions">
+              <option v-for="m in activeSuggestedModels" :key="m" :value="m" />
+            </datalist>
+          </label>
+
+          <label class="picker-field">
+            <span class="field-label">Depth</span>
+            <select v-model="runDepth" aria-label="Comparison Depth">
+              <option value="fast">Fast (recommended)</option>
+              <option value="standard">Standard</option>
+            </select>
+          </label>
+
+          <label class="picker-field">
+            <span class="field-label">Max Requests</span>
+            <input v-model.number="runMaxRequests" type="number" min="3" max="60" aria-label="Max Requests" />
+          </label>
+
+          <label class="picker-field">
+            <span class="field-label">Max Seconds</span>
+            <input v-model.number="runMaxSeconds" type="number" min="30" max="900" aria-label="Max Seconds" />
+          </label>
+        </div>
+
+        <label class="confirm-row">
+          <input v-model="runConfirmed" type="checkbox" />
+          <span>
+            I explicitly authorize up to <strong>{{ runMaxRequests }}</strong> requests /
+            <strong>{{ runMaxSeconds }}s</strong> on <strong>{{ activeProviderLabel }}</strong>
+            (<code>{{ runModel || 'default' }}</code>).
+          </span>
+        </label>
+
+        <div class="runner-actions">
+          <button
+            type="button"
+            class="btn-primary"
+            :disabled="!canLaunchComparison"
+            @click="launchComparisonRun"
+          >
+            {{ activeRun ? 'Generating Comparison Report…' : 'Launch Comparison Run' }}
+          </button>
+          <span v-if="runError" class="error-inline" role="alert">{{ runError }}</span>
+        </div>
+
+        <div v-if="activeRun" class="run-progress-box" role="status">
+          <div class="run-progress-head">
+            <span>
+              <strong>{{ activeRun.label || activeRun.provider }}</strong> · <code>{{ activeRun.model }}</code>
+              (<code>{{ activeRun.report_id }}</code>)
+            </span>
+            <span class="meta-chip chip-accent">{{ activeRun.progress }}% · {{ activeRun.status }}</span>
+          </div>
+          <div class="bar-track">
+            <div class="bar-fill fill-b" :style="{ width: `${Math.min(100, Math.max(4, activeRun.progress || 4))}%` }"></div>
+          </div>
+          <p class="muted-note">{{ activeRun.message || 'Streaming live progress…' }}</p>
+        </div>
+      </section>
+
       <!-- States -->
       <div v-if="loadingCandidates" class="state-box">Loading completed reports…</div>
       <div v-else-if="loadError" class="state-box error" role="alert">{{ loadError }}</div>
       <div v-else-if="candidates.length < 2" class="state-box">
-        At least two completed reports are needed for Cross-Model Diff. Generate a second report (for example, using another model or provider) and return here.
+        At least two completed reports are needed for Cross-Model Diff.
+        <template v-if="!staticDemoMode && providers.length > 0 && leftId">
+          Use <strong>+ Run Second Model</strong> above to generate a second-model comparison report right here.
+        </template>
+        <template v-else>
+          Generate a second report (for example, using another model or provider) and return here.
+        </template>
       </div>
       <div v-else-if="compareError" class="state-box error" role="alert">{{ compareError }}</div>
 
@@ -394,12 +498,21 @@
 </template>
 
 <script setup>
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { compareModels, getModelDiffCandidates } from '../api/report'
+import {
+  compareModels,
+  getModelDiffCandidates,
+  getModelDiffProviders,
+  getReportProgress,
+  runModelDiffComparison,
+} from '../api/report'
+import { subscribeProgressStream } from '../api/stream'
+import { isDemoMode } from '../demo/demoConfig'
 
 const route = useRoute()
 const router = useRouter()
+const staticDemoMode = isDemoMode()
 
 const candidates = ref([])
 const loadingCandidates = ref(false)
@@ -410,6 +523,156 @@ const rightId = ref('')
 const comparing = ref(false)
 const compareError = ref('')
 const diff = ref(null)
+
+// 1-Click Run Second Model state
+const providers = ref([])
+const showRunDrawer = ref(false)
+const runProvider = ref('')
+const runModel = ref('')
+const runDepth = ref('fast')
+const runMaxRequests = ref(15)
+const runMaxSeconds = ref(240)
+const runConfirmed = ref(false)
+const runError = ref('')
+const activeRun = ref(null)
+let runStreamUnsub = null
+let runFallbackTimer = null
+let isUnmounted = false
+
+const activeProviderObj = computed(() => providers.value.find((p) => p.provider === runProvider.value) || null)
+const activeProviderLabel = computed(() => activeProviderObj.value?.label || runProvider.value || 'provider')
+const activeSuggestedModels = computed(() => activeProviderObj.value?.suggested_models || [])
+const canLaunchComparison = computed(
+  () =>
+    Boolean(
+      !activeRun.value &&
+      leftId.value &&
+      runProvider.value &&
+      runModel.value.trim() &&
+      runConfirmed.value
+    )
+)
+
+const onProviderChange = () => {
+  if (activeProviderObj.value?.default_model) {
+    runModel.value = activeProviderObj.value.default_model
+  }
+}
+
+const stopRunTracking = () => {
+  if (runStreamUnsub) {
+    const unsub = runStreamUnsub
+    runStreamUnsub = null
+    unsub()
+  }
+  if (runFallbackTimer) {
+    clearInterval(runFallbackTimer)
+    runFallbackTimer = null
+  }
+}
+
+const refreshCandidates = async () => {
+  const res = await getModelDiffCandidates({ limit: 100 })
+  if (res?.success && res.data) {
+    candidates.value = res.data.reports || []
+  }
+}
+
+const handleRunSnapshot = async (snap) => {
+  if (isUnmounted || !activeRun.value || !snap) return
+  const status = String(snap.effective_status || snap.status || activeRun.value.status || 'generating').toLowerCase()
+  const progress = Number.isFinite(Number(snap.progress)) ? Number(snap.progress) : activeRun.value.progress
+  activeRun.value = {
+    ...activeRun.value,
+    status,
+    progress,
+    message: snap.message || activeRun.value.message,
+  }
+  if (status === 'completed' || status === 'needs_review') {
+    const finishedReportId = activeRun.value.report_id
+    stopRunTracking()
+    activeRun.value = null
+    showRunDrawer.value = false
+    runConfirmed.value = false
+    await refreshCandidates()
+    rightId.value = finishedReportId
+    if (canCompare.value) {
+      await runCompare()
+    }
+  } else if (status === 'failed' || status === 'interrupted' || status === 'cancelled' || status === 'stopped') {
+    stopRunTracking()
+    runError.value = snap.message || snap.reason || `Comparison run ended with status: ${status}`
+    activeRun.value = null
+  }
+}
+
+const startRunFallbackPoll = (reportId) => {
+  if (isUnmounted || runFallbackTimer) return () => {}
+  const tick = async () => {
+    try {
+      const res = await getReportProgress(reportId)
+      if (res?.success && res.data) {
+        await handleRunSnapshot(res.data)
+      }
+    } catch {
+      // ignore transient poll errors while task initializes
+    }
+  }
+  tick()
+  runFallbackTimer = setInterval(tick, 2000)
+  return () => {
+    if (runFallbackTimer) {
+      clearInterval(runFallbackTimer)
+      runFallbackTimer = null
+    }
+  }
+}
+
+const launchComparisonRun = async () => {
+  if (!canLaunchComparison.value) return
+  stopRunTracking()
+  runError.value = ''
+  try {
+    const res = await runModelDiffComparison({
+      source_report_id: leftId.value,
+      provider: runProvider.value,
+      model: runModel.value.trim(),
+      report_depth: runDepth.value,
+      confirmed: true,
+      max_requests: Math.max(3, Math.min(60, Number(runMaxRequests.value) || 15)),
+      max_seconds: Math.max(30, Math.min(900, Number(runMaxSeconds.value) || 240)),
+    })
+    if (!res?.success || !res.data?.report_id) {
+      runError.value = res?.error || 'Could not start comparison report.'
+      return
+    }
+    const launched = res.data
+    activeRun.value = {
+      report_id: launched.report_id,
+      provider: launched.provider,
+      label: launched.label || launched.provider,
+      model: launched.model,
+      status: launched.status || 'pending',
+      progress: 5,
+      message: `Queued ${launched.label || launched.provider} (${launched.model})…`,
+    }
+    runStreamUnsub = subscribeProgressStream(`/api/stream/report/${encodeURIComponent(launched.report_id)}`, {
+      onProgress: (snap) => handleRunSnapshot(snap),
+      onDone: (info) => {
+        runStreamUnsub = null
+        if (isUnmounted) return
+        if (info?.reason === 'timeout') {
+          startRunFallbackPoll(launched.report_id)
+        } else if (info?.data) {
+          handleRunSnapshot(info.data)
+        }
+      },
+      fallbackPoll: () => startRunFallbackPoll(launched.report_id),
+    })
+  } catch (err) {
+    runError.value = err?.response?.data?.error || err?.message || 'Failed to launch comparison run.'
+  }
+}
 
 const canCompare = computed(() => Boolean(leftId.value && rightId.value && leftId.value !== rightId.value))
 
@@ -564,11 +827,36 @@ onMounted(async () => {
     if (canCompare.value) {
       await runCompare()
     }
+    if (!staticDemoMode && typeof getModelDiffProviders === 'function') {
+      try {
+        const provRes = await getModelDiffProviders()
+        if (provRes?.success && provRes.data?.providers?.length) {
+          providers.value = provRes.data.providers
+          const leftObj = candidates.value.find((c) => c.report_id === leftId.value)
+          const alternate = providers.value.find(
+            (p) => leftObj && p.provider !== leftObj.llm_provider
+          )
+          const chosen = alternate || providers.value[0]
+          runProvider.value = chosen.provider
+          runModel.value = chosen.default_model
+          if (route.query.run === '1') {
+            showRunDrawer.value = true
+          }
+        }
+      } catch {
+        // Optional runner metadata; comparison still works without it
+      }
+    }
   } catch (err) {
     loadError.value = err?.response?.data?.error || err?.message || 'Failed to load completed reports.'
   } finally {
     loadingCandidates.value = false
   }
+})
+
+onUnmounted(() => {
+  isUnmounted = true
+  stopRunTracking()
 })
 </script>
 
@@ -701,6 +989,86 @@ onMounted(async () => {
 }
 
 .btn-outline:hover { border-color: #171717; }
+
+.btn-accent {
+  padding: 7px 14px;
+  border: 1px solid #FF4500;
+  border-radius: 6px;
+  background: #FF4500;
+  color: #FFFFFF;
+  font-size: 0.82rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.btn-accent:hover { background: #E03E00; }
+
+.runner-card {
+  background: #FFFFFF;
+  border: 1px solid #FED7AA;
+  border-radius: 10px;
+  padding: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.runner-grid {
+  display: grid;
+  grid-template-columns: 1.2fr 1.6fr 1fr 0.8fr 0.8fr;
+  gap: 12px;
+}
+
+.runner-grid input,
+.runner-grid select {
+  width: 100%;
+  padding: 8px 10px;
+  border: 1px solid #D1D5DB;
+  border-radius: 6px;
+  background: #FFFFFF;
+  color: #171717;
+  font-size: 0.86rem;
+}
+
+.confirm-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.84rem;
+  color: #374151;
+  cursor: pointer;
+}
+
+.runner-actions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.error-inline {
+  font-size: 0.82rem;
+  color: #B91C1C;
+}
+
+.run-progress-box {
+  padding: 12px 14px;
+  border-radius: 8px;
+  background: #FFFBF7;
+  border: 1px solid #FED7AA;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.run-progress-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 0.85rem;
+}
 
 .inline-warn {
   margin: 10px 0 0;
@@ -1090,7 +1458,8 @@ onMounted(async () => {
 }
 
 @media (max-width: 820px) {
-  .picker-grid { grid-template-columns: 1fr; }
+  .picker-grid,
+  .runner-grid { grid-template-columns: 1fr; }
   .side-cards,
   .cite-columns,
   .outline-columns { grid-template-columns: 1fr; }
