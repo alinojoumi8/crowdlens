@@ -42,6 +42,10 @@ def normalize_provider_name(provider) -> str:
 class Config:
     """Flask configuration class"""
 
+    # Optional JSON structured logging & SSE live progress streaming
+    LOG_FORMAT = os.environ.get('LOG_FORMAT', 'text')
+    SSE_MAX_STREAM_SECONDS = int(os.environ.get('SSE_MAX_STREAM_SECONDS', '300'))
+
     # Flask configuration
     SECRET_KEY = os.environ.get('SECRET_KEY')
     # Local mode preserves the single-operator loopback deployment. Never expose it publicly.

@@ -647,23 +647,29 @@ def chat_with_report_agent():
 
 # ============== Report Progress and Section Retrieval Interface ==============
 
+def resolve_report_progress(report_id: str):
+    """Return task-reconciled report progress shared by polling and SSE streaming."""
+    progress = ReportManager.get_progress(report_id)
+    if not progress or progress.get('status') not in {'completed', 'needs_review'}:
+        tasks = TaskManager()
+        binding = tasks.runtime.binding('report:' + report_id)
+        task = tasks.get_task(binding['task_id']) if binding else None
+        if task and task.status == TaskStatus.FAILED:
+            progress = dict(progress or {}, status='interrupted', effective_status='interrupted', terminal=True,
+                progress=(progress or {}).get('progress', task.progress), reason=task.error, recovery_requires_action=True,
+                message='Partial generation interrupted; explicit recovery required')
+        elif task and task.status in {TaskStatus.PENDING, TaskStatus.PROCESSING} and (
+                not progress or progress.get('status') in {'interrupted', 'failed', 'cancelled'}):
+            progress = dict(progress or {}, effective_status='queued', terminal=False,
+                reason=None, recovery_requires_action=False, task_id=task.task_id,
+                message='Explicit recovery admitted; waiting for its worker snapshot')
+    return progress
+
+
 @report_bp.route('/<report_id>/progress', methods=['GET'])
 def get_report_progress(report_id: str):
     try:
-        progress = ReportManager.get_progress(report_id)
-        if not progress or progress.get('status') not in {'completed', 'needs_review'}:
-            tasks = TaskManager()
-            binding = tasks.runtime.binding('report:' + report_id)
-            task = tasks.get_task(binding['task_id']) if binding else None
-            if task and task.status == TaskStatus.FAILED:
-                progress = dict(progress or {}, status='interrupted', effective_status='interrupted', terminal=True,
-                    progress=(progress or {}).get('progress', task.progress), reason=task.error, recovery_requires_action=True,
-                    message='Partial generation interrupted; explicit recovery required')
-            elif task and task.status in {TaskStatus.PENDING, TaskStatus.PROCESSING} and (
-                    not progress or progress.get('status') in {'interrupted', 'failed', 'cancelled'}):
-                progress = dict(progress or {}, effective_status='queued', terminal=False,
-                    reason=None, recovery_requires_action=False, task_id=task.task_id,
-                    message='Explicit recovery admitted; waiting for its worker snapshot')
+        progress = resolve_report_progress(report_id)
         if not progress:
             return jsonify({"success": False, "error": f"Report does not exist or progress info unavailable: {report_id}"}), 404
         return jsonify({"success": True, "data": progress})

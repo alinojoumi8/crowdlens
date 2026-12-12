@@ -164,12 +164,13 @@ def create_app(config_class=Config):
             )
 
     # Register blueprints
-    from .api import graph_bp, simulation_bp, report_bp, status_bp, market_bp
+    from .api import graph_bp, simulation_bp, report_bp, status_bp, market_bp, stream_bp
     app.register_blueprint(status_bp, url_prefix='/api')
     app.register_blueprint(graph_bp, url_prefix='/api/graph')
     app.register_blueprint(simulation_bp, url_prefix='/api/simulation')
     app.register_blueprint(report_bp, url_prefix='/api/report')
     app.register_blueprint(market_bp, url_prefix='/api/market')
+    app.register_blueprint(stream_bp, url_prefix='/api/stream')
     from .api.execution import install_workflow_controls
     install_workflow_controls(app)
 

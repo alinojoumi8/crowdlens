@@ -12,7 +12,7 @@ conversation and the evidence behind the analysis.
 
 [![CI](https://github.com/alinojoumi8/crowdlens/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/alinojoumi8/crowdlens/actions/workflows/ci.yml)
 [![License: AGPL-3.0](https://img.shields.io/badge/License-AGPL--3.0-blue)](./LICENSE)
-![Python 3.11](https://img.shields.io/badge/Python-3.11-3776AB?logo=python&logoColor=white)
+![Python 3.11 | 3.12](https://img.shields.io/badge/Python-3.11%20%7C%203.12-3776AB?logo=python&logoColor=white)
 ![Node 22](https://img.shields.io/badge/Node-22-339933?logo=nodedotjs&logoColor=white)
 ![Docker Compose](https://img.shields.io/badge/Docker-Compose-2496ED?logo=docker&logoColor=white)
 
@@ -120,8 +120,8 @@ take them to real people.
 
 ## Quick Start
 
-You need Docker and Docker Compose (or Python 3.11 + `uv` + Node 22 + `pnpm` for
-local development with `--manual`). For full configuration details, see
+You need Docker and Docker Compose (or Python 3.11 / 3.12 + `uv` + Node 22 + `pnpm` for
+local development with `--manual`). Optional `LOG_FORMAT=json` enables single-line JSON structured logs enriched with `request_id` and `workflow_id`, and `/api/stream/{report,simulation,task}/<id>` provides live Server-Sent Events (SSE) progress streaming alongside polling. For full configuration details, see
 [Setup and configuration](docs/setup.md).
 
 The container serves the built frontend and API with Gunicorn. See the
