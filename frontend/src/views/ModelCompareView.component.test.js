@@ -335,4 +335,36 @@ describe('ModelCompareView', () => {
     expect(mocks.compareModels).toHaveBeenCalledWith('report_venice_1', 'report_minimax_2')
     expect(wrapper.text()).toContain('Cross-Model Comparison')
   })
+
+  it('does not auto-pair ?left= with an unrelated simulation report and opens Run Second Model drawer instead', async () => {
+    mocks.getModelDiffCandidates.mockResolvedValue({
+      success: true,
+      data: {
+        total: 2,
+        reports: [
+          { report_id: 'report_new_1', simulation_id: 'sim_new', title: 'New Simulation Report', llm_provider: 'venice', llm_model: 'deepseek-v4-1-flash-1017-uncensored', quality_score: 100 },
+          { report_id: 'report_old_other', simulation_id: 'sim_old', title: 'Unrelated Old Report', llm_provider: 'minimax', llm_model: 'MiniMax-M3', quality_score: 100 },
+        ],
+      },
+    })
+    mocks.getModelDiffProviders.mockResolvedValue({
+      success: true,
+      data: {
+        total: 2,
+        providers: [
+          { provider: 'venice', label: 'Venice AI', default_model: 'deepseek-v4-1-flash-1017-uncensored', suggested_models: ['deepseek-v4-1-flash-1017-uncensored'], is_default: true },
+          { provider: 'minimax', label: 'MiniMax', default_model: 'MiniMax-M3', suggested_models: ['MiniMax-M3'], is_default: false },
+        ],
+      },
+    })
+
+    const router = buildRouter('/compare-models?left=report_new_1')
+    await router.isReady()
+    const wrapper = mount(ModelCompareView, { global: { plugins: [router] } })
+    await flushPromises()
+
+    expect(mocks.compareModels).not.toHaveBeenCalled()
+    expect(wrapper.find('.runner-card').exists()).toBe(true)
+    expect(wrapper.find('select[aria-label="Comparison Provider"]').element.value).toBe('minimax')
+  })
 })

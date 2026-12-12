@@ -2920,9 +2920,16 @@ const startPolling = () => {
     }
   }
 
+  const TERMINAL_STREAM_STATES = new Set(['completed', 'needs_review', 'failed', 'cancelled', 'stopped', 'interrupted'])
+
   if (!staticDemoMode && props.reportId) {
     reportStreamUnsub = subscribeProgressStream(`/api/stream/report/${encodeURIComponent(props.reportId)}`, {
-      onProgress: () => {
+      onProgress: (snap) => {
+        const st = String(snap?.effective_status || snap?.status || '').toLowerCase()
+        if (snap?.terminal === true || TERMINAL_STREAM_STATES.has(st)) {
+          // Let onDone immediately following in the same SSE chunk close cleanly before final poll.
+          return
+        }
         pollReport()
       },
       onDone: (info) => {

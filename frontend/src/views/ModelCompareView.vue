@@ -578,7 +578,7 @@ const refreshCandidates = async () => {
   }
 }
 
-const handleRunSnapshot = async (snap) => {
+const handleRunSnapshot = async (snap, { deferTerminal = false } = {}) => {
   if (isUnmounted || !activeRun.value || !snap) return
   const status = String(snap.effective_status || snap.status || activeRun.value.status || 'generating').toLowerCase()
   const progress = Number.isFinite(Number(snap.progress)) ? Number(snap.progress) : activeRun.value.progress
@@ -588,6 +588,7 @@ const handleRunSnapshot = async (snap) => {
     progress,
     message: snap.message || activeRun.value.message,
   }
+  if (deferTerminal) return
   if (status === 'completed' || status === 'needs_review') {
     const finishedReportId = activeRun.value.report_id
     stopRunTracking()
@@ -657,7 +658,7 @@ const launchComparisonRun = async () => {
       message: `Queued ${launched.label || launched.provider} (${launched.model})…`,
     }
     runStreamUnsub = subscribeProgressStream(`/api/stream/report/${encodeURIComponent(launched.report_id)}`, {
-      onProgress: (snap) => handleRunSnapshot(snap),
+      onProgress: (snap) => handleRunSnapshot(snap, { deferTerminal: true }),
       onDone: (info) => {
         runStreamUnsub = null
         if (isUnmounted) return
@@ -665,6 +666,8 @@ const launchComparisonRun = async () => {
           startRunFallbackPoll(launched.report_id)
         } else if (info?.data) {
           handleRunSnapshot(info.data)
+        } else if (activeRun.value) {
+          handleRunSnapshot(activeRun.value)
         }
       },
       fallbackPoll: () => startRunFallbackPoll(launched.report_id),
@@ -786,8 +789,7 @@ const pickDefaultPair = (list, queryLeft, queryRight) => {
     const sameSimPeer = list.find(
       (c) => c.report_id !== chosenLeft && leftObj && c.simulation_id === leftObj.simulation_id
     )
-    const fallbackPeer = list.find((c) => c.report_id !== chosenLeft)
-    return [chosenLeft, (sameSimPeer || fallbackPeer)?.report_id || '']
+    return [chosenLeft, sameSimPeer?.report_id || '']
   }
 
   // Prefer the newest pair from the same simulation (ideal for cross-model diff)
@@ -839,7 +841,7 @@ onMounted(async () => {
           const chosen = alternate || providers.value[0]
           runProvider.value = chosen.provider
           runModel.value = chosen.default_model
-          if (route.query.run === '1') {
+          if (route.query.run === '1' || (leftId.value && !rightId.value)) {
             showRunDrawer.value = true
           }
         }

@@ -25,33 +25,65 @@ REQUEST_TIMEOUT = 20  # seconds
 MAX_REDIRECTS = 5
 USER_AGENT = "CrowdLens/1.0 (+document ingestion)"
 
-# Tags whose inner content is never readable page text. (Not "head": <title> lives
-# there and is captured separately; head's script/style/meta carry no body text.)
-_SKIP_TAGS = {"script", "style", "noscript", "template", "svg", "nav", "footer"}
+# Tags whose inner content is never readable article body text. (Not "head": <title>
+# lives there and is captured separately; head's script/style/meta carry no body text.)
+_SKIP_TAGS = {
+    "script", "style", "noscript", "template", "svg",
+    "nav", "footer", "aside", "form", "button", "dialog",
+}
 # Block-level tags that should introduce a line break in the extracted text.
 _BLOCK_TAGS = {
     "p", "div", "br", "li", "tr", "section", "article", "header",
     "h1", "h2", "h3", "h4", "h5", "h6", "blockquote", "pre", "ul", "ol", "table",
 }
+_MIN_ARTICLE_CHARS = 400
+_MIN_MAIN_CHARS = 200
+
+
+def _normalize_extracted_text(parts: List[str]) -> str:
+    text = "".join(parts)
+    # Collapse runs of spaces/tabs and excess blank lines.
+    text = re.sub(r"[ \t]+", " ", text)
+    text = re.sub(r"\n[ \t]+", "\n", text)
+    text = re.sub(r"\n{3,}", "\n\n", text)
+    return text.strip()
 
 
 class _HTMLTextExtractor(HTMLParser):
-    """Strip HTML to plain text, skipping non-content tags and capturing <title>."""
+    """Strip HTML to plain text, skipping non-content tags and preferring <article>/<main>."""
 
     def __init__(self) -> None:
         super().__init__(convert_charrefs=True)
         self._skip_depth = 0
         self._in_title = False
+        self._article_depth = 0
+        self._main_depth = 0
         self.title = ""
         self._parts: List[str] = []
+        self._main_parts: List[str] = []
+        self._current_article_parts: List[str] = []
+        self._article_blocks: List[str] = []
+
+    def _append_part(self, value: str) -> None:
+        self._parts.append(value)
+        if self._main_depth > 0:
+            self._main_parts.append(value)
+        if self._article_depth > 0:
+            self._current_article_parts.append(value)
 
     def handle_starttag(self, tag, attrs):
         if tag in _SKIP_TAGS:
             self._skip_depth += 1
         if tag == "title":
             self._in_title = True
+        if tag == "main":
+            self._main_depth += 1
+        if tag == "article":
+            if self._article_depth == 0:
+                self._current_article_parts = []
+            self._article_depth += 1
         if tag in _BLOCK_TAGS:
-            self._parts.append("\n")
+            self._append_part("\n")
 
     def handle_endtag(self, tag):
         if tag in _SKIP_TAGS and self._skip_depth > 0:
@@ -59,23 +91,40 @@ class _HTMLTextExtractor(HTMLParser):
         if tag == "title":
             self._in_title = False
         if tag in _BLOCK_TAGS:
-            self._parts.append("\n")
+            self._append_part("\n")
+        if tag == "article" and self._article_depth > 0:
+            self._article_depth -= 1
+            if self._article_depth == 0:
+                block = _normalize_extracted_text(self._current_article_parts)
+                if block:
+                    self._article_blocks.append(block)
+                self._current_article_parts = []
+        if tag == "main" and self._main_depth > 0:
+            self._main_depth -= 1
 
     def handle_data(self, data):
         if self._skip_depth > 0:
             return
         if self._in_title:
             self.title += data
+            return
         if data.strip():
-            self._parts.append(data)
+            self._append_part(data)
 
     def get_text(self) -> str:
-        text = "".join(self._parts)
-        # Collapse runs of spaces/tabs and excess blank lines.
-        text = re.sub(r"[ \t]+", " ", text)
-        text = re.sub(r"\n[ \t]+", "\n", text)
-        text = re.sub(r"\n{3,}", "\n\n", text)
-        return text.strip()
+        # Flush unclosed <article> if HTML ended early.
+        blocks = list(self._article_blocks)
+        if self._current_article_parts:
+            tail = _normalize_extracted_text(self._current_article_parts)
+            if tail:
+                blocks.append(tail)
+        substantial_articles = [block for block in blocks if len(block) >= _MIN_ARTICLE_CHARS]
+        if substantial_articles:
+            return "\n\n".join(substantial_articles)
+        main_text = _normalize_extracted_text(self._main_parts)
+        if len(main_text) >= _MIN_MAIN_CHARS:
+            return main_text
+        return _normalize_extracted_text(self._parts)
 
 
 def parse_urls(raw) -> List[str]:

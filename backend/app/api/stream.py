@@ -66,13 +66,19 @@ def _bounded_sse_stream(
             return
 
         encoded = json.dumps(snapshot, sort_keys=True, ensure_ascii=False, default=str)
+        terminal = is_terminal(snapshot)
         if encoded != last_encoded:
             last_encoded = encoded
             last_snapshot = snapshot
+            if terminal:
+                yield (
+                    _sse_frame("progress", snapshot)
+                    + _sse_frame("done", {"reason": "terminal", "data": snapshot})
+                )
+                return
             yield _sse_frame("progress", snapshot)
             last_heartbeat = time.monotonic()
-
-        if is_terminal(snapshot):
+        elif terminal:
             yield _sse_frame("done", {"reason": "terminal", "data": snapshot})
             return
 
