@@ -668,7 +668,8 @@ def generate_ontology():
         # Generate ontology (or optional single-pass ontology + graph extraction for small fast_scan docs)
         single_pass_requested = _parse_bool_flag(request.form.get('single_pass'))
         build_mode_for_onto = (project.graph_build_settings or {}).get("build_mode")
-        single_pass_limit = int(getattr(NERExtractor, "SINGLE_PASS_MAX_CHARS", 4500))
+        configured_chunk_limit = int((project.graph_build_settings or {}).get("chunk_size") or 3600)
+        single_pass_limit = min(int(getattr(NERExtractor, "SINGLE_PASS_MAX_CHARS", 4500)), configured_chunk_limit)
         small_single_doc = (
             len(stored_documents) == 1
             and 0 < len(stored_documents[0].get("text") or "") <= single_pass_limit

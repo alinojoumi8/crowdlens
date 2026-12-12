@@ -25,7 +25,7 @@ _TIER_LATENCY_SECONDS: Dict[str, Tuple[float, float]] = {
 }
 
 _CHARS_PER_CHUNK: Dict[str, int] = {
-    "fast": 4500,
+    "fast": 3600,
     "standard": 2500,
     "deep": 1400,
 }

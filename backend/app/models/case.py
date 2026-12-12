@@ -55,7 +55,9 @@ GRAPH_BUILD_PRESETS: Dict[str, Dict[str, Any]] = {
     "fast_scan": {
         "build_preset": "fast_scan",
         "build_mode": "fast_scan",
-        "chunk_size": 4500,
+        # Keep fast_scan chunks safely under the 4,000-char conditional complete-excerpt cap
+        # in conditional_extracts.py so URL/text sources never trip conditional_excerpt_unavailable.
+        "chunk_size": 3600,
         "chunk_overlap": 100,
         "batch_size": max(8, Config.GRAPH_BUILD_BATCH_SIZE),
         "llm_concurrency": None,

@@ -285,3 +285,36 @@ def test_guarded_claims_allow_all_ordinary_windows_to_be_explicitly_excluded(tmp
     assert len(record['ledger']) == 1
     assert 'could assist if benches are confirmed' in record['after']['section']
     assert record['extract_provenance']['source_exclusions'][0]['evidence_id'] == 'episode:two'
+
+
+def test_fast_scan_url_article_chunks_stay_within_conditional_excerpt_cap():
+    from app.models.case import normalize_graph_build_settings
+    from app.services.conditional_extracts import build_extract_contract
+    from app.services.source_retrieval import freeze_sources, retrieve_sources
+    from app.utils.draft_budget import DraftBudget
+    from app.utils.file_parser import split_text_into_chunks
+    from evidence_draft_samples import SCOPE
+
+    settings = normalize_graph_build_settings({"build_preset": "fast_scan"})
+    assert settings["chunk_size"] <= 3800
+
+    article = (
+        "The Business Source License (BSL 1.1) governs production deployments. "
+        + ("Community maintainers review governance guarantees and change dates. " * 65)
+        + "A vendor may convert the codebase to Apache 2.0 earlier if enterprise adoption stabilizes. "
+        + ("Cloud providers evaluate licensing restrictions across managed offerings. " * 65)
+    )
+    assert len(article) > 6000
+    chunks = split_text_into_chunks(article, chunk_size=settings["chunk_size"], overlap=settings["chunk_overlap"])
+    assert len(chunks) >= 2
+    assert all(len(c) <= 4000 for c in chunks)
+
+    rows = [
+        {**SCOPE, "uuid": f"url-chunk-{i}", "document_id": "doc_url_bsl", "data": c, "chunk_index": i}
+        for i, c in enumerate(chunks)
+    ]
+    packet = retrieve_sources(freeze_sources(rows, SCOPE), ["BSL 1.1 Apache 2.0 enterprise adoption"], budget=DraftBudget())
+    guarded_sources = [s for s in packet["sources"] if "may convert" in s["excerpt"]]
+    assert guarded_sources
+    contract = build_extract_contract(packet["sources"], SCOPE)
+    assert len(contract) == len(guarded_sources)

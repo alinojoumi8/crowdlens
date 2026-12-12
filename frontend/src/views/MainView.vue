@@ -117,7 +117,7 @@ const graphData = ref(null)
 const currentPhase = ref(-1) // -1: Upload, 0: Ontology, 1: Build, 2: Complete
 const graphBuildSettings = ref({
   build_preset: 'fast_scan',
-  chunk_size: 4500,
+  chunk_size: 3600,
   chunk_overlap: 100,
   batch_size: 8,
   incremental: true

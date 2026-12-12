@@ -326,14 +326,14 @@ const createdShellKey = ref('')
 const createdSimulationId = ref('')
 const isLaunching = computed(() => Boolean(launchingLane.value))
 const GRAPH_BUILD_PRESETS = {
-  fast_scan: { chunk_size: 4500, chunk_overlap: 100, batch_size: 8 },
+  fast_scan: { chunk_size: 3600, chunk_overlap: 100, batch_size: 8 },
   balanced: { chunk_size: 2500, chunk_overlap: 150, batch_size: 6 },
   deep_evidence: { chunk_size: 1400, chunk_overlap: 200, batch_size: 4 }
 }
 
 const graphSettings = ref({
   build_preset: 'fast_scan',
-  chunk_size: 4500,
+  chunk_size: 3600,
   chunk_overlap: 100,
   batch_size: 8,
   llm_concurrency: null,
