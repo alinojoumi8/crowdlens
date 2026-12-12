@@ -17,7 +17,12 @@ from . import report_bp
 from ..config import Config
 from ..services.task_execution import TaskBusy
 from ..services.report_agent import ReportAgent, ReportManager, ReportStatus, normalize_report_mode, normalize_report_depth
-from ..services.model_diff_service import compare_reports, list_comparable_reports
+from ..services.model_diff_service import (
+    compare_reports,
+    list_comparable_reports,
+    list_configured_comparison_providers,
+    resolve_provider_credentials,
+)
 from ..services.forecasting import (
     infer_report_mode_from_forecast,
     is_qualitative_only_requirement,
@@ -30,7 +35,7 @@ from ..models.task import TaskManager, TaskStatus
 from ..services.graph_tools import GraphToolsService
 from ..services.proposal_store import ProposalError
 from ..utils.logger import get_logger
-from ..utils.llm_client import EmptyLLMResponseError
+from ..utils.llm_client import EmptyLLMResponseError, LLMClient
 from ..services.legal_authorities import normalize_legal_authorities, authority_digest
 
 logger = get_logger('crowdlens.api.report')
@@ -477,6 +482,202 @@ def list_model_diff_candidates():
     except Exception as e:
         logger.error(f"Failed to list comparable reports: {str(e)}")
         return jsonify({"success": False, "error": str(e)}), 500
+
+
+@report_bp.route('/compare-models/providers', methods=['GET'])
+def list_model_diff_providers():
+    try:
+        providers = list_configured_comparison_providers()
+        return jsonify({"success": True, "data": {"providers": providers, "total": len(providers)}})
+    except Exception as e:
+        logger.error(f"Failed to list configured comparison providers: {str(e)}")
+        return jsonify({"success": False, "error": str(e)}), 500
+
+
+@report_bp.route('/compare-models/run', methods=['POST'])
+def run_model_diff_comparison():
+    """Launch a bounded second-model report run on the same simulation as an existing report."""
+    import uuid
+    from ..services.workflow_execution import WorkflowHalt, execution_scope
+    from ..services.workspace import register
+
+    data = request.get_json(silent=True) or {}
+    source_report_id = str(data.get("source_report_id") or "").strip()
+    provider = str(data.get("provider") or "").strip().lower()
+    model = str(data.get("model") or "").strip()
+    confirmed = data.get("confirmed") is True
+    report_depth = normalize_report_depth(data.get("report_depth") or "fast")
+
+    if not confirmed:
+        return jsonify({"success": False, "error": "Explicit workflow confirmation (confirmed: true) is required."}), 400
+    if not source_report_id:
+        return jsonify({"success": False, "error": "source_report_id is required."}), 400
+
+    source_report = ReportManager.get_report(source_report_id)
+    if not source_report:
+        return jsonify({"success": False, "error": f"Report does not exist: {source_report_id}"}), 404
+
+    try:
+        creds = resolve_provider_credentials(provider)
+    except ValueError as exc:
+        return jsonify({"success": False, "error": str(exc)}), 400
+
+    resolved_model = model or creds["default_model"]
+    if not resolved_model or len(resolved_model) > 200:
+        return jsonify({"success": False, "error": "Invalid model name."}), 400
+
+    try:
+        max_requests = int(data.get("max_requests") or 15)
+        max_seconds = int(data.get("max_seconds") or 240)
+    except (TypeError, ValueError):
+        return jsonify({"success": False, "error": "max_requests and max_seconds must be integers."}), 400
+    max_requests = max(3, min(max_requests, 60))
+    max_seconds = max(30, min(max_seconds, 900))
+
+    storage = current_app.extensions.get("neo4j_storage")
+    if not storage:
+        return jsonify({"success": False, "error": "GraphStorage not initialized"}), 503
+
+    new_report_id = f"report_{uuid.uuid4().hex[:12]}"
+    request_key = str(data.get("request_key") or f"xmodel_{uuid.uuid4().hex[:12]}").strip()[:120]
+
+    ledger = current_app.extensions.get("workflow_ledger")
+    workflow = None
+    if ledger is not None:
+        try:
+            workflow = ledger.authorize(
+                request_key=request_key,
+                provider=creds["provider"],
+                model=resolved_model,
+                base_url=creds["base_url"],
+                input_description=f"Cross-Model Diff ({creds['provider']}/{resolved_model}) vs {source_report_id}",
+                max_requests=max_requests,
+                max_seconds=max_seconds,
+                confirmed=True,
+            )
+        except WorkflowHalt as halt:
+            return jsonify({"success": False, "error": halt.reason, "workflow_id": halt.workflow_id}), 409
+        except ValueError as exc:
+            return jsonify({"success": False, "error": str(exc)}), 400
+
+    register("report", new_report_id)
+    ReportManager.update_progress(
+        new_report_id,
+        "pending",
+        0,
+        f"Queued {creds['label']} ({resolved_model}) comparison report...",
+        completed_sections=[],
+    )
+    baseline_authorities = (
+        list((source_report.source_grounding or {}).get("authority_sources") or [])
+        if source_report.report_mode == "legal_case"
+        else []
+    )
+    task_manager = TaskManager()
+    task_metadata = {
+        "simulation_id": source_report.simulation_id,
+        "report_id": new_report_id,
+        "source_report_id": source_report_id,
+        "provider": creds["provider"],
+        "model": resolved_model,
+        "report_depth": report_depth,
+    }
+    task_resources = [
+        {"key": f"report:{new_report_id}", "root": str(ReportManager._get_reports_dir())},
+    ]
+    try:
+        if ledger is not None and workflow is not None:
+            with execution_scope(ledger, workflow["workflow_id"], workflow["epoch"]):
+                task_id = task_manager.create_task(
+                    task_type="report_generate",
+                    metadata=task_metadata,
+                    resources=task_resources,
+                )
+        else:
+            task_id = task_manager.create_task(
+                task_type="report_generate",
+                metadata=task_metadata,
+                resources=task_resources,
+            )
+    except WorkflowHalt as halt:
+        return jsonify({"success": False, "error": halt.reason, "workflow_id": halt.workflow_id}), 409
+
+    def _run_comparison():
+        try:
+            task_manager.update_task(
+                task_id,
+                status=TaskStatus.PROCESSING,
+                progress=5,
+                message=f"Starting {creds['label']} ({resolved_model}) comparison report...",
+            )
+            graph_tools = GraphToolsService(storage=storage)
+            llm_client = LLMClient(
+                api_key=creds["api_key"],
+                base_url=creds["base_url"],
+                model=resolved_model,
+                fallback=False,
+                timeout=120,
+            )
+            agent = ReportAgent(
+                graph_id=source_report.graph_id,
+                simulation_id=source_report.simulation_id,
+                simulation_requirement=source_report.simulation_requirement,
+                llm_client=llm_client,
+                graph_tools=graph_tools,
+                report_mode=source_report.report_mode,
+                report_depth=report_depth,
+                evidence_only=source_report.evidence_only,
+                preserved_authority_sources=baseline_authorities or None,
+            )
+
+            def _progress_cb(stage, pct, msg):
+                task_manager.update_task(task_id, progress=pct, message=f"[{stage}] {msg}")
+
+            if ledger is not None and workflow is not None:
+                with execution_scope(ledger, workflow["workflow_id"], workflow["epoch"]):
+                    generated = agent.generate_report(progress_callback=_progress_cb, report_id=new_report_id)
+            else:
+                generated = agent.generate_report(progress_callback=_progress_cb, report_id=new_report_id)
+
+            task_manager.complete_task(
+                task_id,
+                {
+                    "report_id": generated.report_id,
+                    "simulation_id": generated.simulation_id,
+                    "status": generated.status.value,
+                    "llm_provider": generated.llm_provider,
+                    "llm_model": generated.llm_model,
+                },
+            )
+        except Exception as exc:
+            logger.error("Cross-Model Diff comparison run %s failed: %s", new_report_id, exc)
+            ReportManager.update_progress(new_report_id, "failed", 0, str(exc))
+            task_manager.fail_task(task_id, str(exc))
+
+    try:
+        if ledger is not None and workflow is not None:
+            with execution_scope(ledger, workflow["workflow_id"], workflow["epoch"]):
+                task_manager.start_task(task_id, _run_comparison, (), name=f"xmodel-{new_report_id}")
+        else:
+            task_manager.start_task(task_id, _run_comparison, (), name=f"xmodel-{new_report_id}")
+    except TaskBusy as exc:
+        return jsonify({"success": False, "error": str(exc)}), 409
+    except WorkflowHalt as halt:
+        return jsonify({"success": False, "error": halt.reason, "workflow_id": halt.workflow_id}), 409
+    return jsonify({
+        "success": True,
+        "data": {
+            "source_report_id": source_report_id,
+            "report_id": new_report_id,
+            "task_id": task_id,
+            "workflow_id": workflow["workflow_id"] if workflow else None,
+            "provider": creds["provider"],
+            "label": creds["label"],
+            "model": resolved_model,
+            "report_depth": report_depth,
+            "status": "pending",
+        },
+    }), 202
 
 
 @report_bp.route('/compare-models', methods=['GET'])

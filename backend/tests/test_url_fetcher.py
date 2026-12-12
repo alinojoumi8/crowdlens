@@ -46,6 +46,89 @@ def test_html_extractor_strips_tags_and_captures_title():
     assert "menu" not in text
 
 
+def test_html_extractor_prefers_substantial_article_and_drops_boilerplate():
+    body_para = (
+        "GitHub joined a coalition with Hugging Face, Black Forest Labs, and Mozilla "
+        "calling for targeted amendments to California's AI Transparency Act (SB 942 and SB 1000). "
+        "The proposed license revocation clause could introduce supply chain uncertainty if "
+        "downstream users fail to meet obligations, conflicting with perpetual open source licenses. "
+        "The coalition proposes aligning with the EU AI Act Transparency Code of Practice instead."
+    )
+    html = (
+        "<html><head><title>Coalition Letter</title></head><body>"
+        "<header><nav>Products Solutions Pricing Sign in</nav><button>Search</button></header>"
+        "<main>"
+        f"<article><h1>Open Source Coalition</h1><p>{body_para}</p>"
+        "<aside>Subscribe to our weekly newsletter</aside>"
+        "<form><label>Email</label><button>Sign up</button></form></article>"
+        "<section><article><h3>Related post teaser</h3><p>Short card text.</p></article></section>"
+        "</main>"
+        "<footer>Copyright 2026</footer>"
+        "</body></html>"
+    )
+    ex = _HTMLTextExtractor()
+    ex.feed(html)
+    text = ex.get_text()
+    assert ex.title.strip() == "Coalition Letter"
+    assert "Open Source Coalition" in text
+    assert "California's AI Transparency Act" in text
+    assert "Products Solutions Pricing" not in text
+    assert "Subscribe to our weekly newsletter" not in text
+    assert "Sign up" not in text
+    assert "Related post teaser" not in text
+    assert "Copyright 2026" not in text
+
+
+def test_html_extractor_falls_back_to_main_when_no_article_tag():
+    main_para = (
+        "California's SB 942 requires covered generative AI providers to embed latent provenance "
+        "disclosures in image, video, and audio content and publish a free disclosure verification tool. "
+        "Penalties reach $5,000 per violation per day under state enforcement."
+    )
+    html = (
+        "<html><body>"
+        "<header>Top site banner menu</header>"
+        f"<main><h1>SB 942 Summary</h1><p>{main_para}</p><aside>Sidebar links</aside></main>"
+        "<footer>Footer links</footer>"
+        "</body></html>"
+    )
+    ex = _HTMLTextExtractor()
+    ex.feed(html)
+    text = ex.get_text()
+    assert "SB 942 Summary" in text
+    assert "latent provenance" in text
+    assert "Top site banner menu" not in text
+    assert "Sidebar links" not in text
+    assert "Footer links" not in text
+
+
+def test_html_extractor_preserves_article_inside_page_level_form():
+    article_body = (
+        "State agencies published updated implementation guidance for generative AI provenance "
+        "disclosures on public platforms. Providers must embed interoperable metadata across "
+        "image, video, and audio assets and maintain a free public verification endpoint while "
+        "limiting retention of user verification uploads strictly to compliance checks."
+    )
+    html = (
+        "<html><head><title>ASP.NET Portal Article</title></head><body>"
+        "<form id='aspnetForm' method='post'>"
+        "<nav>Portal Navigation</nav>"
+        f"<main><article><h1>Agency Guidance</h1><p>{article_body}</p>"
+        "<form><label>Subscribe</label><button>Join</button></form>"
+        "</article></main>"
+        "<footer>Portal Footer</footer>"
+        "</form></body></html>"
+    )
+    ex = _HTMLTextExtractor()
+    ex.feed(html)
+    text = ex.get_text()
+    assert "Agency Guidance" in text
+    assert "interoperable metadata" in text
+    assert "Portal Navigation" not in text
+    assert "Subscribe" not in text
+    assert "Portal Footer" not in text
+
+
 @dataclass
 class _FakeResponse:
     url: str

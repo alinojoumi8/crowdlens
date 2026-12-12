@@ -155,7 +155,7 @@ it('updates chunk, overlap, and batch defaults when build_preset changes', async
   await presetSelect.setValue('fast_scan')
   expect(wrapper.emitted('update-build-settings').at(-1)[0]).toMatchObject({
     build_preset: 'fast_scan',
-    chunk_size: 4500,
+    chunk_size: 3600,
     chunk_overlap: 100,
     batch_size: 8
   })

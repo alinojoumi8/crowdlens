@@ -112,3 +112,19 @@ export const getModelDiffCandidates = (params = {}) => {
 export const compareModels = (left, right) => {
   return service.get('/api/report/compare-models', { params: { left, right } })
 }
+
+/**
+ * List configured server-side LLM providers available for 1-click Cross-Model Diff runs
+ */
+export const getModelDiffProviders = () => {
+  return service.get('/api/report/compare-models/providers')
+}
+
+/**
+ * Launch a bounded second-model report run on the same simulation as an existing report
+ * @param {Object} data - { source_report_id, provider, model, report_depth?, confirmed: true, max_requests?, max_seconds?, request_key? }
+ */
+export const runModelDiffComparison = (data) => {
+  const payload = { ...data, request_key: data.request_key ?? crypto.randomUUID() }
+  return service.post('/api/report/compare-models/run', payload)
+}

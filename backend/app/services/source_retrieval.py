@@ -2,7 +2,7 @@
 import math
 import re
 from collections import Counter
-from .claim_ledger import SCOPE_KEYS, canonical_digest
+from .claim_ledger import SCOPE_KEYS, canonical_digest, conditional_offer
 from .evidence_verifier import text_hash
 from .source_tracing import SourceIndex, tokens
 from .pdf_source_pages import contextual_page_window, complete_pages
@@ -192,6 +192,10 @@ def retrieve_sources(corpus, queries, *, budget, embedder=None):
                 limitations.append('pdf_complete_page_reranked: fragment matches may remain outside selected pages')
         if page and length <= page[2] - at:
             _, start, end = page
+        elif not page and not complete_pages(text) and conditional_offer(text) and len(text.strip()) <= 4000:
+            # Preserve complete non-PDF conditional chunks up to the 4,000-char extract cap
+            # instead of clipping them at 2,000 chars and tripping conditional_excerpt_unavailable.
+            start, end = 0, len(text)
         # Expand both boundaries until every intersecting requested quote is whole.
         previous = None
         while previous != (start, end):
