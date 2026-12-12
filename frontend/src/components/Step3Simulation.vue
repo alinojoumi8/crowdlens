@@ -499,6 +499,7 @@
 <script setup>
 import { noOverlap } from '../utils/poller'
 import { isDemoMode } from '../demo/demoConfig'
+import { subscribeProgressStream } from '../api/stream'
 import { ref, computed, watch, onMounted, onUnmounted, nextTick } from 'vue'
 import { useRouter } from 'vue-router'
 import {
@@ -1013,18 +1014,51 @@ const formatSigned = (value) => {
   return `${n >= 0 ? '+' : ''}${n.toFixed(2)}`
 }
 
-// Polling status
+// Polling & SSE stream status
 let statusTimer = null
+let statusStreamUnsub = null
 let detailTimer = null
 let economyTimer = null
 
+const startStatusFallbackPoll = () => {
+  if (isUnmounted || statusTimer) return () => {}
+  statusTimer = setInterval(noOverlap(fetchRunStatus), 2000)
+  return () => {
+    if (statusTimer) {
+      clearInterval(statusTimer)
+      statusTimer = null
+    }
+  }
+}
+
 const startStatusPolling = () => {
+  if (statusStreamUnsub) {
+    const unsub = statusStreamUnsub
+    statusStreamUnsub = null
+    unsub()
+  }
   if (statusTimer) {
     clearInterval(statusTimer)
     statusTimer = null
   }
   if (isUnmounted) return
-  statusTimer = setInterval(noOverlap(fetchRunStatus), 2000)
+  if (isDemoMode() || !props.simulationId) {
+    startStatusFallbackPoll()
+    return
+  }
+  statusStreamUnsub = subscribeProgressStream(`/api/stream/simulation/${encodeURIComponent(props.simulationId)}`, {
+    onProgress: (data) => applyRunStatusData(data),
+    onDone: (info) => {
+      statusStreamUnsub = null
+      if (isUnmounted) return
+      if (info?.reason === 'timeout') {
+        startStatusFallbackPoll()
+      } else if (info?.data) {
+        applyRunStatusData(info.data)
+      }
+    },
+    fallbackPoll: () => startStatusFallbackPoll()
+  })
 }
 
 const startDetailPolling = () => {
@@ -1048,6 +1082,11 @@ const startEconomyPolling = () => {
 }
 
 const stopPolling = () => {
+  if (statusStreamUnsub) {
+    const unsub = statusStreamUnsub
+    statusStreamUnsub = null
+    unsub()
+  }
   if (statusTimer) {
     clearInterval(statusTimer)
     statusTimer = null
@@ -1066,6 +1105,42 @@ const stopPolling = () => {
 const prevTwitterRound = ref(0)
 const prevRedditRound = ref(0)
 
+const applyRunStatusData = (data) => {
+  if (isUnmounted || !data) return
+
+  runStatus.value = { ...runStatus.value, ...data }
+  if (data.runner_status) emit('update-status', data.runner_status)
+
+  // Detect round changes for each platform and output logs
+  if (data.twitter_current_round > prevTwitterRound.value) {
+    addLog(`[Info Plaza] R${data.twitter_current_round}/${data.total_rounds} | T:${data.twitter_simulated_hours || 0}h | A:${data.twitter_actions_count}`)
+    prevTwitterRound.value = data.twitter_current_round
+  }
+
+  if (data.reddit_current_round > prevRedditRound.value) {
+    addLog(`[Topic Community] R${data.reddit_current_round}/${data.total_rounds} | T:${data.reddit_simulated_hours || 0}h | A:${data.reddit_actions_count}`)
+    prevRedditRound.value = data.reddit_current_round
+  }
+
+  // Check if simulation is complete (via runner_status or platform completion status)
+  const isStopped = data.runner_status === 'stopped'
+  const isFailed = data.runner_status === 'failed'
+  const isCompleted = data.runner_status === 'completed'
+
+  // Additional check: if backend hasn't updated runner_status yet, but platforms have reported completion
+  // Check via twitter_completed and reddit_completed status
+  const platformsCompleted = checkPlatformsCompleted(data)
+
+  if (isStopped || isFailed || isCompleted) {
+    addLog(isStopped || isFailed ? `Simulation ${data.runner_status}: ${data.error || 'operator stop'}; partial output retained` : `Simulation rounds ended; activity result: ${data.activity_summary?.activity_outcome || 'unverified'}`)
+    phase.value = 2
+    stopPolling()
+    fetchRunStatusDetail()
+    loadEconomy()
+    loadDiagnostics()
+  }
+}
+
 const fetchRunStatus = async () => {
   if (isUnmounted || !props.simulationId) return
 
@@ -1074,39 +1149,7 @@ const fetchRunStatus = async () => {
     if (isUnmounted) return
 
     if (res?.success && res.data) {
-      const data = res.data
-
-      runStatus.value = { ...runStatus.value, ...data }
-      if (data.runner_status) emit('update-status', data.runner_status)
-
-      // Detect round changes for each platform and output logs
-      if (data.twitter_current_round > prevTwitterRound.value) {
-        addLog(`[Info Plaza] R${data.twitter_current_round}/${data.total_rounds} | T:${data.twitter_simulated_hours || 0}h | A:${data.twitter_actions_count}`)
-        prevTwitterRound.value = data.twitter_current_round
-      }
-
-      if (data.reddit_current_round > prevRedditRound.value) {
-        addLog(`[Topic Community] R${data.reddit_current_round}/${data.total_rounds} | T:${data.reddit_simulated_hours || 0}h | A:${data.reddit_actions_count}`)
-        prevRedditRound.value = data.reddit_current_round
-      }
-
-      // Check if simulation is complete (via runner_status or platform completion status)
-      const isStopped = data.runner_status === 'stopped'
-      const isFailed = data.runner_status === 'failed'
-      const isCompleted = data.runner_status === 'completed'
-
-      // Additional check: if backend hasn't updated runner_status yet, but platforms have reported completion
-      // Check via twitter_completed and reddit_completed status
-      const platformsCompleted = checkPlatformsCompleted(data)
-
-      if (isStopped || isFailed || isCompleted) {
-        addLog(isStopped || isFailed ? `Simulation ${data.runner_status}: ${data.error || 'operator stop'}; partial output retained` : `Simulation rounds ended; activity result: ${data.activity_summary?.activity_outcome || 'unverified'}`)
-        phase.value = 2
-        stopPolling()
-        fetchRunStatusDetail()
-        loadEconomy()
-        loadDiagnostics()
-      }
+      applyRunStatusData(res.data)
     }
   } catch (err) {
     console.warn('Failed to fetch run status:', err)

@@ -698,6 +698,7 @@ import { useRoute, useRouter } from 'vue-router'
 import ActivityAccounting from './ActivityAccounting.vue'
 import * as reportApi from '../api/report'
 import { generateReport, getAgentLog, getConsoleLog, getReport, getReportProgress, regenerateReportSection, resumeReport } from '../api/report'
+import { subscribeProgressStream } from '../api/stream'
 import { benchmarkGraphEmbeddings, getGraphQuality, reembedGraph } from '../api/graph'
 import { renderSafeMarkdown as renderMarkdown } from '../utils/markdown'
 import SafeMarkdown from './SafeMarkdown.vue'
@@ -2640,9 +2641,10 @@ const getLogLevelClass = (log) => {
   return ''
 }
 
-// Polling
+// Polling & live SSE stream
 let agentLogTimer = null
 let consoleLogTimer = null
+let reportStreamUnsub = null
 
 const fetchAgentLog = async () => {
   if (!props.reportId) return
@@ -2898,8 +2900,8 @@ const fetchConsoleLog = async () => {
 }
 
 const startPolling = () => {
-  if (isUnmounted || agentLogTimer || consoleLogTimer) return
-  
+  if (isUnmounted || agentLogTimer || consoleLogTimer || reportStreamUnsub) return
+
   // A slow backend must not stack requests: each poll waits for its last call,
   // and the first call uses the same wrapper as the timer.
   const pollReport = noOverlap(() => Promise.all([fetchReportSnapshot(), fetchAgentLog()]))
@@ -2907,11 +2909,44 @@ const startPolling = () => {
   pollReport()
   pollConsole()
 
-  agentLogTimer = setInterval(pollReport, 2000)
+  const startReportFallbackPoll = () => {
+    if (isUnmounted || isComplete.value || agentLogTimer) return () => {}
+    agentLogTimer = setInterval(pollReport, 2000)
+    return () => {
+      if (agentLogTimer) {
+        clearInterval(agentLogTimer)
+        agentLogTimer = null
+      }
+    }
+  }
+
+  if (!staticDemoMode && props.reportId) {
+    reportStreamUnsub = subscribeProgressStream(`/api/stream/report/${encodeURIComponent(props.reportId)}`, {
+      onProgress: () => {
+        pollReport()
+      },
+      onDone: (info) => {
+        reportStreamUnsub = null
+        if (isUnmounted) return
+        pollReport()
+        if (info?.reason === 'timeout' && !isComplete.value) {
+          startReportFallbackPoll()
+        }
+      },
+      fallbackPoll: () => startReportFallbackPoll()
+    })
+  } else {
+    startReportFallbackPoll()
+  }
   consoleLogTimer = setInterval(pollConsole, 1500)
 }
 
 const stopPolling = () => {
+  if (reportStreamUnsub) {
+    const unsub = reportStreamUnsub
+    reportStreamUnsub = null
+    unsub()
+  }
   if (agentLogTimer) {
     clearInterval(agentLogTimer)
     agentLogTimer = null

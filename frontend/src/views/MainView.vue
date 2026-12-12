@@ -89,6 +89,8 @@ import GraphPanel from '../components/GraphPanel.vue'
 import Step1GraphBuild from '../components/Step1GraphBuild.vue'
 import Step2EnvSetup from '../components/Step2EnvSetup.vue'
 import { generateOntology, getProject, buildGraph, getTaskStatus, getGraphData } from '../api/graph'
+import { subscribeProgressStream } from '../api/stream'
+import { isDemoMode } from '../demo/demoConfig'
 import { getPendingUpload, clearPendingUpload } from '../store/pendingUpload'
 
 const route = useRoute()
@@ -128,6 +130,7 @@ const systemLogs = ref([])
 
 // Polling timers
 let pollTimer = null
+let taskStreamUnsub = null
 let graphPollTimer = null
 let isUnmounted = false
 
@@ -373,13 +376,82 @@ const fetchGraphData = async () => {
   }
 }
 
-const startPollingTask = (taskId) => {
-  stopPolling()
-  if (isUnmounted) return
+const applyTaskSnapshot = async (task) => {
+  if (isUnmounted || !task) return
+  if (task.message && task.message !== buildProgress.value?.message) {
+    addLog(task.message)
+  }
+
+  buildProgress.value = {
+    progress: task.progress || 0,
+    message: task.message,
+    detail: {
+      ...(task.progress_detail || {}),
+      profile: task.result?.profile || task.progress_detail?.profile
+    }
+  }
+
+  if (task.status === 'completed') {
+    addLog('Graph build task completed.')
+    stopPolling()
+    stopGraphPolling() // Stop polling, do final load
+    currentPhase.value = 2
+
+    // Final load
+    const projRes = await getProject(currentProjectId.value)
+    if (isUnmounted) return
+    if (projRes.success && projRes.data.graph_id) {
+      projectData.value = projRes.data
+      await loadGraph(projRes.data.graph_id)
+    }
+  } else if (task.status === 'failed' || task.status === 'cancelled') {
+    stopPolling()
+    stopGraphPolling()
+    error.value = task.message || task.error || 'Graph build failed'
+    currentPhase.value = 0
+    const project = await getProject(currentProjectId.value)
+    if (isUnmounted) return
+    if (project.success) projectData.value = project.data
+    addLog(`Graph build task failed: ${task.error || task.status}`)
+  }
+}
+
+const startTaskFallbackPoll = (taskId) => {
+  if (isUnmounted || pollTimer) return () => {}
   // One wrapper for the first call and the timer, so a slow first call is not overtaken.
   const poll = noOverlap(() => pollTaskStatus(taskId))
   poll()
   pollTimer = setInterval(poll, 2000)
+  return () => {
+    if (pollTimer) {
+      clearInterval(pollTimer)
+      pollTimer = null
+    }
+  }
+}
+
+const startPollingTask = (taskId) => {
+  stopPolling()
+  if (isUnmounted) return
+  if (isDemoMode()) {
+    startTaskFallbackPoll(taskId)
+    return
+  }
+  taskStreamUnsub = subscribeProgressStream(`/api/stream/task/${encodeURIComponent(taskId)}`, {
+    onProgress: (task) => {
+      applyTaskSnapshot(task)
+    },
+    onDone: (info) => {
+      taskStreamUnsub = null
+      if (isUnmounted) return
+      if (info?.reason === 'timeout') {
+        startTaskFallbackPoll(taskId)
+      } else if (info?.data) {
+        applyTaskSnapshot(info.data)
+      }
+    },
+    fallbackPoll: () => startTaskFallbackPoll(taskId)
+  })
 }
 
 const pollTaskStatus = async (taskId) => {
@@ -388,45 +460,7 @@ const pollTaskStatus = async (taskId) => {
     const res = await getTaskStatus(taskId)
     if (isUnmounted) return
     if (res.success) {
-      const task = res.data
-      
-      // Log progress message if it changed
-      if (task.message && task.message !== buildProgress.value?.message) {
-        addLog(task.message)
-      }
-      
-      buildProgress.value = {
-        progress: task.progress || 0,
-        message: task.message,
-        detail: {
-          ...(task.progress_detail || {}),
-          profile: task.result?.profile || task.progress_detail?.profile
-        }
-      }
-      
-      if (task.status === 'completed') {
-        addLog('Graph build task completed.')
-        stopPolling()
-        stopGraphPolling() // Stop polling, do final load
-        currentPhase.value = 2
-        
-        // Final load
-        const projRes = await getProject(currentProjectId.value)
-        if (isUnmounted) return
-        if (projRes.success && projRes.data.graph_id) {
-            projectData.value = projRes.data
-            await loadGraph(projRes.data.graph_id)
-        }
-      } else if (task.status === 'failed') {
-        stopPolling()
-        stopGraphPolling()
-        error.value = task.message || task.error || 'Graph build failed'
-        currentPhase.value = 0
-        const project = await getProject(currentProjectId.value)
-        if (isUnmounted) return
-        if (project.success) projectData.value = project.data
-        addLog(`Graph build task failed: ${task.error}`)
-      }
+      await applyTaskSnapshot(res.data)
     }
   } catch (e) {
     console.error(e)
@@ -461,6 +495,11 @@ const refreshGraph = () => {
 }
 
 const stopPolling = () => {
+  if (taskStreamUnsub) {
+    const unsub = taskStreamUnsub
+    taskStreamUnsub = null
+    unsub()
+  }
   if (pollTimer) {
     clearInterval(pollTimer)
     pollTimer = null
