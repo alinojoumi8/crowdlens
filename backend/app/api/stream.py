@@ -13,14 +13,15 @@ from typing import Any, Callable, Dict, Generator, Optional
 from flask import Response, jsonify, request, stream_with_context
 
 from . import stream_bp
+from .report import resolve_report_progress
 from ..config import Config
 from ..models.task import TaskManager
 from ..services.report_agent import ReportManager
 from ..services.simulation_runner import SimulationRunner
 from ..services.workspace import visible
 
-_TERMINAL_REPORT_STATES = frozenset({"completed", "needs_review", "failed", "cancelled", "stopped"})
-_TERMINAL_SIM_STATES = frozenset({"completed", "failed", "stopped", "cancelled"})
+_TERMINAL_REPORT_STATES = frozenset({"completed", "needs_review", "failed", "cancelled", "stopped", "interrupted"})
+_TERMINAL_SIM_STATES = frozenset({"completed", "failed", "stopped", "cancelled", "interrupted"})
 _TERMINAL_TASK_STATES = frozenset({"completed", "failed", "cancelled"})
 
 
@@ -94,7 +95,7 @@ def stream_report_progress(report_id: str):
         return jsonify({"success": False, "error": f"Report does not exist: {report_id}"}), 404
 
     def _fetch() -> Optional[Dict[str, Any]]:
-        progress = ReportManager.get_progress(report_id)
+        progress = resolve_report_progress(report_id)
         if progress is not None:
             return progress
         report = ReportManager.get_report(report_id)
@@ -114,6 +115,8 @@ def stream_report_progress(report_id: str):
     poll_interval, max_seconds = _parse_stream_bounds()
 
     def _is_terminal(snap: Dict[str, Any]) -> bool:
+        if isinstance(snap.get("terminal"), bool):
+            return snap["terminal"]
         status = str(snap.get("effective_status") or snap.get("status") or "").strip().lower()
         return status in _TERMINAL_REPORT_STATES
 

@@ -76,4 +76,33 @@ describe('subscribeProgressStream', () => {
     unsubscribe()
     assert.equal(fallbackCleaned, true)
   })
+
+  it('notifies onError even when fallbackPoll is omitted', () => {
+    const errors = []
+    let source = null
+
+    const unsubscribe = subscribeProgressStream('/api/stream/report/r_err', {
+      eventSourceFactory: (url) => {
+        source = new FakeEventSource(url)
+        return source
+      },
+      onError: (err) => errors.push(err),
+    })
+
+    const drop = new Error('stream disconnected')
+    source.emit('error', drop)
+    assert.equal(source.closed, true)
+    assert.deepEqual(errors, [drop])
+    unsubscribe()
+
+    // Constructor error also notifies onError without fallbackPoll
+    const ctorErrors = []
+    subscribeProgressStream('/api/stream/report/r_ctor', {
+      eventSourceFactory: () => {
+        throw new Error('unsupported EventSource')
+      },
+      onError: (err) => ctorErrors.push(err.message),
+    })
+    assert.deepEqual(ctorErrors, ['unsupported EventSource'])
+  })
 })

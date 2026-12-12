@@ -145,5 +145,63 @@ def test_sse_stream_report_simulation_and_task_endpoints(tmp_path, monkeypatch):
         assert task_events[0][1]["progress"] == 40
         assert task_events[-1][0] == "done"
         assert task_events[-1][1]["reason"] == "timeout"
+
+        # Interrupted report status is treated as terminal immediately (not timeout)
+        monkeypatch.setattr(
+            ReportManager,
+            "get_progress",
+            classmethod(
+                lambda cls, rid: {"report_id": rid, "status": "interrupted", "progress": 50}
+                if rid == "report_interrupted"
+                else None
+            ),
+        )
+        int_resp = client.get("/api/stream/report/report_interrupted?poll_interval=0.05&max_seconds=2")
+        assert int_resp.status_code == 200
+        int_events = _parse_sse_events(int_resp.get_data(as_text=True))
+        assert int_events[-1][0] == "done"
+        assert int_events[-1][1]["reason"] == "terminal"
+
+        # Task-reconciled report state: a failed bound task overlays interrupted/terminal=True
+        # over a stale 'generating' progress.json snapshot, and an active recovery task overlays
+        # effective_status='queued', terminal=False over an old 'failed' snapshot.
+        failed_tid = tm.create_task("report_generate", {"report_id": "report_dead_worker"})
+        tm.fail_task(failed_tid, "worker lost")
+        monkeypatch.setattr(
+            runtime,
+            "binding",
+            lambda key: {"task_id": failed_tid} if key == "report:report_dead_worker" else None,
+        )
+        monkeypatch.setattr(
+            ReportManager,
+            "get_progress",
+            classmethod(
+                lambda cls, rid: {"report_id": rid, "status": "generating", "progress": 40}
+                if rid == "report_dead_worker"
+                else None
+            ),
+        )
+        dead_resp = client.get("/api/stream/report/report_dead_worker?poll_interval=0.05&max_seconds=2")
+        assert dead_resp.status_code == 200
+        dead_events = _parse_sse_events(dead_resp.get_data(as_text=True))
+        assert dead_events[0][1]["effective_status"] == "interrupted"
+        assert dead_events[-1][1]["reason"] == "terminal"
+
+        # Quota-managed cheap_reads exemption: opening a stream does NOT call begin_operation
+        from app.api.execution import install_workflow_controls
+        from app.services import administrator_quotas as quotas
+
+        qapp = Flask(__name__)
+        qapp.config["CONTROL_DB_PATH"] = str(tmp_path / "control.sqlite")
+        qapp.extensions["control_db"] = repository
+        qapp.register_blueprint(stream_bp, url_prefix="/api/stream")
+        install_workflow_controls(qapp)
+
+        begin_calls = []
+        monkeypatch.setattr(quotas, "begin_operation", lambda *a, **kw: begin_calls.append((a, kw)) or None)
+        qclient = qapp.test_client()
+        qresp = qclient.get(f"/api/stream/task/{task_id}?poll_interval=0.05&max_seconds=0.1")
+        assert qresp.status_code == 200
+        assert begin_calls == []
     finally:
         runtime.close()

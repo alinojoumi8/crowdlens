@@ -20,9 +20,10 @@ export function subscribeProgressStream(
   let closed = false
   let fallbackCleanup = null
 
-  const startFallback = (err) => {
-    if (closed || fallbackCleanup || typeof fallbackPoll !== 'function') return
+  const handleError = (err) => {
+    if (closed) return
     if (typeof onError === 'function' && err) onError(err)
+    if (fallbackCleanup || typeof fallbackPoll !== 'function') return
     const cleanup = fallbackPoll()
     fallbackCleanup = typeof cleanup === 'function' ? cleanup : () => {}
   }
@@ -35,7 +36,7 @@ export function subscribeProgressStream(
         : null
 
   if (!factory) {
-    startFallback(null)
+    handleError(null)
     return () => {
       closed = true
       if (fallbackCleanup) fallbackCleanup()
@@ -50,7 +51,7 @@ export function subscribeProgressStream(
   try {
     source = factory(url)
   } catch (err) {
-    startFallback(err)
+    handleError(err)
     return () => {
       closed = true
       if (fallbackCleanup) fallbackCleanup()
@@ -86,7 +87,7 @@ export function subscribeProgressStream(
   source.addEventListener('error', (err) => {
     if (closed) return
     source.close()
-    startFallback(err)
+    handleError(err)
   })
 
   return () => {
